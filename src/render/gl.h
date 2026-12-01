@@ -36,7 +36,24 @@ constexpr GLenum GL_INFO_LOG_LENGTH = 0x8B84;
 constexpr GLenum GL_VERSION = 0x1F02;
 constexpr GLenum GL_RENDERER = 0x1F01;
 constexpr GLenum GL_RGB = 0x1907;
+constexpr GLenum GL_RGBA = 0x1908;
+constexpr GLenum GL_RGBA8 = 0x8058;
 constexpr GLenum GL_UNSIGNED_BYTE = 0x1401;
+constexpr GLenum GL_TEXTURE_2D = 0x0DE1;
+constexpr GLenum GL_TEXTURE0 = 0x84C0;
+constexpr GLenum GL_TEXTURE_MIN_FILTER = 0x2801;
+constexpr GLenum GL_TEXTURE_MAG_FILTER = 0x2800;
+constexpr GLenum GL_TEXTURE_WRAP_S = 0x2802;
+constexpr GLenum GL_TEXTURE_WRAP_T = 0x2803;
+constexpr GLenum GL_LINEAR = 0x2601;
+constexpr GLenum GL_CLAMP_TO_EDGE = 0x812F;
+constexpr GLenum GL_FRAMEBUFFER = 0x8D40;
+constexpr GLenum GL_COLOR_ATTACHMENT0 = 0x8CE0;
+constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
+constexpr GLenum GL_UNPACK_ALIGNMENT = 0x0CF5;
+constexpr GLenum GL_PACK_ALIGNMENT = 0x0D05;
+constexpr GLenum GL_BLEND = 0x0BE2;
+constexpr GLenum GL_SCISSOR_TEST = 0x0C11;
 
 // name, return type, params
 #define PALANTIR_GL_FUNCS(X)                                                        \
@@ -67,7 +84,23 @@ constexpr GLenum GL_UNSIGNED_BYTE = 0x1401;
   X(glUniform4f, void, (GLint, GLfloat, GLfloat, GLfloat, GLfloat))                \
   X(glGenVertexArrays, void, (GLsizei, GLuint*))                                   \
   X(glBindVertexArray, void, (GLuint))                                             \
-  X(glDeleteVertexArrays, void, (GLsizei, const GLuint*))
+  X(glDeleteVertexArrays, void, (GLsizei, const GLuint*))                          \
+  X(glEnable, void, (GLenum))                                                      \
+  X(glDisable, void, (GLenum))                                                     \
+  X(glPixelStorei, void, (GLenum, GLint))                                          \
+  X(glGenTextures, void, (GLsizei, GLuint*))                                       \
+  X(glDeleteTextures, void, (GLsizei, const GLuint*))                              \
+  X(glBindTexture, void, (GLenum, GLuint))                                         \
+  X(glActiveTexture, void, (GLenum))                                               \
+  X(glTexParameteri, void, (GLenum, GLenum, GLint))                                \
+  X(glTexImage2D, void, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \
+  X(glCompressedTexImage2D, void, (GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void*)) \
+  X(glCompressedTexSubImage2D, void, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLsizei, const void*)) \
+  X(glGenFramebuffers, void, (GLsizei, GLuint*))                                   \
+  X(glDeleteFramebuffers, void, (GLsizei, const GLuint*))                          \
+  X(glBindFramebuffer, void, (GLenum, GLuint))                                     \
+  X(glFramebufferTexture2D, void, (GLenum, GLenum, GLenum, GLuint, GLint))         \
+  X(glCheckFramebufferStatus, GLenum, (GLenum))
 
 namespace gl {
 #define PALANTIR_GL_DECLARE(name, ret, params) extern ret(APIENTRY* name) params;

@@ -1,23 +1,32 @@
-// Palantir M0 — one output window rendering ISF generators.
+// Palantir M1 — clip grid + Hap playback + layer compositing.
 //
-//   palantir [shader-dir] [--monitor N] [--fullscreen] [--frames N] [--capture out.ppm]
+//   palantir [--shaders DIR] [--media DIR] [--empty] [--output-monitor N] [--fullscreen]
+//            [--trigger-column N] [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //
-// Keys: Left/Right = previous/next shader, F = toggle fullscreen, R = reload, Esc = quit.
-// Shaders hot-reload when their file changes on disk.
+// Two windows share one GL context group: the control window (ImGui) renders
+// the composition; the output window only displays the final texture.
 
+#ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
+#endif
 #include <GLFW/glfw3.h>
 
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_opengl3.h>
+
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
+#include "core/engine.h"
+#include "media/hap_player.h"
+#include "render/compositor.h"
 #include "render/gl.h"
-#include "render/isf.h"
+#include "ui/control_panel.h"
 
 namespace fs = std::filesystem;
 using namespace palantir;
@@ -25,98 +34,24 @@ using namespace palantir;
 namespace {
 
 struct Options {
-  fs::path shaderDir;
-  int monitor = 0;
+  fs::path shaders, media;
+  bool empty = false;
+  int outputMonitor = -1;  // -1 = last monitor
   bool fullscreen = false;
-  int frames = 0;  // 0 = run until closed
-  fs::path capture;
+  int triggerColumn = -1;  // 1-based on the command line
+  int frames = 0;
+  fs::path capture, captureUi;
 };
 
-struct App {
-  Options opt;
-  GLFWwindow* window = nullptr;
-  std::vector<fs::path> shaders;
-  int current = 0;
-  isf::Shader shader;
-  fs::file_time_type loadedMtime{};
-  std::string lastError;
-  bool fullscreen = false;
-  int windowedX = 100, windowedY = 100, windowedW = 1280, windowedH = 720;
-};
-
-std::vector<fs::path> listShaders(const fs::path& dir) {
-  std::vector<fs::path> out;
-  std::error_code ec;
-  for (auto& e : fs::directory_iterator(dir, ec)) {
-    auto ext = e.path().extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (e.is_regular_file() && (ext == ".fs" || ext == ".isf")) out.push_back(e.path());
+// Finds `name` next to the exe or in up to 3 parent directories (repo root during development).
+fs::path findDir(const fs::path& exeDir, const char* name) {
+  fs::path d = exeDir;
+  for (int i = 0; i < 4; ++i) {
+    if (fs::is_directory(d / name)) return d / name;
+    if (!d.has_parent_path() || d.parent_path() == d) break;
+    d = d.parent_path();
   }
-  std::sort(out.begin(), out.end());
-  return out;
-}
-
-void loadCurrent(App& a) {
-  if (a.shaders.empty()) return;
-  const auto& p = a.shaders[static_cast<size_t>(a.current)];
-  std::error_code ec;
-  a.loadedMtime = fs::last_write_time(p, ec);
-  std::string err;
-  if (isf::load(p, a.shader, err)) {
-    a.lastError.clear();
-    std::printf("[isf] loaded %s (%zu inputs)\n", p.filename().string().c_str(), a.shader.inputs.size());
-  } else {
-    a.lastError = err;
-    std::fprintf(stderr, "[isf] %s: %s\n", p.filename().string().c_str(), err.c_str());
-  }
-}
-
-GLFWmonitor* pickMonitor(int index) {
-  int count = 0;
-  GLFWmonitor** mons = glfwGetMonitors(&count);
-  if (count == 0) return nullptr;
-  return mons[std::clamp(index, 0, count - 1)];
-}
-
-void setFullscreen(App& a, bool on) {
-  if (on == a.fullscreen) return;
-  if (on) {
-    glfwGetWindowPos(a.window, &a.windowedX, &a.windowedY);
-    glfwGetWindowSize(a.window, &a.windowedW, &a.windowedH);
-    GLFWmonitor* m = pickMonitor(a.opt.monitor);
-    const GLFWvidmode* mode = glfwGetVideoMode(m);
-    glfwSetWindowMonitor(a.window, m, 0, 0, mode->width, mode->height, mode->refreshRate);
-  } else {
-    glfwSetWindowMonitor(a.window, nullptr, a.windowedX, a.windowedY, a.windowedW, a.windowedH, 0);
-  }
-  a.fullscreen = on;
-}
-
-void onKey(GLFWwindow* w, int key, int, int action, int) {
-  if (action != GLFW_PRESS) return;
-  auto& a = *static_cast<App*>(glfwGetWindowUserPointer(w));
-  const int n = static_cast<int>(a.shaders.size());
-  switch (key) {
-    case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
-    case GLFW_KEY_RIGHT: if (n) { a.current = (a.current + 1) % n; loadCurrent(a); } break;
-    case GLFW_KEY_LEFT: if (n) { a.current = (a.current + n - 1) % n; loadCurrent(a); } break;
-    case GLFW_KEY_R: a.shaders = listShaders(a.opt.shaderDir); loadCurrent(a); break;
-    case GLFW_KEY_F: setFullscreen(a, !a.fullscreen); break;
-    default: break;
-  }
-}
-
-bool writePPM(const fs::path& path, int w, int h) {
-  std::vector<unsigned char> px(static_cast<size_t>(w) * h * 3);
-  gl::glFinish();
-  gl::glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
-  std::ofstream f(path, std::ios::binary);
-  if (!f) return false;
-  f << "P6\n" << w << ' ' << h << "\n255\n";
-  for (int y = h - 1; y >= 0; --y)  // GL origin is bottom-left
-    f.write(reinterpret_cast<const char*>(&px[static_cast<size_t>(y) * w * 3]), w * 3);
-  return true;
+  return exeDir / name;
 }
 
 Options parseArgs(int argc, char** argv) {
@@ -124,37 +59,89 @@ Options parseArgs(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     std::string s = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
-    if (s == "--monitor") o.monitor = std::stoi(next());
+    if (s == "--shaders") o.shaders = next();
+    else if (s == "--media") o.media = next();
+    else if (s == "--empty") o.empty = true;
+    else if (s == "--output-monitor") o.outputMonitor = std::stoi(next());
     else if (s == "--fullscreen") o.fullscreen = true;
+    else if (s == "--trigger-column") o.triggerColumn = std::stoi(next());
     else if (s == "--frames") o.frames = std::stoi(next());
     else if (s == "--capture") o.capture = next();
-    else o.shaderDir = s;
+    else if (s == "--capture-ui") o.captureUi = next();
+    else std::fprintf(stderr, "unknown argument: %s\n", s.c_str());
   }
-  if (o.shaderDir.empty()) {
-    fs::path exeDir = fs::absolute(argv[0]).parent_path();
-    o.shaderDir = exeDir / "shaders";
-  }
+  const fs::path exeDir = fs::absolute(argv[0]).parent_path();
+  if (o.shaders.empty()) o.shaders = findDir(exeDir, "shaders");
+  if (o.media.empty()) o.media = findDir(exeDir, "media");
   return o;
 }
+
+std::vector<fs::path> listFiles(const fs::path& dir, core::SourceKind want) {
+  std::vector<fs::path> out;
+  std::error_code ec;
+  for (auto& e : fs::recursive_directory_iterator(dir, ec)) {
+    core::SourceKind k;
+    if (e.is_regular_file() && ui::classifySource(e.path(), k) && k == want) out.push_back(e.path());
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+bool writePPM(const fs::path& path, const std::vector<unsigned char>& rgb, int w, int h) {
+  std::ofstream f(path, std::ios::binary);
+  if (!f) return false;
+  f << "P6\n" << w << ' ' << h << "\n255\n";
+  for (int y = h - 1; y >= 0; --y) f.write(reinterpret_cast<const char*>(&rgb[size_t(y) * w * 3]), w * 3);
+  return true;
+}
+
+struct Output {
+  GLFWwindow* window = nullptr;
+  GLuint vao = 0;
+  bool fullscreen = false;
+  int wx = 120, wy = 120, ww = 960, wh = 540;
+};
+
+GLFWmonitor* monitorAt(int index) {
+  int n = 0;
+  GLFWmonitor** m = glfwGetMonitors(&n);
+  return n ? m[std::clamp(index, 0, n - 1)] : nullptr;
+}
+
+void setOutputFullscreen(Output& o, bool on, int monitor) {
+  if (on) {
+    if (!o.fullscreen) { glfwGetWindowPos(o.window, &o.wx, &o.wy); glfwGetWindowSize(o.window, &o.ww, &o.wh); }
+    GLFWmonitor* m = monitorAt(monitor);
+    const GLFWvidmode* mode = glfwGetVideoMode(m);
+    glfwSetWindowMonitor(o.window, m, 0, 0, mode->width, mode->height, mode->refreshRate);
+  } else if (o.fullscreen) {
+    glfwSetWindowMonitor(o.window, nullptr, o.wx, o.wy, o.ww, o.wh, 0);
+  }
+  o.fullscreen = on;
+}
+
+std::vector<fs::path> g_dropped;
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  App a;
-  a.opt = parseArgs(argc, argv);
+  const Options opt = parseArgs(argc, argv);
 
   glfwSetErrorCallback([](int code, const char* msg) { std::fprintf(stderr, "[glfw %d] %s\n", code, msg); });
   if (!glfwInit()) return 1;
-
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
   glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-  a.window = glfwCreateWindow(a.windowedW, a.windowedH, "Palantir", nullptr, nullptr);
-  if (!a.window) { glfwTerminate(); return 1; }
-  glfwMakeContextCurrent(a.window);
-  glfwSwapInterval(1);
 
+  GLFWwindow* control = glfwCreateWindow(1500, 860, "Palantir — Control", nullptr, nullptr);
+  if (!control) { glfwTerminate(); return 1; }
+  Output out;
+  out.window = glfwCreateWindow(out.ww, out.wh, "Palantir — Output", nullptr, control);  // shares textures
+  if (!out.window) { glfwTerminate(); return 1; }
+  glfwSetWindowPos(out.window, out.wx, out.wy);
+
+  glfwMakeContextCurrent(control);
   const char* missing = nullptr;
   if (!gl::load(reinterpret_cast<gl::ProcLoader>(glfwGetProcAddress), &missing)) {
     std::fprintf(stderr, "OpenGL function missing: %s\n", missing);
@@ -163,70 +150,150 @@ int main(int argc, char** argv) {
   std::printf("[gl] %s | %s\n", reinterpret_cast<const char*>(gl::glGetString(GL_VERSION)),
               reinterpret_cast<const char*>(gl::glGetString(GL_RENDERER)));
 
-  glfwSetWindowUserPointer(a.window, &a);
-  glfwSetKeyCallback(a.window, onKey);
-  if (a.opt.fullscreen) setFullscreen(a, true);
+  render::Compositor compositor;
+  std::string err;
+  if (!compositor.init(err)) { std::fprintf(stderr, "compositor: %s\n", err.c_str()); return 1; }
 
-  a.shaders = listShaders(a.opt.shaderDir);
-  std::printf("[isf] %zu shader(s) in %s\n", a.shaders.size(), a.opt.shaderDir.string().c_str());
-  loadCurrent(a);
+  // Output context: own VAO (VAOs aren't shared), vsync paces the app.
+  glfwMakeContextCurrent(out.window);
+  gl::glGenVertexArrays(1, &out.vao);
+  glfwSwapInterval(1);
+  glfwMakeContextCurrent(control);
+  glfwSwapInterval(0);
 
-  GLuint vao = 0;
-  gl::glGenVertexArrays(1, &vao);  // core profile requires a bound VAO even with no attributes
+  IMGUI_CHECKVERSION();
+  ImGui::CreateContext();
+  ImGui::GetIO().IniFilename = nullptr;
+  ImGui::StyleColorsDark();
+  ImGui_ImplGlfw_InitForOpenGL(control, true);
+  ImGui_ImplOpenGL3_Init("#version 410 core");
 
-  const double start = glfwGetTime();
-  double last = start, fpsTimer = start, reloadTimer = start;
-  int frame = 0, fpsFrames = 0;
+  glfwSetDropCallback(control, [](GLFWwindow*, int n, const char** paths) {
+    for (int i = 0; i < n; ++i) g_dropped.emplace_back(reinterpret_cast<const char8_t*>(paths[i]));
+  });
 
-  while (!glfwWindowShouldClose(a.window)) {
-    const double now = glfwGetTime();
-    int w = 0, h = 0;
-    glfwGetFramebufferSize(a.window, &w, &h);
-    gl::glViewport(0, 0, w, h);
-    gl::glClearColor(0, 0, 0, 1);
-    gl::glClear(GL_COLOR_BUFFER_BIT);
-
-    if (a.shader.program && w > 0 && h > 0) {
-      isf::bind(a.shader, {static_cast<float>(now - start), static_cast<float>(now - last), w, h, frame});
-      gl::glBindVertexArray(vao);
-      gl::glDrawArrays(GL_TRIANGLES, 0, 3);
+  // Model.
+  core::Engine engine(core::makeDefaultComposition(3, 6));
+  if (!opt.empty) {
+    // Build the demo on a scratch engine, then adopt its composition so it carries no undo history.
+    core::Engine scratch(core::makeDefaultComposition(3, 6));
+    std::vector<fs::path> opaque, alpha;
+    for (auto& p : listFiles(opt.media, core::SourceKind::Movie)) {
+      media::HapInfo info;
+      std::string e;
+      if (media::probeHap(p, info, e)) (info.kind == media::HapKind::DXT5 ? alpha : opaque).push_back(p);
+      else std::fprintf(stderr, "[media] skip %s: %s\n", p.filename().string().c_str(), e.c_str());
     }
+    const auto gens = listFiles(opt.shaders, core::SourceKind::Generator);
+    auto fill = [&](int layer, const std::vector<fs::path>& files, core::SourceKind kind) {
+      for (int c = 0; c < 6 && !files.empty(); ++c)
+        scratch.apply(core::cmd::AssignClip{layer, c, {kind, files[static_cast<size_t>(c) % files.size()]}, ""});
+    };
+    fill(0, opaque, core::SourceKind::Movie);
+    fill(1, gens, core::SourceKind::Generator);
+    fill(2, alpha, core::SourceKind::Movie);
+    scratch.apply(core::cmd::SetLayerBlend{1, core::BlendMode::Screen});
+    scratch.apply(core::cmd::SetLayerOpacity{1, 0.6f});
+    engine = core::Engine(scratch.composition());
+    std::printf("[demo] %zu opaque movies, %zu generators, %zu alpha movies\n", opaque.size(), gens.size(), alpha.size());
+  }
+  if (opt.triggerColumn > 0) engine.apply(core::cmd::TriggerColumn{opt.triggerColumn - 1});
 
-    const bool lastFrame = a.opt.frames > 0 && frame + 1 >= a.opt.frames;
-    if (lastFrame && !a.opt.capture.empty())
-      std::printf("[capture] %s %s\n", a.opt.capture.string().c_str(), writePPM(a.opt.capture, w, h) ? "ok" : "FAILED");
+  ui::ControlPanel panel;
+  panel.setLibrary({opt.shaders, opt.media});
+  ui::AppState app;
+  {
+    int n = 0;
+    GLFWmonitor** mons = glfwGetMonitors(&n);
+    for (int i = 0; i < n; ++i) app.monitorNames.push_back(std::to_string(i + 1) + ": " + glfwGetMonitorName(mons[i]));
+    app.monitor = opt.outputMonitor >= 0 ? opt.outputMonitor : n - 1;
+  }
+  if (opt.fullscreen) { setOutputFullscreen(out, true, app.monitor); app.fullscreen = true; }
 
-    glfwSwapBuffers(a.window);
+  uint64_t seenRevision = engine.revision();
+  double fpsTimer = glfwGetTime(), fps = 0;
+  int fpsFrames = 0, frame = 0;
+  std::vector<core::Command> commands;
+
+  while (!glfwWindowShouldClose(control) && !glfwWindowShouldClose(out.window)) {
     glfwPollEvents();
+    const double now = glfwGetTime();
+    engine.setTime(now);
 
-    // Hot-reload: poll the current shader's mtime twice a second.
-    if (now - reloadTimer > 0.5 && !a.shaders.empty()) {
-      reloadTimer = now;
-      std::error_code ec;
-      auto mt = fs::last_write_time(a.shaders[static_cast<size_t>(a.current)], ec);
-      if (!ec && mt != a.loadedMtime) loadCurrent(a);
+    // ---- UI → commands → engine ------------------------------------------
+    glfwMakeContextCurrent(control);
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+    commands.clear();
+    panel.draw(engine, compositor, app, fps, commands);
+    if (!g_dropped.empty()) { panel.onFilesDropped(g_dropped, engine.composition(), commands); g_dropped.clear(); }
+    for (auto& c : commands) engine.apply(c);
+    if (app.undoRequested) engine.undo();
+    if (app.redoRequested) engine.redo();
+    app.undoRequested = app.redoRequested = false;
+    if (app.toggleRequested) {
+      setOutputFullscreen(out, !app.fullscreen, app.monitor);
+      app.fullscreen = out.fullscreen;
+      app.toggleRequested = false;
     }
+    if (engine.revision() != seenRevision) { compositor.collect(engine.composition()); seenRevision = engine.revision(); }
+
+    // ---- render ------------------------------------------------------------
+    compositor.render(engine.composition(), now);
+
+    const bool lastFrame = opt.frames > 0 && frame + 1 >= opt.frames;
+    if (lastFrame && !opt.capture.empty()) {
+      std::vector<unsigned char> rgb;
+      const bool ok = compositor.readFinalPixels(rgb) &&
+                      writePPM(opt.capture, rgb, compositor.width(), compositor.height());
+      std::printf("[capture] %s %s\n", opt.capture.string().c_str(), ok ? "ok" : "FAILED");
+    }
+
+    ImGui::Render();
+    int cw, ch;
+    glfwGetFramebufferSize(control, &cw, &ch);
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    gl::glViewport(0, 0, cw, ch);
+    gl::glClearColor(0.08f, 0.08f, 0.09f, 1);
+    gl::glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (lastFrame && !opt.captureUi.empty()) {
+      std::vector<unsigned char> rgb(size_t(cw) * ch * 3);
+      gl::glPixelStorei(GL_PACK_ALIGNMENT, 1);
+      gl::glReadPixels(0, 0, cw, ch, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+      std::printf("[capture-ui] %s\n", writePPM(opt.captureUi, rgb, cw, ch) ? "ok" : "FAILED");
+    }
+    glfwSwapBuffers(control);
+
+    // ---- output window -------------------------------------------------------
+    glfwMakeContextCurrent(out.window);
+    int ow, oh;
+    glfwGetFramebufferSize(out.window, &ow, &oh);
+    if (ow > 0 && oh > 0)
+      compositor.drawTexture(compositor.finalTexture(), out.vao, ow, oh, true, compositor.width(), compositor.height());
+    glfwSwapBuffers(out.window);
 
     ++fpsFrames;
     if (now - fpsTimer >= 1.0) {
-      const double fps = fpsFrames / (now - fpsTimer);
-      std::string name = a.shaders.empty() ? "(no shaders)" : a.shaders[static_cast<size_t>(a.current)].stem().string();
-      std::string title = "Palantir — " + name + "  |  " + std::to_string(static_cast<int>(fps + 0.5)) + " fps" +
-                          (a.lastError.empty() ? "" : "  |  SHADER ERROR (see console)");
-      glfwSetWindowTitle(a.window, title.c_str());
-      if (a.opt.frames > 0) std::printf("[fps] %.1f\n", fps);
+      fps = fpsFrames / (now - fpsTimer);
+      if (opt.frames > 0) std::printf("[fps] %.1f\n", fps);
       fpsTimer = now;
       fpsFrames = 0;
     }
-
-    last = now;
     ++frame;
     if (lastFrame) break;
   }
 
-  gl::glDeleteVertexArrays(1, &vao);
-  isf::destroy(a.shader);
-  glfwDestroyWindow(a.window);
+  glfwMakeContextCurrent(out.window);
+  gl::glDeleteVertexArrays(1, &out.vao);
+  glfwMakeContextCurrent(control);
+  ImGui_ImplOpenGL3_Shutdown();
+  ImGui_ImplGlfw_Shutdown();
+  ImGui::DestroyContext();
+  compositor.shutdown();
+  glfwDestroyWindow(out.window);
+  glfwDestroyWindow(control);
   glfwTerminate();
-  return a.lastError.empty() ? 0 : 2;
+  return 0;
 }

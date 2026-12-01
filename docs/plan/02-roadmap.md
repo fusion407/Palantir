@@ -9,11 +9,13 @@ Milestones are ordered so that each one leaves you with something you can perfor
 - An ISF shader loader: render one generator to the output.
 - **Done when:** an ISF generator plays fullscreen at 60 fps.
 
-## M1 — Clip grid MVP (3–4 wks) · §1, §2, §3
-- Model: Composition → Layers × Columns → Clips. Command bus, undo/redo.
-- Hap playback (+ FFmpeg fallback for H.264), with decode on worker threads.
-- Layer blend modes (8 to start), layer opacity, master opacity, column trigger, clear layer.
-- UI: clip grid with thumbnails, preview and output monitors, file browser with drag-to-grid.
+## M1 — Clip grid MVP (3–4 wks) · §1, §2, §3 — 🟡 first cut done 2026-11-30
+- ✅ Model: Composition → Layers × Columns → Clips. Command bus (`core::Engine::apply`), snapshot undo/redo that leaves play state alone and merges slider drags into one step.
+- ✅ Hap / Hap Alpha / Hap Q playback with in-repo QuickTime reading/writing plus the Vidvox codec. Frames decode on a worker thread per clip and upload as compressed textures. Hap R (BC7) code path exists but is untested. ⏳ Hap Q Alpha, FFmpeg fallback for H.264.
+- ✅ 9 blend modes, layer opacity / bypass / clear, master opacity, column trigger (keys 1–9), clear all.
+- ✅ UI (Dear ImGui): clip grid with live thumbnails, preview, separate output window (fullscreen on a chosen monitor), library browser, drag from library or Explorer, drag-to-move, right-click remove.
+- ✅ `hapgen` test-clip generator. Unit tests for the engine and for .mov/Hap round-trips.
+- ⏳ Not yet: clip loop modes and speed UI, a shared decode pool (currently one thread per clip), ISF hot-reload inside the grid, save/load (M4), and a 4-layer 1080p60 Hap stress test.
 - **Done when:** you can fire columns of looping Hap clips across 4 blended layers at 1080p60.
 
 ## M2 — Parameters and modulation (3 wks) · §5, §6, §7

@@ -6,6 +6,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(FetchContent)
+# Some deps (snappy) declare cmake_minimum_required < 3.5, which CMake 4 rejects.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 # --- GLFW: windowing, input, GL context -------------------------------------
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
@@ -22,24 +24,101 @@ FetchContent_Declare(json
   URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 
-FetchContent_MakeAvailable(glfw json)
+# --- Dear ImGui: control UI (MIT) -------------------------------------------
+FetchContent_Declare(imgui
+  GIT_REPOSITORY https://github.com/ocornut/imgui.git
+  GIT_TAG v1.91.9b
+  GIT_SHALLOW TRUE)
 
-add_executable(palantir
-  src/main.cpp
+# --- Snappy: Hap frame compression (BSD-3) ----------------------------------
+set(SNAPPY_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SNAPPY_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(SNAPPY_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(snappy
+  GIT_REPOSITORY https://github.com/google/snappy.git
+  GIT_TAG 1.2.1
+  GIT_SHALLOW TRUE)
+
+# --- Vidvox Hap reference codec (BSD-2), source only ------------------------
+FetchContent_Declare(hap
+  GIT_REPOSITORY https://github.com/Vidvox/hap.git
+  GIT_TAG master
+  GIT_SHALLOW TRUE)
+
+# --- stb (public domain / MIT): stb_dxt for the test-media generator --------
+FetchContent_Declare(stb
+  GIT_REPOSITORY https://github.com/nothings/stb.git
+  GIT_TAG master
+  GIT_SHALLOW TRUE)
+
+FetchContent_MakeAvailable(glfw json snappy)
+FetchContent_Populate(imgui)
+FetchContent_Populate(hap)
+FetchContent_Populate(stb)
+
+# --- third-party static libs --------------------------------------------------
+add_library(imgui STATIC
+  ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  ${imgui_SOURCE_DIR}/imgui_demo.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_compile_definitions(imgui PUBLIC GLFW_INCLUDE_NONE)
+target_link_libraries(imgui PUBLIC glfw)
+
+add_library(hapcodec STATIC ${hap_SOURCE_DIR}/source/hap.c)
+target_include_directories(hapcodec PUBLIC ${hap_SOURCE_DIR}/source)
+target_link_libraries(hapcodec PUBLIC snappy)
+if(MSVC)
+  target_compile_options(hapcodec PRIVATE /w)
+endif()
+
+# --- Palantir engine (no window/UI dependency) --------------------------------
+add_library(palantir_core STATIC
+  src/core/model.cpp
+  src/core/engine.cpp
+  src/media/mov.cpp
+  src/media/hap_player.cpp
   src/render/gl.cpp
   src/render/isf.cpp
-)
-target_include_directories(palantir PRIVATE src)
-target_link_libraries(palantir PRIVATE glfw nlohmann_json::nlohmann_json)
+  src/render/compositor.cpp)
+target_include_directories(palantir_core PUBLIC src)
+target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec)
+
+function(palantir_warnings target)
+  if(WIN32)
+    target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+  endif()
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+  endif()
+endfunction()
+palantir_warnings(palantir_core)
+
+# --- app ------------------------------------------------------------------------
+add_executable(palantir src/main.cpp src/ui/control_panel.cpp)
+target_link_libraries(palantir PRIVATE palantir_core imgui glfw)
 if(WIN32)
   target_link_libraries(palantir PRIVATE opengl32)
-  target_compile_definitions(palantir PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
-if(MSVC)
-  target_compile_options(palantir PRIVATE /W4 /permissive- /utf-8)
-endif()
+palantir_warnings(palantir)
 
 # Ship the bundled shaders next to the executable.
 add_custom_command(TARGET palantir POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:palantir>/shaders)
+
+# --- tools ----------------------------------------------------------------------
+add_executable(hapgen tools/hapgen.cpp)
+target_include_directories(hapgen PRIVATE ${stb_SOURCE_DIR})
+target_link_libraries(hapgen PRIVATE palantir_core)
+palantir_warnings(hapgen)
+
+# --- tests ----------------------------------------------------------------------
+enable_testing()
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/test_main.cpp)
+target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
+target_link_libraries(palantir_tests PRIVATE palantir_core)
+palantir_warnings(palantir_tests)
+add_test(NAME palantir_tests COMMAND palantir_tests)
