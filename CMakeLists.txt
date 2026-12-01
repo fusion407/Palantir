@@ -57,7 +57,16 @@ FetchContent_Declare(miniaudio
   GIT_TAG 0.11.21
   GIT_SHALLOW TRUE)
 
-FetchContent_MakeAvailable(glfw json snappy)
+# --- RtMidi: MIDI device I/O (MIT-style) ---------------------------------------
+set(RTMIDI_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(RTMIDI_BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(rtmidi
+  GIT_REPOSITORY https://github.com/thestk/rtmidi.git
+  GIT_TAG 6.0.0
+  GIT_SHALLOW TRUE)
+
+FetchContent_MakeAvailable(glfw json snappy rtmidi)
 FetchContent_Populate(imgui)
 FetchContent_Populate(hap)
 FetchContent_Populate(stb)
@@ -94,6 +103,11 @@ add_library(palantir_core STATIC
   src/core/clock.cpp
   src/core/param.cpp
   src/core/isf_meta.cpp
+  src/core/paths.cpp
+  src/control/mapping.cpp
+  src/control/router.cpp
+  src/control/osc.cpp
+  src/control/midi_io.cpp
   src/audio/analyzer.cpp
   src/audio/audio_input.cpp
   src/media/mov.cpp
@@ -102,7 +116,10 @@ add_library(palantir_core STATIC
   src/render/isf.cpp
   src/render/compositor.cpp)
 target_include_directories(palantir_core PUBLIC src)
-target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec miniaudio_impl)
+target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec miniaudio_impl rtmidi)
+if(WIN32)
+  target_link_libraries(palantir_core PUBLIC ws2_32)
+endif()
 
 function(palantir_warnings target)
   if(WIN32)
@@ -137,7 +154,7 @@ palantir_warnings(hapgen)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)

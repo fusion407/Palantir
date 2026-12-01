@@ -40,6 +40,11 @@ class Compositor {
   int width() const { return final_.w; }
   int height() const { return final_.h; }
 
+  // Current playhead (seconds into the clip) of a layer's active clip; 0 if none.
+  double playhead(uint64_t layerId) const;
+  // Length of a movie clip in seconds (0 for generators or unknown).
+  double clipDuration(const core::Clip& clip);
+
   // Thumbnail for a clip, or 0 if not ready yet. Renders lazily.
   GLuint thumbnail(const core::Clip& clip);
   // Last load error for a clip or effect id (empty when fine).
@@ -74,7 +79,10 @@ class Compositor {
   ClipRes& resFor(const core::Clip& clip);
   EffectRes& resFor(const core::Effect& fx);
   // Renders clip into `target`; returns false if nothing was drawn.
-  bool renderClip(const core::Clip& clip, ClipRes& r, double clipTime, const RenderTarget& target);
+  bool renderClip(const core::Clip& clip, ClipRes& r, double position, const RenderTarget& target);
+  // Integrates a clip's playhead for one play-through (clip id + trigger time) by speed × dt.
+  double advance(const core::Clip& clip, double triggeredAt, double startOffset, double now);
+  void mixInto(GLuint dry, GLuint wet, float amount, const RenderTarget& target);
   void pumpMovie(ClipRes& r, size_t frame);
   // Runs `chain` on rts[cur]; returns the index of the target holding the result.
   int applyChain(const std::vector<core::Effect>& chain, RenderTarget* rts[3], int cur, double now);
@@ -82,7 +90,10 @@ class Compositor {
 
   std::map<uint64_t, ClipRes> clips_;
   std::map<uint64_t, EffectRes> effects_;
-  RenderTarget compA_, compB_, scratch_, fxA_, fxB_, final_;
+  struct PlayState { double pos = 0, lastNow = 0; bool used = false; };
+  std::map<std::pair<uint64_t, double>, PlayState> play_;
+  std::map<uint64_t, double> layerPlayhead_;
+  RenderTarget compA_, compB_, scratch_, fxA_, fxB_, trans_, final_;
   GLuint vao_ = 0;
   GLuint movieProg_ = 0, blendProg_ = 0, masterProg_ = 0, blitProg_ = 0, mixProg_ = 0;
   int frameIndex_ = 0;

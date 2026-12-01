@@ -3,6 +3,7 @@
 //   palantir [--shaders DIR] [--effects DIR] [--media DIR] [--empty] [--no-audio] [--fake-audio]
 //            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
+//            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
 // Two windows share one GL context group: the control window (ImGui) renders
 // the composition; the output window only displays the final texture.
@@ -19,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -26,6 +28,9 @@
 
 #include "audio/analyzer.h"
 #include "audio/audio_input.h"
+#include "control/midi_io.h"
+#include "control/osc.h"
+#include "control/router.h"
 #include "core/engine.h"
 #include "media/hap_player.h"
 #include "render/compositor.h"
@@ -44,8 +49,15 @@ struct Options {
   int outputMonitor = -1;  // -1 = last monitor
   bool fullscreen = false;
   int triggerColumn = -1;  // 1-based on the command line
+  int laterColumn = -1, laterFrame = -1;  // --trigger-column-at N:FRAME (tests)
+  bool controlTab = false;
   int frames = 0;
   fs::path capture, captureUi;
+  int oscIn = 7000;
+  std::string oscOutHost = "127.0.0.1";
+  int oscOutPort = 7001;
+  bool noOsc = false;
+  std::string midiIn, midiOut;  // port name substrings to open at startup
 };
 
 // Finds `name` next to the exe or in up to 3 parent directories (repo root during development).
@@ -74,9 +86,24 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--output-monitor") o.outputMonitor = std::stoi(next());
     else if (s == "--fullscreen") o.fullscreen = true;
     else if (s == "--trigger-column") o.triggerColumn = std::stoi(next());
+    else if (s == "--trigger-column-at") {
+      const std::string v = next();
+      const auto colon = v.find(':');
+      if (colon != std::string::npos) { o.laterColumn = std::stoi(v.substr(0, colon)); o.laterFrame = std::stoi(v.substr(colon + 1)); }
+    }
+    else if (s == "--control-tab") o.controlTab = true;
     else if (s == "--frames") o.frames = std::stoi(next());
     else if (s == "--capture") o.capture = next();
     else if (s == "--capture-ui") o.captureUi = next();
+    else if (s == "--osc-in") o.oscIn = std::stoi(next());
+    else if (s == "--osc-out") {
+      const std::string v = next();
+      const auto colon = v.rfind(':');
+      if (colon != std::string::npos) { o.oscOutHost = v.substr(0, colon); o.oscOutPort = std::stoi(v.substr(colon + 1)); }
+    }
+    else if (s == "--no-osc") o.noOsc = true;
+    else if (s == "--midi-in") o.midiIn = next();
+    else if (s == "--midi-out") o.midiOut = next();
     else std::fprintf(stderr, "unknown argument: %s\n", s.c_str());
   }
   const fs::path exeDir = fs::absolute(argv[0]).parent_path();
@@ -123,6 +150,7 @@ core::Composition buildDemo(const Options& o) {
   fill(1, gens, core::SourceKind::Generator);
   fill(2, alpha, core::SourceKind::Movie);
   e.apply(core::cmd::SetLayerBlend{1, core::BlendMode::Screen});
+  e.apply(core::cmd::SetLayerTransition{0, 0.5f});
 
   core::PhaseSource swell;
   swell.kind = core::PhaseKind::Bpm;
@@ -202,6 +230,29 @@ void setOutputFullscreen(Output& o, bool on, int monitor) {
 
 std::vector<fs::path> g_dropped;
 
+fs::path configDir(const fs::path& exeDir) {
+  if (const char* appdata = std::getenv("APPDATA")) return fs::path(appdata) / "Palantir";
+  return exeDir / "config";
+}
+
+int findPort(const std::vector<std::string>& names, const std::string& want) {
+  if (want.empty()) return -1;
+  for (size_t i = 0; i < names.size(); ++i)
+    if (names[i].find(want) != std::string::npos) return static_cast<int>(i);
+  return -1;
+}
+
+void applyOsc(control::UdpSocket& sock, ui::ControlState& cs) {
+  sock.close();
+  if (!cs.oscEnabled) { cs.oscStatus = "OSC off"; return; }
+  std::string err;
+  if (sock.bind(static_cast<uint16_t>(cs.oscInPort), err))
+    cs.oscStatus = "listening on " + std::to_string(cs.oscInPort) + ", feedback to " + cs.oscOutHost + ":" +
+                   std::to_string(cs.oscOutPort);
+  else
+    cs.oscStatus = err;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -274,7 +325,38 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "[audio] %s\n", aerr.c_str());
   }
 
+  // Live control: mappings (autosaved), MIDI, OSC.
+  const fs::path cfg = configDir(fs::absolute(argv[0]).parent_path());
+  control::Router router;
+  {
+    control::MappingSet saved;
+    std::string merr;
+    if (fs::exists(cfg / "mappings.json") && control::loadMappings(saved, cfg / "mappings.json", merr))
+      router.setMappings(std::move(saved));
+  }
+  control::MidiIO midi;
+  control::UdpSocket osc;
+  ui::ControlState& cs = app.control;
+  cs.router = &router;
+  cs.presetDir = cfg / "controllers";
+  cs.midiIns = midi.inputPorts();
+  cs.midiOuts = midi.outputPorts();
+  cs.midiIn = findPort(cs.midiIns, opt.midiIn);
+  cs.midiOut = findPort(cs.midiOuts, opt.midiOut);
+  cs.midiRequested = cs.midiIn >= 0 || cs.midiOut >= 0;
+  cs.oscEnabled = !opt.noOsc;
+  cs.oscInPort = opt.oscIn;
+  std::snprintf(cs.oscOutHost, sizeof cs.oscOutHost, "%s", opt.oscOutHost.c_str());
+  cs.oscOutPort = opt.oscOutPort;
+  applyOsc(osc, cs);
+  std::printf("[midi] %zu input(s), %zu output(s)\n", cs.midiIns.size(), cs.midiOuts.size());
+  for (auto& n : cs.midiIns) std::printf("[midi]   in:  %s\n", n.c_str());
+  for (auto& n : cs.midiOuts) std::printf("[midi]   out: %s\n", n.c_str());
+  std::printf("[osc] %s\n", cs.oscStatus.c_str());
+  std::printf("[control] %zu mapping(s) loaded from %s\n", router.mappings().mappings.size(), (cfg / "mappings.json").string().c_str());
+
   ui::ControlPanel panel;
+  app.openControlTab = opt.controlTab;
   panel.setLibrary({opt.shaders, opt.effects, opt.media});
   {
     int n = 0;
@@ -289,6 +371,11 @@ int main(int argc, char** argv) {
   int fpsFrames = 0, frame = 0;
   std::vector<core::Command> commands;
   std::vector<float> samples;
+  std::vector<control::Event> events;
+  std::vector<control::MidiMessage> midiOut;
+  std::vector<control::OscMessage> oscOut, oscIn;
+  std::vector<uint8_t> packet(65536);
+  double lastOscFeedback = 0;
 
   while (!glfwWindowShouldClose(control) && !glfwWindowShouldClose(out.window)) {
     glfwPollEvents();
@@ -317,6 +404,58 @@ int main(int argc, char** argv) {
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
     commands.clear();
+    if (frame == opt.laterFrame && opt.laterColumn > 0) commands.push_back(core::cmd::TriggerColumn{opt.laterColumn - 1});
+
+    // Controller input → router → commands.
+    if (cs.midiRequested) {
+      std::string merr;
+      std::string status;
+      if (!midi.openInput(cs.midiIn, merr)) status += "in: " + merr + " ";
+      if (!midi.openOutput(cs.midiOut, merr)) status += "out: " + merr;
+      cs.midiStatus = status.empty() ? "ok" : status;
+      router.resetFeedback();
+      cs.midiRequested = false;
+    }
+    if (cs.oscRequested) { applyOsc(osc, cs); router.resetFeedback(); cs.oscRequested = false; }
+    events.clear();
+    midi.poll(events);
+    while (const size_t n = osc.receive(packet.data(), packet.size())) {
+      oscIn.clear();
+      if (!control::decodeOsc(packet.data(), n, oscIn)) continue;
+      for (auto& m : oscIn) {
+        control::Event e;
+        e.kind = control::InputKind::Osc;
+        e.address = m.address;
+        e.args = m.args;
+        e.value = m.value();
+        events.push_back(std::move(e));
+      }
+    }
+    if (!ImGui::GetIO().WantTextInput) {
+      for (int k = ImGuiKey_Tab; k < ImGuiKey_GamepadStart; ++k) {
+        const auto key = static_cast<ImGuiKey>(k);
+        if (key >= ImGuiKey_LeftCtrl && key <= ImGuiKey_RightSuper) continue;  // modifiers
+        const bool down = ImGui::IsKeyPressed(key, false), up = ImGui::IsKeyReleased(key);
+        if (!down && !up) continue;
+        control::Event e;
+        e.kind = control::InputKind::Key;
+        e.number = k;
+        e.value = down ? 1.f : 0.f;
+        events.push_back(e);
+      }
+    }
+    for (auto& e : events) {
+      const bool hit = router.handle(e, engine, commands);
+      if (e.kind != control::InputKind::Key || hit) {
+        char buf[160];
+        if (e.kind == control::InputKind::Osc) std::snprintf(buf, sizeof buf, "OSC %s %.3f", e.address.c_str(), e.value);
+        else std::snprintf(buf, sizeof buf, "%s %d ch%d = %.2f%s", e.kind == control::InputKind::MidiCC ? "CC" : e.kind == control::InputKind::MidiNote ? "Note" : "Key",
+                           e.number, e.channel + 1, e.value, hit ? "" : "  (unmapped)");
+        cs.lastInput = buf;
+        if (opt.frames > 0) std::printf("[input] %s\n", buf);
+      }
+    }
+
     panel.draw(engine, compositor, app, fps, commands);
     if (!g_dropped.empty()) { panel.onFilesDropped(g_dropped, engine.composition(), commands); g_dropped.clear(); }
     for (auto& c : commands) engine.apply(c);
@@ -329,6 +468,19 @@ int main(int argc, char** argv) {
       app.toggleRequested = false;
     }
     if (engine.revision() != seenRevision) { compositor.collect(engine.composition()); seenRevision = engine.revision(); }
+    if (router.consumeChanged()) {
+      std::string serr;
+      if (!control::saveMappings(router.mappings(), cfg / "mappings.json", serr)) std::fprintf(stderr, "[control] %s\n", serr.c_str());
+    }
+    midiOut.clear();
+    router.midiFeedback(engine, midiOut);
+    for (auto& m : midiOut) midi.send(m);
+    if (cs.oscEnabled && now - lastOscFeedback > 1.0 / 30.0) {
+      lastOscFeedback = now;
+      oscOut.clear();
+      router.oscFeedback(engine, oscOut);
+      for (auto& m : oscOut) osc.sendTo(cs.oscOutHost, static_cast<uint16_t>(cs.oscOutPort), control::encodeOsc(m));
+    }
 
     // ---- render ------------------------------------------------------------
     app.mod.beats = engine.beats();  // tempo may have changed this frame
@@ -344,6 +496,11 @@ int main(int argc, char** argv) {
     if (lastFrame) {
       // Report every modulated parameter's live value: evidence for tests.
       std::printf("[mod] beat %.3f  bpm %.1f  bass %.2f\n", app.mod.beats, engine.clock().bpm(), app.mod.bands[0]);
+      for (size_t li = 0; li < engine.composition().layers.size(); ++li) {
+        const auto& l = engine.composition().layers[li];
+        std::printf("[state] layer %zu: column %d  opacity %.3f  playhead %.2f s\n", li + 1, l.activeColumn + 1,
+                    l.opacity.value[0], compositor.playhead(l.id));
+      }
       core::Composition snapshot = engine.composition();
       core::forEachParam(snapshot, [&](core::Param& p) {
         if (p.phase.kind != core::PhaseKind::Manual)

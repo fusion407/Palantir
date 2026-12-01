@@ -41,11 +41,33 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - Per-clip transport time for Timeline sources (currently global time).
   - Modulation of Color/Point2D params.
 
-## M3 — Live control (2–3 wks) · §12, §8
-- MIDI learn (CC/note), feedback to controller LEDs, keyboard shortcuts, mapping presets.
-- OSC in/out over the param path space.
-- Transitions (clip and layer), autopilot, cue points, play modes (loop, bounce, once, random).
-- **Done when:** a full set can be played from one MIDI controller without touching the mouse.
+## M3 — Live control (2–3 wks) · §12, §8 — 🟡 built 2026-11-30; done-when needs hardware
+- ✅ Param paths (`core/paths`): `layers/2/opacity`, `layers/1/clips/3/params/scale`, `composition/effects/1/mix`, …
+- ✅ Mappings (`control/mapping`, `control/router`):
+  - Inputs: MIDI note / CC, key, OSC address.
+  - Actions: param, trigger clip / column, clear layer / all, tap, resync, next / previous column.
+  - **Learn mode:** click a target, then move a control.
+  - **LED feedback:** pad velocities for playing / pending (blinks) / loaded / empty, CC echo for faders.
+  - Saved automatically to `%APPDATA%\Palantir\mappings.json`. Named presets go in `…\controllers\`.
+  - 8×8 grid template (APC mini-style layout).
+- ✅ MIDI I/O via RtMidi: pick in/out ports in the Control tab, or `--midi-in/--midi-out NAME`.
+- ✅ OSC in/out (`control/osc`): own codec (messages + bundles) over UDP. Built-in address space `/palantir/...`. Feedback at 30 Hz, changed values only.
+- ✅ Transport:
+  - Play modes: Loop / Bounce / Once & hold / Random frame per beat.
+  - Reverse. Speed is a modulatable param, and playheads are integrated so changing speed doesn't jump.
+  - 4 cue points per clip (Set / Go).
+- ✅ Layer crossfade transitions (seconds). Autopilot: next or random clip every N beats or seconds, landing exactly on the boundary.
+- ✅ Verified:
+  - 41 unit tests.
+  - An OSC end-to-end script drove the running app over UDP (column trigger, layer clear, opacity, BPM, effect mix) and received 69 feedback addresses back.
+  - A mid-crossfade capture shows both clips blended.
+- ⏳ **Done-when not verified:** no MIDI controller (or virtual port) on the dev machine, so MIDI input and LED feedback are tested only with synthetic events. The grid template follows the APC mini's published layout but hasn't been tried on one.
+- ⏳ Follow-ups:
+  - Clip-level transition override and transition blend modes.
+  - "Once & clear" play mode (needs clip-end events).
+  - MIDI clock in.
+  - Relative / endless encoders.
+  - OSC query (OSCQuery) for discovery.
 
 ## M4 — Interop and persistence (2–3 wks) · §10, §11, §4
 - Save and load compositions and presets (versioned JSON).

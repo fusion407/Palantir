@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M2 done**: clip grid, Hap playback, effect chains, and BPM- and audio-driven modulation. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M3 built**: clip grid, Hap playback, effect chains, BPM- and audio-driven modulation, and MIDI / OSC / keyboard live control. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -9,7 +9,7 @@ A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M2 done**: clip 
 & "A:\Visual Studio\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
 ```
 
-The first configure step downloads these through FetchContent: GLFW 3.4, nlohmann/json 3.11.3, Dear ImGui 1.91.9b, Snappy 1.2.1, the Vidvox Hap reference codec, stb, and miniaudio 0.11.21.
+The first configure step downloads these through FetchContent: GLFW 3.4, nlohmann/json 3.11.3, Dear ImGui 1.91.9b, Snappy 1.2.1, the Vidvox Hap reference codec, stb, miniaudio 0.11.21, and RtMidi 6.0.0.
 
 Build targets:
 
@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 27 unit tests |
+| `palantir_tests` | 41 unit tests |
 
 ## Test media
 
@@ -70,6 +70,49 @@ The demo grid shows off modulation:
 | Tap tempo | **T** or *TAP*. Use ◀ ▶ to nudge and *Resync* to set the bar start. |
 | Launch on the beat or bar | *Launch quantize*: Off, Beat, or Bar. Pending cells blink until they fire. |
 
+### Live control (MIDI, OSC, keyboard)
+
+| Task | How |
+|---|---|
+| Connect a controller | **Control** tab → pick the MIDI *In* and *Out* ports. *Out* lights the pads and echoes fader positions. |
+| Map anything | Press **LEARN** in the toolbar, click a target, then press or move a control. Targets: a clip, a column header, a layer **X**, *TAP*, *Resync*, *Clear All*, *< Col* / *Col >*, or the **L** next to any parameter. Keys can be learned too. |
+| Start from a template | *8x8 grid template* gives an APC mini-style layout (see below). Change any of it with Learn. |
+| Pad LED colours | The four numbers in the Control tab: velocities for playing, pending (blinks), loaded, and empty |
+| Save / load setups | Mappings save themselves to `%APPDATA%\Palantir\mappings.json`. Named presets live in `%APPDATA%\Palantir\controllers\`. |
+
+The 8x8 grid template maps:
+
+| Controller input | Action |
+|---|---|
+| Pads, notes 0–63 (bottom-left is note 0) | Clips. The bottom row is layer 1. |
+| Notes 64–71 | Column triggers |
+| Notes 82–89 | Clear layer |
+| CC 48–55 | Opacity for layers 1–8 |
+| CC 56 | Master |
+| Note 98 | Tap tempo |
+
+**OSC.** By default Palantir listens on UDP port **7000** and sends feedback to **127.0.0.1:7001**. You can change both in the Control tab. Parameter values are normalized to 0–1.
+
+| Address | Effect |
+|---|---|
+| `/palantir/layers/2/opacity 0.5` | Any parameter, by path: `composition/master`, `layers/N/clips/M/speed`, `layers/N/clips/M/params/<name>`, `…/effects/K/<name>` |
+| `/palantir/layers/N/clips/M/connect` | Trigger a clip |
+| `/palantir/columns/M/connect` | Trigger a column |
+| `/palantir/layers/N/clear` / `/palantir/clear` | Clear a layer / clear all |
+| `/palantir/next` / `/palantir/prev` | Next / previous column |
+| `/palantir/tempo/tap` / `/palantir/tempo/resync` / `/palantir/tempo/bpm 128` | Tempo controls |
+
+Palantir sends back `/palantir/<param path>`, `/palantir/layers/N/clips/M/connected`, `/palantir/tempo/bpm`, and `/palantir/tempo/beat`.
+
+### Transport, transitions, and autopilot
+
+| Feature | How |
+|---|---|
+| Clip playback | Select a clip, then choose a play mode: *Loop*, *Bounce*, *Play once & hold*, or *Random frame per beat*. *Reverse* plays backwards. *Speed* is a parameter, so you can modulate it. |
+| Cue points | 4 per clip. *Set N* stores the playhead, *Go N* plays from it, and right-click resets or clears it. |
+| Crossfade | Select a layer and set *Crossfade* in seconds. The demo uses 0.5 s on layer 1. |
+| Autopilot | Select a layer and choose *Next clip* or *Random clip* every N beats or seconds. It switches exactly on the boundary. |
+
 ### Editing
 
 | Action | How |
@@ -93,7 +136,10 @@ The demo grid shows off modulation:
 | `--bpm N` | Starting tempo |
 | `--output-monitor N` / `--fullscreen` | Pick the output monitor, or start fullscreen |
 | `--trigger-column N` | Trigger column N (1-based) at startup |
-| `--frames N --capture out.ppm [--capture-ui ui.ppm]` | Render N frames, save images, print live modulated values, then exit (for tests) |
+| `--osc-in PORT` / `--osc-out HOST:PORT` / `--no-osc` | OSC settings |
+| `--midi-in NAME` / `--midi-out NAME` | Open MIDI ports whose names contain NAME |
+| `--frames N --capture out.ppm [--capture-ui ui.ppm]` | Render N frames, save images, print live modulated values and layer state, then exit (for tests) |
+| `--trigger-column-at N:FRAME` / `--control-tab` | Test helpers: trigger column N at frame FRAME / open the Control tab |
 
 ## Tests
 

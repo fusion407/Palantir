@@ -201,7 +201,7 @@ void Compositor::shutdown() {
   clips_.clear();
   for (auto& [id, e] : effects_) if (e.isf) isf::destroy(*e.isf);
   effects_.clear();
-  for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &final_}) t->destroy();
+  for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_}) t->destroy();
   for (GLuint p : {movieProg_, blendProg_, masterProg_, blitProg_, mixProg_}) if (p) gl::glDeleteProgram(p);
   if (vao_) gl::glDeleteVertexArrays(1, &vao_);
 }
@@ -287,20 +287,59 @@ struct ParamValues {
 };
 }  // namespace
 
-bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double clipTime, const RenderTarget& target) {
+double Compositor::clipDuration(const core::Clip& clip) {
+  ClipRes& r = resFor(clip);
+  return r.hap ? static_cast<double>(r.hap->info().frames) / r.hap->info().fps : 0.0;
+}
+
+double Compositor::playhead(uint64_t layerId) const {
+  auto it = layerPlayhead_.find(layerId);
+  return it == layerPlayhead_.end() ? 0.0 : it->second;
+}
+
+double Compositor::advance(const core::Clip& clip, double triggeredAt, double startOffset, double now) {
+  auto [it, inserted] = play_.try_emplace({clip.id, triggeredAt});
+  PlayState& ps = it->second;
+  if (inserted) {
+    ps.pos = startOffset;
+    // Reverse playback of a movie from the top starts at its last frame.
+    if (clip.reverse && startOffset <= 0.0) ps.pos = std::max(0.0, clipDuration(clip) - 1e-6);
+    ps.lastNow = triggeredAt;
+  }
+  const double speed = core::evaluate1(clip.speed, mod_) * (clip.reverse ? -1.0 : 1.0);
+  ps.pos += (now - ps.lastNow) * speed;
+  ps.lastNow = now;
+  ps.used = true;
+  return ps.pos;
+}
+
+void Compositor::mixInto(GLuint dry, GLuint wet, float amount, const RenderTarget& target) {
+  bindTarget(target);
+  gl::glUseProgram(mixProg_);
+  gl::glActiveTexture(GL_TEXTURE0);
+  gl::glBindTexture(GL_TEXTURE_2D, dry);
+  gl::glActiveTexture(GL_TEXTURE0 + 1);
+  gl::glBindTexture(GL_TEXTURE_2D, wet);
+  gl::glUniform1i(gl::glGetUniformLocation(mixProg_, "dry"), 0);
+  gl::glUniform1i(gl::glGetUniformLocation(mixProg_, "wet"), 1);
+  gl::glUniform1f(gl::glGetUniformLocation(mixProg_, "amount"), amount);
+  drawFullscreen();
+  gl::glActiveTexture(GL_TEXTURE0);
+}
+
+bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position, const RenderTarget& target) {
   if (r.failed) return false;
   if (r.isf) {
     bindTarget(target);
     const ParamValues values(clip.params, mod_);
-    isf::bind(*r.isf, {static_cast<float>(clipTime), static_cast<float>(1.0 / 60.0), target.w, target.h, frameIndex_},
+    isf::bind(*r.isf, {static_cast<float>(position), static_cast<float>(1.0 / 60.0), target.w, target.h, frameIndex_},
               values.lookup());
     drawFullscreen();
     return true;
   }
   if (r.hap) {
     const auto& info = r.hap->info();
-    const double pos = std::max(0.0, clipTime) * info.fps * clip.speed;
-    pumpMovie(r, static_cast<size_t>(pos) % info.frames);
+    pumpMovie(r, core::movieFrame(clip.playMode, position, info.frames, info.fps, mod_.beats));
     if (!r.hasFrame) return false;
     bindTarget(target);
     gl::glUseProgram(movieProg_);
@@ -335,17 +374,7 @@ int Compositor::applyChain(const std::vector<core::Effect>& chain, RenderTarget*
     if (mix >= 0.999f) { cur = a; continue; }
 
     // Dry/wet: mix(rts[cur], rts[a]) -> rts[b]
-    bindTarget(*rts[b]);
-    gl::glUseProgram(mixProg_);
-    gl::glActiveTexture(GL_TEXTURE0);
-    gl::glBindTexture(GL_TEXTURE_2D, rts[cur]->tex);
-    gl::glActiveTexture(GL_TEXTURE0 + 1);
-    gl::glBindTexture(GL_TEXTURE_2D, rts[a]->tex);
-    gl::glUniform1i(gl::glGetUniformLocation(mixProg_, "dry"), 0);
-    gl::glUniform1i(gl::glGetUniformLocation(mixProg_, "wet"), 1);
-    gl::glUniform1f(gl::glGetUniformLocation(mixProg_, "amount"), mix);
-    drawFullscreen();
-    gl::glActiveTexture(GL_TEXTURE0);
+    mixInto(rts[cur]->tex, rts[a]->tex, mix, *rts[b]);
     cur = b;
   }
   return cur;
@@ -353,8 +382,9 @@ int Compositor::applyChain(const std::vector<core::Effect>& chain, RenderTarget*
 
 void Compositor::render(const core::Composition& comp, double now, const core::ModContext& mod) {
   mod_ = mod;
+  layerPlayhead_.clear();
   if (final_.w != comp.width || final_.h != comp.height) {
-    for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &final_}) { t->destroy(); t->create(comp.width, comp.height); }
+    for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_}) { t->destroy(); t->create(comp.width, comp.height); }
   }
   gl::glDisable(GL_BLEND);
   gl::glDisable(GL_SCISSOR_TEST);
@@ -367,11 +397,30 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
     if (layer.bypassed || layer.activeColumn < 0 || opacity <= 0.f) continue;
     const auto& slot = layer.clips[static_cast<size_t>(layer.activeColumn)];
     if (!slot) continue;
+    const double pos = advance(*slot, layer.triggeredAt, layer.startOffset, now);
+    layerPlayhead_[layer.id] = pos;
+    const core::Clip* prev = nullptr;
+    float t = 1.f;
+    if (layer.prevColumn >= 0 && layer.transitionStart >= 0 && layer.transitionSeconds > 0.f) {
+      t = static_cast<float>((now - layer.transitionStart) / layer.transitionSeconds);
+      if (t < 1.f) prev = layer.clips[static_cast<size_t>(layer.prevColumn)] ? &*layer.clips[static_cast<size_t>(layer.prevColumn)] : nullptr;
+    }
     clearTarget(scratch_);
-    if (!renderClip(*slot, resFor(*slot), now - layer.triggeredAt, scratch_)) continue;
+    if (!renderClip(*slot, resFor(*slot), pos, scratch_) && !prev) continue;
 
     RenderTarget* pool[3] = {&scratch_, &fxA_, &fxB_};
     int cur = applyChain(slot->effects, pool, 0, now);
+    if (prev) {
+      // Crossfade: keep the incoming clip in trans_, render the outgoing clip, then mix.
+      mixInto(pool[cur]->tex, pool[cur]->tex, 0.f, trans_);
+      const double prevPos = advance(*prev, layer.prevTriggeredAt, layer.prevStartOffset, now);
+      clearTarget(scratch_);
+      renderClip(*prev, resFor(*prev), prevPos, scratch_);
+      const int pc = applyChain(prev->effects, pool, 0, now);
+      const int out = (pc + 1) % 3;
+      mixInto(pool[pc]->tex, trans_.tex, std::clamp(t, 0.f, 1.f), *pool[out]);
+      cur = out;
+    }
     cur = applyChain(layer.effects, pool, cur, now);
 
     bindTarget(*dst);
@@ -403,6 +452,11 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
   ++frameIndex_;
   lastNow_ = now;
+  // Forget playheads of play-throughs that did not render this frame.
+  for (auto it = play_.begin(); it != play_.end();) {
+    if (!it->second.used) it = play_.erase(it);
+    else { it->second.used = false; ++it; }
+  }
 }
 
 GLuint Compositor::thumbnail(const core::Clip& clip) {
@@ -412,7 +466,8 @@ GLuint Compositor::thumbnail(const core::Clip& clip) {
   if (!r.thumb.tex) r.thumb.create(192, 108);
   clearTarget(r.thumb);
   // Generators: snapshot at t = 1 s. Movies: first decoded frame (arrives asynchronously).
-  const bool drawn = renderClip(clip, r, r.isf ? 1.0 : 0.0, r.thumb);
+  const double thumbPos = r.isf ? 1.0 : 0.0;
+  const bool drawn = renderClip(clip, r, thumbPos, r.thumb);
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
   if (drawn) r.thumbDone = true;
   return drawn ? r.thumb.tex : 0;

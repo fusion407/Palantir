@@ -37,6 +37,9 @@ struct SetBpm { double bpm; };
 struct TapTempo {};
 struct NudgeBeats { double beats; };
 struct Resync {};
+struct NextColumn {};   // trigger the column after the last one triggered
+struct PrevColumn {};
+struct JumpToCue { int layer, column, slot; };  // play the clip from a cue point
 // --- edits (undoable) ---
 struct AssignClip { int layer, column; ClipSource source; std::string name; };
 struct RemoveClip { int layer, column; };
@@ -54,14 +57,21 @@ struct RemoveEffect { uint64_t effect; };
 struct MoveEffect { uint64_t effect; int delta; };
 struct SetEffectBypass { uint64_t effect; bool bypassed; };
 struct SetQuantize { Quantize quantize; };
+struct SetClipPlayMode { int layer, column; PlayMode mode; };
+struct SetClipReverse { int layer, column; bool reverse; };
+struct SetCue { int layer, column, slot; double seconds; };  // seconds < 0 clears the cue
+struct SetLayerTransition { int layer; float seconds; };
+struct SetAutopilot { int layer; Autopilot autopilot; };
 }  // namespace cmd
 
 using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLayer, cmd::ClearAll, cmd::SetBpm,
-                             cmd::TapTempo, cmd::NudgeBeats, cmd::Resync, cmd::AssignClip, cmd::RemoveClip,
+                             cmd::TapTempo, cmd::NudgeBeats, cmd::Resync, cmd::NextColumn, cmd::PrevColumn,
+                             cmd::JumpToCue, cmd::AssignClip, cmd::RemoveClip,
                              cmd::MoveClip, cmd::SetLayerOpacity, cmd::SetLayerBlend, cmd::SetLayerBypass,
                              cmd::SetMasterOpacity, cmd::AddLayer, cmd::AddColumn, cmd::SetParam, cmd::SetPhase,
                              cmd::AddEffect, cmd::RemoveEffect, cmd::MoveEffect, cmd::SetEffectBypass,
-                             cmd::SetQuantize>;
+                             cmd::SetQuantize, cmd::SetClipPlayMode, cmd::SetClipReverse, cmd::SetCue,
+                             cmd::SetLayerTransition, cmd::SetAutopilot>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1
@@ -77,6 +87,7 @@ class Engine {
   double time() const { return time_; }
   double beats() const { return clock_.beatsAt(time_); }
   const std::vector<PendingTrigger>& pending() const { return pending_; }
+  int lastColumn() const { return lastColumn_; }
 
   // Advances engine time and fires quantized triggers that are due.
   void tick(double now);
@@ -99,9 +110,11 @@ class Engine {
   struct Snapshot { Composition comp; std::string key; double at; };
   void pushUndo(const std::string& coalesceKey);
   void restoreKeepingPlayState(Composition from);
-  bool startClip(int layer, int column, double at);
+  bool startClip(int layer, int column, double at, double offset = 0);
   bool startColumn(int column, double at);
   bool queueOrRun(int layer, int column);
+  void runAutopilot(double now);
+  int stepColumn(int delta) const;
   Param* findParamMut(uint64_t id);
   std::vector<Effect>* effectsOfMut(const Target& t);
   std::vector<Effect>* chainContaining(uint64_t effectId, size_t& index);
@@ -111,6 +124,8 @@ class Engine {
   double time_ = 0;
   uint64_t revision_ = 0;
   std::vector<PendingTrigger> pending_;
+  int lastColumn_ = -1;
+  uint64_t rng_ = 0x2545F4914F6CDD1Dull;
   std::deque<Snapshot> undo_, redo_;
   static constexpr size_t kMaxUndo = 200;
 };

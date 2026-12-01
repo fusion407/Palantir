@@ -1,5 +1,8 @@
 #include "core/model.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace palantir::core {
 
 const char* blendModeName(BlendMode m) {
@@ -7,6 +10,46 @@ const char* blendModeName(BlendMode m) {
                                           "Difference", "Lighten", "Darken", "Subtract"};
   const int i = static_cast<int>(m);
   return (i >= 0 && i < static_cast<int>(BlendMode::Count)) ? names[i] : "?";
+}
+
+const char* playModeName(PlayMode m) {
+  switch (m) {
+    case PlayMode::Loop: return "Loop";
+    case PlayMode::Bounce: return "Bounce";
+    case PlayMode::OnceHold: return "Play once & hold";
+    case PlayMode::RandomBeat: return "Random frame per beat";
+    default: return "?";
+  }
+}
+
+size_t movieFrame(PlayMode mode, double pos, size_t frames, double fps, double beats) {
+  if (frames == 0) return 0;
+  const long long n = static_cast<long long>(frames);
+  const long long f = static_cast<long long>(std::floor(pos * fps));
+  auto wrap = [](long long v, long long m) { return ((v % m) + m) % m; };
+  switch (mode) {
+    case PlayMode::Bounce: {
+      if (n < 2) return 0;
+      const long long m = wrap(f, 2 * n - 2);
+      return static_cast<size_t>(m < n ? m : 2 * n - 2 - m);
+    }
+    case PlayMode::OnceHold: return static_cast<size_t>(std::clamp<long long>(f, 0, n - 1));
+    case PlayMode::RandomBeat: {
+      uint64_t x = static_cast<uint64_t>(static_cast<long long>(std::floor(beats))) * 0x9E3779B97F4A7C15ull;
+      x ^= x >> 29; x *= 0xBF58476D1CE4E5B9ull; x ^= x >> 32;
+      return static_cast<size_t>(x % frames);
+    }
+    default: return static_cast<size_t>(wrap(f, n));
+  }
+}
+
+const char* autopilotModeName(AutopilotMode m) {
+  switch (m) {
+    case AutopilotMode::Off: return "Off";
+    case AutopilotMode::Next: return "Next clip";
+    case AutopilotMode::Random: return "Random clip";
+    default: return "?";
+  }
 }
 
 const char* quantizeName(Quantize q) {

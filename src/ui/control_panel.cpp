@@ -8,7 +8,9 @@
 
 #include <imgui.h>
 
+#include "control/mapping.h"
 #include "core/isf_meta.h"
+#include "core/paths.h"
 
 namespace palantir::ui {
 
@@ -228,9 +230,13 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                    ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-  // Global shortcuts (ignored while typing in a text field).
+  router_ = app.control.router;
+  paths_.clear();
+  for (auto& r : listParams(comp)) paths_[r.param->id] = r.path;
+
+  // Global shortcuts (ignored while typing in a text field, and while learning so keys can be mapped).
   const ImGuiIO& io = ImGui::GetIO();
-  if (!io.WantTextInput) {
+  if (!io.WantTextInput && !learning()) {
     for (int i = 0; i < 9; ++i)
       if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + i), false) && !io.KeyCtrl)
         out.push_back(TriggerColumn{i});
@@ -262,7 +268,13 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
   ImGui::Spacing();
   drawAudio(app);
   ImGui::Spacing();
-  drawBrowser();
+  if (ImGui::BeginTabBar("lefttabs")) {
+    if (ImGui::BeginTabItem("Library")) { drawBrowser(); ImGui::EndTabItem(); }
+    const ImGuiTabItemFlags ctlFlags = app.openControlTab ? ImGuiTabItemFlags_SetSelected : 0;
+    app.openControlTab = false;
+    if (ImGui::BeginTabItem("Control###control", nullptr, ctlFlags)) { drawControl(engine, app.control); ImGui::EndTabItem(); }
+    ImGui::EndTabBar();
+  }
   ImGui::EndChild();
   ImGui::SameLine();
 
@@ -293,9 +305,24 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   ImGui::SameLine();
   if (ImGui::Button("+ Column")) out.push_back(AddColumn{});
   ImGui::SameLine();
-  if (ImGui::Button("Clear All")) out.push_back(ClearAll{});
+  if (ImGui::Button("Clear All") && !learnClick({control::ActionKind::ClearAll})) out.push_back(ClearAll{});
+  ImGui::SameLine();
+  if (ImGui::Button("< Col") && !learnClick({control::ActionKind::PrevColumn})) out.push_back(PrevColumn{});
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trigger the previous column");
+  ImGui::SameLine();
+  if (ImGui::Button("Col >") && !learnClick({control::ActionKind::NextColumn})) out.push_back(NextColumn{});
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trigger the next column");
   ImGui::SameLine();
   if (ImGui::Button("Composition")) selection_ = Target::composition();
+  if (router_) {
+    ImGui::SameLine();
+    const bool on = router_->learnMode;
+    if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.35f, 0.1f, 1));
+    if (ImGui::Button("LEARN")) { router_->learnMode = !on; router_->cancelLearn(); }
+    if (on) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("MIDI / key / OSC learn: click a target (clip, column, button, or the L next to a parameter),\nthen press or move a control.");
+  }
   ImGui::SameLine();
   ImGui::TextDisabled("|");
   ImGui::SameLine();
@@ -312,6 +339,36 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   if (ImGui::Button(app.fullscreen ? "Output: windowed" : "Output: fullscreen")) app.toggleRequested = true;
   ImGui::SameLine();
   ImGui::TextDisabled("  %.0f fps   1-9 column · Space clear · T tap · Ctrl+Z/Y undo/redo", fps);
+  if (learning()) {
+    const auto& target = router_->learnTarget();
+    ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), "LEARN  %s", target ? ("armed: " + control::describe(*target) + "  -  now press or move a control").c_str()
+                                                                    : "click something to map (clip, column, button, or L next to a parameter)");
+    if (!router_->lastLearned().empty()) { ImGui::SameLine(); ImGui::TextDisabled("   last: %s", router_->lastLearned().c_str()); }
+  }
+}
+
+bool ControlPanel::learnClick(const control::Action& a) {
+  if (!learning()) return false;
+  router_->armLearn(a);
+  return true;
+}
+
+void ControlPanel::drawParamRow(const Param& p, const ModContext& mod, std::vector<Command>& out) {
+  if (learning()) {
+    auto it = paths_.find(p.id);
+    if (it != paths_.end()) {
+      ImGui::PushID(imId(p.id));
+      const bool armed = router_->learnTarget() && router_->learnTarget()->kind == control::ActionKind::Param &&
+                         router_->learnTarget()->param == it->second;
+      if (armed) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.35f, 0.1f, 1));
+      if (ImGui::SmallButton("L")) router_->armLearn({control::ActionKind::Param, -1, -1, it->second});
+      if (armed) ImGui::PopStyleColor();
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Learn: %s", it->second.c_str());
+      ImGui::PopID();
+      ImGui::SameLine();
+    }
+  }
+  drawParam(p, mod, out);
 }
 
 void ControlPanel::drawClock(const Engine& engine, std::vector<Command>& out) {
@@ -321,7 +378,7 @@ void ControlPanel::drawClock(const Engine& engine, std::vector<Command>& out) {
   ImGui::SetNextItemWidth(90);
   if (ImGui::DragFloat("##bpm", &bpm, 0.1f, 20.f, 400.f, "%.1f BPM")) out.push_back(SetBpm{bpm});
   ImGui::SameLine();
-  if (ImGui::Button("TAP")) out.push_back(TapTempo{});
+  if (ImGui::Button("TAP") && !learnClick({control::ActionKind::TapTempo})) out.push_back(TapTempo{});
   ImGui::SameLine();
   if (ImGui::ArrowButton("##nudgeL", ImGuiDir_Left)) out.push_back(NudgeBeats{-0.03});
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Nudge earlier");
@@ -329,7 +386,7 @@ void ControlPanel::drawClock(const Engine& engine, std::vector<Command>& out) {
   if (ImGui::ArrowButton("##nudgeR", ImGuiDir_Right)) out.push_back(NudgeBeats{0.03});
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Nudge later");
   ImGui::SameLine();
-  if (ImGui::Button("Resync")) out.push_back(Resync{});
+  if (ImGui::Button("Resync") && !learnClick({control::ActionKind::Resync})) out.push_back(Resync{});
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Make now the start of a bar");
 
   // Beat indicator: 4 boxes, the current beat lit, brightness fading through the beat.
@@ -423,7 +480,8 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
   for (int c = 0; c < nCols; ++c) {
     ImGui::SameLine();
     ImGui::PushID(c);
-    if (ImGui::Button(comp.columns[static_cast<size_t>(c)].name.c_str(), ImVec2(kCellW, 0)))
+    if (ImGui::Button(comp.columns[static_cast<size_t>(c)].name.c_str(), ImVec2(kCellW, 0)) &&
+        !learnClick({control::ActionKind::TriggerColumn, -1, c, {}}))
       out.push_back(TriggerColumn{c});
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trigger every clip in this column (key %d)", c + 1);
     ImGui::PopID();
@@ -440,7 +498,7 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
     if (ImGui::Selectable(layer.name.c_str(), layerSelected, 0, ImVec2(kLayerPanelW - 118, 0))) selection_ = Target::ofLayer(li);
     if (!layer.effects.empty()) { ImGui::SameLine(); ImGui::TextDisabled("fx%zu", layer.effects.size()); }
     ImGui::SameLine(kLayerPanelW - 62);
-    if (ImGui::SmallButton("X")) out.push_back(ClearLayer{li});
+    if (ImGui::SmallButton("X") && !learnClick({control::ActionKind::ClearLayer, li, -1, {}})) out.push_back(ClearLayer{li});
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clear layer");
     ImGui::SameLine();
     const bool bypass = layer.bypassed;
@@ -510,7 +568,7 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
         clicked = false;
       }
       ImGui::PopStyleColor(pushed);
-      if (clicked) {
+      if (clicked && !learnClick({control::ActionKind::TriggerClip, li, c, {}})) {
         out.push_back(TriggerClip{li, c});
         selection_ = Target::ofClip(li, c);
       }
@@ -569,8 +627,8 @@ void ControlPanel::drawEffects(const Engine& engine, render::Compositor& rc, con
     if (open) {
       const std::string err = rc.errorFor(e.id);
       if (!err.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", err.c_str());
-      drawParam(e.mix, mod, out);
-      for (auto& p : e.params) drawParam(p, mod, out);
+      drawParamRow(e.mix, mod, out);
+      for (auto& p : e.params) drawParamRow(p, mod, out);
     }
     ImGui::PopID();
   }
@@ -590,25 +648,199 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
   switch (selection_.kind) {
     case Target::Kind::Composition:
       ImGui::TextDisabled("COMPOSITION");
-      drawParam(comp.master, mod, out);
+      drawParamRow(comp.master, mod, out);
       break;
     case Target::Kind::Layer: {
-      const auto& l = comp.layers[static_cast<size_t>(selection_.layer)];
+      const int li = selection_.layer;
+      const auto& l = comp.layers[static_cast<size_t>(li)];
       ImGui::TextDisabled("LAYER  %s", l.name.c_str());
-      drawParam(l.opacity, mod, out);
+      drawParamRow(l.opacity, mod, out);
+      ImGui::SeparatorText("Transition & autopilot");
+      float tr = l.transitionSeconds;
+      ImGui::SetNextItemWidth(220);
+      if (ImGui::SliderFloat("Crossfade", &tr, 0.f, 5.f, tr <= 0.f ? "cut" : "%.2f s")) out.push_back(SetLayerTransition{li, tr});
+      Autopilot ap = l.autopilot;
+      bool apChanged = false;
+      ImGui::SetNextItemWidth(140);
+      if (ImGui::BeginCombo("Autopilot", autopilotModeName(ap.mode))) {
+        for (int m = 0; m < static_cast<int>(AutopilotMode::Count); ++m)
+          if (ImGui::Selectable(autopilotModeName(static_cast<AutopilotMode>(m)), m == static_cast<int>(ap.mode))) {
+            ap.mode = static_cast<AutopilotMode>(m);
+            apChanged = true;
+          }
+        ImGui::EndCombo();
+      }
+      if (ap.mode != AutopilotMode::Off) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        apChanged |= ImGui::DragFloat("##apamt", &ap.amount, 0.25f, 0.25f, 600.f, ap.inBeats ? "every %.2f beats" : "every %.2f s");
+        ImGui::SameLine();
+        apChanged |= ImGui::Checkbox("in beats", &ap.inBeats);
+      }
+      if (apChanged) out.push_back(SetAutopilot{li, ap});
       break;
     }
     case Target::Kind::Clip: {
-      const Clip* c = comp.clipAt(selection_.layer, selection_.column);
+      const int li = selection_.layer, ci = selection_.column;
+      const Clip* c = comp.clipAt(li, ci);
       if (!c) return;
-      ImGui::TextDisabled("CLIP  %s  (%s, %s)", c->name.c_str(), comp.layers[static_cast<size_t>(selection_.layer)].name.c_str(),
-                          comp.columns[static_cast<size_t>(selection_.column)].name.c_str());
-      if (c->params.empty() && c->source.kind == SourceKind::Movie) ImGui::TextDisabled("Movie clip: no source parameters yet");
-      for (auto& p : c->params) drawParam(p, mod, out);
+      const Layer& layer = comp.layers[static_cast<size_t>(li)];
+      ImGui::TextDisabled("CLIP  %s  (%s, %s)", c->name.c_str(), layer.name.c_str(),
+                          comp.columns[static_cast<size_t>(ci)].name.c_str());
+      // Transport.
+      const bool playing = layer.activeColumn == ci;
+      const double playhead = playing ? rc.playhead(layer.id) : 0.0;
+      const double duration = rc.clipDuration(*c);
+      ImGui::SetNextItemWidth(170);
+      if (ImGui::BeginCombo("##playmode", playModeName(c->playMode))) {
+        for (int m = 0; m < static_cast<int>(PlayMode::Count); ++m)
+          if (ImGui::Selectable(playModeName(static_cast<PlayMode>(m)), m == static_cast<int>(c->playMode)))
+            out.push_back(SetClipPlayMode{li, ci, static_cast<PlayMode>(m)});
+        ImGui::EndCombo();
+      }
+      ImGui::SameLine();
+      bool rev = c->reverse;
+      if (ImGui::Checkbox("Reverse", &rev)) out.push_back(SetClipReverse{li, ci, rev});
+      ImGui::SameLine();
+      if (duration > 0) ImGui::TextDisabled("  %s %.2f / %.2f s", playing ? "playing" : "stopped", std::fmod(std::max(0.0, playhead), duration), duration);
+      else ImGui::TextDisabled("  %s %.2f s", playing ? "playing" : "stopped", playhead);
+      drawParamRow(c->speed, mod, out);
+      // Cue points: Set stores the current playhead; Go plays from it.
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted("Cues");
+      for (int q = 0; q < kCueSlots; ++q) {
+        ImGui::SameLine(q == 0 ? 120.f : 0.f);
+        ImGui::PushID(q);
+        const bool set = c->cues[q] >= 0;
+        char label[32];
+        std::snprintf(label, sizeof label, set ? "Go %d (%.1fs)" : "Set %d", q + 1, c->cues[q]);
+        if (ImGui::Button(label)) {
+          if (set) out.push_back(JumpToCue{li, ci, q});
+          else out.push_back(SetCue{li, ci, q, duration > 0 ? std::fmod(std::max(0.0, playhead), duration) : playhead});
+        }
+        if (set && ImGui::BeginPopupContextItem("cuectx")) {
+          if (ImGui::MenuItem("Set to playhead")) out.push_back(SetCue{li, ci, q, duration > 0 ? std::fmod(std::max(0.0, playhead), duration) : playhead});
+          if (ImGui::MenuItem("Clear")) out.push_back(SetCue{li, ci, q, -1});
+          ImGui::EndPopup();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(set ? "Play from this cue (right-click to reset or clear)" : "Store the current playhead");
+        ImGui::PopID();
+      }
+      if (!c->params.empty()) ImGui::SeparatorText("Source");
+      for (auto& p : c->params) drawParamRow(p, mod, out);
       break;
     }
   }
   drawEffects(engine, rc, selection_, mod, out);
+}
+
+void ControlPanel::drawControl(const Engine& engine, ControlState& cs) {
+  (void)engine;
+  if (!cs.router) { ImGui::TextDisabled("Control unavailable"); return; }
+  control::Router& r = *cs.router;
+  ImGui::BeginChild("control", ImVec2(0, 0), ImGuiChildFlags_Borders);
+
+  // --- MIDI ports ---
+  ImGui::SeparatorText("MIDI");
+  auto portCombo = [](const char* label, const std::vector<std::string>& names, int& index) {
+    bool changed = false;
+    const char* preview = index >= 0 && index < static_cast<int>(names.size()) ? names[static_cast<size_t>(index)].c_str() : "(none)";
+    ImGui::SetNextItemWidth(-60);
+    if (ImGui::BeginCombo(label, preview)) {
+      if (ImGui::Selectable("(none)", index < 0)) { index = -1; changed = true; }
+      for (int i = 0; i < static_cast<int>(names.size()); ++i)
+        if (ImGui::Selectable(names[static_cast<size_t>(i)].c_str(), i == index)) { index = i; changed = true; }
+      ImGui::EndCombo();
+    }
+    return changed;
+  };
+  cs.midiRequested |= portCombo("In", cs.midiIns, cs.midiIn);
+  cs.midiRequested |= portCombo("Out", cs.midiOuts, cs.midiOut);
+  if (cs.midiIns.empty()) ImGui::TextDisabled("No MIDI inputs found. Connect a controller and restart.");
+  if (!cs.midiStatus.empty()) ImGui::TextDisabled("%s", cs.midiStatus.c_str());
+
+  // --- OSC ---
+  ImGui::SeparatorText("OSC");
+  cs.oscRequested |= ImGui::Checkbox("Enabled", &cs.oscEnabled);
+  ImGui::SetNextItemWidth(90);
+  if (ImGui::InputInt("In port", &cs.oscInPort, 0)) cs.oscRequested = true;
+  ImGui::SetNextItemWidth(120);
+  if (ImGui::InputText("##outhost", cs.oscOutHost, sizeof cs.oscOutHost)) cs.oscRequested = true;
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(90);
+  if (ImGui::InputInt("Out port", &cs.oscOutPort, 0)) cs.oscRequested = true;
+  if (!cs.oscStatus.empty()) ImGui::TextDisabled("%s", cs.oscStatus.c_str());
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Address space: /palantir/<param path>, /palantir/layers/N/clips/M/connect,\n/palantir/columns/M/connect, /palantir/tempo/tap ... (see control/router.h)");
+
+  // --- Mappings ---
+  ImGui::SeparatorText("Mappings");
+  if (!cs.lastInput.empty()) ImGui::TextDisabled("Last input: %s", cs.lastInput.c_str());
+  {
+    const bool on = r.learnMode;
+    if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.35f, 0.1f, 1));
+    if (ImGui::Button(on ? "Stop learning" : "Learn")) { r.learnMode = !on; r.cancelLearn(); }
+    if (on) ImGui::PopStyleColor();
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("8x8 grid template")) { r.setMappings(control::makeGridTemplate()); r.touch(); }
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("APC mini-style layout: pads 0-63 = clips (bottom row = layer 1), notes 64-71 = columns,\n82-89 = clear layer, CC 48-55 = layer opacity, CC 56 = master, note 98 = tap.\nAdjust with Learn for other controllers.");
+  ImGui::SameLine();
+  if (ImGui::Button("Clear")) { r.mappings().mappings.clear(); r.touch(); }
+
+  auto& fb = r.mappings().feedback;
+  ImGui::SetNextItemWidth(-1);
+  int vals[4] = {fb.playing, fb.pending, fb.loaded, fb.empty};
+  if (ImGui::InputInt4("##fb", vals)) {
+    fb.playing = vals[0]; fb.pending = vals[1]; fb.loaded = vals[2]; fb.empty = vals[3];
+    r.touch();
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("LED feedback velocities: playing, pending (blink), loaded, empty");
+
+  auto& maps = r.mappings().mappings;
+  if (maps.empty()) ImGui::TextDisabled("No mappings. Use Learn or the grid template.");
+  int removeAt = -1;
+  for (size_t i = 0; i < maps.size(); ++i) {
+    ImGui::PushID(static_cast<int>(i));
+    if (ImGui::SmallButton("x")) removeAt = static_cast<int>(i);
+    ImGui::SameLine();
+    std::string in = control::describe(maps[i].in);
+    if (maps[i].in.kind == control::InputKind::Key) {
+      const char* name = ImGui::GetKeyName(static_cast<ImGuiKey>(maps[i].in.number));
+      if (name && *name) in = std::string("Key ") + name;
+    }
+    ImGui::Text("%-14s -> %s", in.c_str(), control::describe(maps[i].action).c_str());
+    ImGui::PopID();
+  }
+  if (removeAt >= 0) { r.mappings().remove(static_cast<size_t>(removeAt)); r.touch(); }
+
+  // --- Presets ---
+  ImGui::SeparatorText("Presets");
+  ImGui::SetNextItemWidth(160);
+  ImGui::InputText("##pname", presetName_, sizeof presetName_);
+  ImGui::SameLine();
+  if (ImGui::Button("Save preset") && presetName_[0]) {
+    std::string err;
+    control::MappingSet copy = r.mappings();
+    copy.name = presetName_;
+    if (!control::saveMappings(copy, cs.presetDir / (std::string(presetName_) + ".json"), err)) cs.midiStatus = err;
+  }
+  std::error_code ec;
+  for (auto& e : std::filesystem::directory_iterator(cs.presetDir, ec)) {
+    if (e.path().extension() != ".json") continue;
+    ImGui::PushID(e.path().string().c_str());
+    if (ImGui::SmallButton("Load")) {
+      control::MappingSet loaded;
+      std::string err;
+      if (control::loadMappings(loaded, e.path(), err)) { r.setMappings(std::move(loaded)); r.touch(); }
+      else cs.midiStatus = err;
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(e.path().stem().string().c_str());
+    ImGui::PopID();
+  }
+  ImGui::TextDisabled("Folder: %s", cs.presetDir.string().c_str());
+  ImGui::EndChild();
 }
 
 }  // namespace palantir::ui

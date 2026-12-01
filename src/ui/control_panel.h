@@ -4,9 +4,11 @@
 
 #include <array>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
+#include "control/router.h"
 #include "core/engine.h"
 #include "render/compositor.h"
 
@@ -23,6 +25,23 @@ struct BrowserEntry {
   std::string label;
 };
 
+// Live-control settings and status shared between the shell and the UI.
+struct ControlState {
+  control::Router* router = nullptr;
+  std::vector<std::string> midiIns, midiOuts;
+  int midiIn = -1, midiOut = -1;
+  bool midiRequested = false;  // UI picked new ports
+  std::string midiStatus;
+  bool oscEnabled = true;
+  int oscInPort = 7000;
+  char oscOutHost[64] = "127.0.0.1";
+  int oscOutPort = 7001;
+  bool oscRequested = false;  // UI changed OSC settings
+  std::string oscStatus;
+  std::filesystem::path presetDir;  // controller mapping presets (*.json)
+  std::string lastInput;            // most recent controller input, for display
+};
+
 // State shared between the app shell and the UI.
 struct AppState {
   bool undoRequested = false, redoRequested = false;
@@ -34,6 +53,8 @@ struct AppState {
   core::ModContext mod;
   std::string audioStatus;
   std::array<float, 48> spectrum{};
+  ControlState control;
+  bool openControlTab = false;  // select the Control tab on the next frame
 };
 
 class ControlPanel {
@@ -55,16 +76,24 @@ class ControlPanel {
   void drawAudio(const AppState& app);
   void drawGrid(const core::Engine& engine, render::Compositor& rc, std::vector<core::Command>& out);
   void drawBrowser();
+  void drawControl(const core::Engine& engine, ControlState& cs);
   void drawProperties(const core::Engine& engine, render::Compositor& rc, const core::ModContext& mod,
                       std::vector<core::Command>& out);
   void drawEffects(const core::Engine& engine, render::Compositor& rc, const core::Target& target,
                    const core::ModContext& mod, std::vector<core::Command>& out);
   void dropEffectTarget(const core::Target& target, std::vector<core::Command>& out);
+  void drawParamRow(const core::Param& p, const core::ModContext& mod, std::vector<core::Command>& out);
+  // In learn mode, arms `a` and returns true (the click must not perform the action).
+  bool learnClick(const control::Action& a);
+  bool learning() const { return router_ && router_->learnMode; }
 
   std::vector<std::filesystem::path> dirs_;
   std::vector<BrowserEntry> entries_;
   int hoveredLayer_ = -1, hoveredColumn_ = -1;
   core::Target selection_ = core::Target::composition();
+  control::Router* router_ = nullptr;
+  std::map<uint64_t, std::string> paths_;  // param id -> address, refreshed each frame
+  char presetName_[64] = "my-controller";
 };
 
 // Draws one parameter row (value + modulation source). Exposed for reuse.

@@ -1,0 +1,66 @@
+// Controller mappings: an input (MIDI note/CC, key, OSC address) bound to an
+// action (trigger a clip/column, clear, tempo, or drive a parameter by path).
+// Mapping sets belong to the controller rig, not the composition, so they are
+// saved as presets on disk and are not part of undo.
+#pragma once
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace palantir::control {
+
+enum class InputKind { MidiNote, MidiCC, Key, Osc };
+
+struct Binding {
+  InputKind kind = InputKind::MidiNote;
+  int channel = -1;     // MIDI channel 0-15, -1 = any
+  int number = 0;       // note / CC number, or key code
+  std::string address;  // OSC address
+  bool operator==(const Binding&) const = default;
+};
+
+enum class ActionKind { Param, TriggerClip, TriggerColumn, ClearLayer, ClearAll, TapTempo, Resync, NextColumn, PrevColumn };
+
+struct Action {
+  ActionKind kind = ActionKind::TriggerClip;
+  int layer = -1, column = -1;  // 0-based
+  std::string param;            // core::paths address for ActionKind::Param
+  bool operator==(const Action&) const = default;
+};
+
+struct Mapping {
+  Binding in;
+  Action action;
+};
+
+// MIDI note velocities sent back to light pads (APC-style controllers use
+// velocity as the LED colour).
+struct FeedbackValues {
+  int playing = 1, pending = 2, loaded = 5, empty = 0;
+};
+
+struct MappingSet {
+  std::string name = "Untitled";
+  FeedbackValues feedback;
+  std::vector<Mapping> mappings;
+
+  // Adds or replaces the mapping for `in`.
+  void bind(const Binding& in, const Action& action);
+  void remove(size_t index);
+};
+
+std::string describe(const Binding& b);   // e.g. "Note 36 ch1", "CC 48", "OSC /x/y"
+std::string describe(const Action& a);    // e.g. "Trigger L2 C3", "layers/1/opacity"
+
+bool saveMappings(const MappingSet& set, const std::filesystem::path& file, std::string& error);
+bool loadMappings(MappingSet& set, const std::filesystem::path& file, std::string& error);
+
+// Template for 8×8 pad controllers laid out like the APC mini:
+// pads (notes 0-63, bottom-left = 0) → clips (row = layer, from the bottom),
+// notes 64-71 → column triggers, notes 82-89 → clear layer (top row first),
+// faders CC 48-55 → layer opacity 1-8, CC 56 → master, note 98 → tap tempo.
+MappingSet makeGridTemplate();
+
+}  // namespace palantir::control

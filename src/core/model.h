@@ -24,6 +24,24 @@ double quantizeBeats(Quantize q);  // grid size in beats (0 = off)
 
 enum class SourceKind { Generator, Movie };
 
+// How a clip's playhead maps to movie frames.
+enum class PlayMode : int { Loop, Bounce, OnceHold, RandomBeat, Count };
+const char* playModeName(PlayMode m);
+// Frame index for a playhead position (seconds). RandomBeat jumps to a pseudo-random
+// frame on every beat. Pure function, used by the renderer and tests.
+size_t movieFrame(PlayMode mode, double positionSeconds, size_t frames, double fps, double beats);
+
+enum class AutopilotMode : int { Off, Next, Random, Count };
+const char* autopilotModeName(AutopilotMode m);
+
+struct Autopilot {
+  AutopilotMode mode = AutopilotMode::Off;
+  bool inBeats = true;  // amount is beats (true) or seconds (false)
+  float amount = 8.f;
+};
+
+constexpr int kCueSlots = 4;
+
 struct ClipSource {
   SourceKind kind = SourceKind::Generator;
   std::filesystem::path path;  // .fs ISF shader or .mov Hap movie
@@ -43,7 +61,10 @@ struct Clip {
   uint64_t id = 0;
   std::string name;
   ClipSource source;
-  float speed = 1.0f;
+  Param speed;               // playback rate multiplier (modulatable)
+  bool reverse = false;
+  PlayMode playMode = PlayMode::Loop;
+  double cues[kCueSlots] = {-1, -1, -1, -1};  // seconds into the clip; -1 = unset
   std::vector<Param> params;  // generator inputs (ISF); empty for movies
   std::vector<Effect> effects;
 };
@@ -56,8 +77,15 @@ struct Layer {
   bool bypassed = false;
   std::vector<std::optional<Clip>> clips;  // one slot per column
   std::vector<Effect> effects;
+  float transitionSeconds = 0.f;           // crossfade when switching clips (0 = cut)
+  Autopilot autopilot;
+  // --- play state (not undone) ---
   int activeColumn = -1;                   // -1 = nothing playing
   double triggeredAt = 0;                  // engine time when the active clip started
+  double startOffset = 0;                  // playhead (s) at triggeredAt, e.g. a cue point
+  int prevColumn = -1;                     // clip fading out during a transition
+  double prevTriggeredAt = 0, prevStartOffset = 0;
+  double transitionStart = -1;             // engine time the crossfade began
 };
 
 struct Column {
@@ -97,7 +125,7 @@ void forEachParam(Composition& c, Fn&& fn) {
     fn(l.opacity);
     effects(l.effects);
     for (auto& slot : l.clips)
-      if (slot) { for (auto& p : slot->params) fn(p); effects(slot->effects); }
+      if (slot) { fn(slot->speed); for (auto& p : slot->params) fn(p); effects(slot->effects); }
   }
 }
 

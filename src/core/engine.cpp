@@ -73,15 +73,27 @@ void Engine::pushUndo(const std::string& key) {
 }
 
 void Engine::restoreKeepingPlayState(Composition from) {
-  std::map<uint64_t, std::pair<int, double>> play;
-  for (auto& l : comp_.layers) play[l.id] = {l.activeColumn, l.triggeredAt};
+  struct Play { int col, prevCol; double trig, offset, prevTrig, prevOffset, transStart; };
+  std::map<uint64_t, Play> play;
+  for (auto& l : comp_.layers)
+    play[l.id] = {l.activeColumn, l.prevColumn, l.triggeredAt, l.startOffset, l.prevTriggeredAt, l.prevStartOffset,
+                  l.transitionStart};
+  auto valid = [](const Layer& l, int col) {
+    return col >= 0 && col < static_cast<int>(l.clips.size()) && l.clips[static_cast<size_t>(col)];
+  };
   for (auto& l : from.layers) {
     auto it = play.find(l.id);
-    if (it != play.end()) { l.activeColumn = it->second.first; l.triggeredAt = it->second.second; }
-    else l.activeColumn = -1;
-    if (l.activeColumn >= static_cast<int>(l.clips.size()) ||
-        (l.activeColumn >= 0 && !l.clips[static_cast<size_t>(l.activeColumn)]))
-      l.activeColumn = -1;
+    if (it != play.end()) {
+      const Play& p = it->second;
+      l.activeColumn = p.col; l.triggeredAt = p.trig; l.startOffset = p.offset;
+      l.prevColumn = p.prevCol; l.prevTriggeredAt = p.prevTrig; l.prevStartOffset = p.prevOffset;
+      l.transitionStart = p.transStart;
+    } else {
+      l.activeColumn = l.prevColumn = -1;
+    }
+    // A restored grid may no longer have a clip where something is playing.
+    if (!valid(l, l.activeColumn)) l.activeColumn = -1;
+    if (!valid(l, l.prevColumn)) l.prevColumn = -1;
   }
   comp_ = std::move(from);
   pending_.clear();
@@ -109,21 +121,68 @@ bool Engine::redo() {
 
 // ---- triggering ---------------------------------------------------------------
 
-bool Engine::startClip(int layer, int column, double at) {
+bool Engine::startClip(int layer, int column, double at, double offset) {
   if (!comp_.clipAt(layer, column)) return false;
   auto& l = comp_.layers[static_cast<size_t>(layer)];
+  // Crossfade from the clip that is playing, if the layer has a transition time.
+  if (l.transitionSeconds > 0.f && l.activeColumn >= 0 && l.activeColumn != column) {
+    l.prevColumn = l.activeColumn;
+    l.prevTriggeredAt = l.triggeredAt;
+    l.prevStartOffset = l.startOffset;
+    l.transitionStart = at;
+  } else {
+    l.prevColumn = -1;
+    l.transitionStart = -1;
+  }
   l.activeColumn = column;
   l.triggeredAt = at;
+  l.startOffset = offset;
   return true;
+}
+
+int Engine::stepColumn(int delta) const {
+  const int n = static_cast<int>(comp_.columns.size());
+  if (n == 0) return -1;
+  const int from = lastColumn_ < 0 ? (delta > 0 ? -1 : 0) : lastColumn_;
+  return ((from + delta) % n + n) % n;
+}
+
+void Engine::runAutopilot(double now) {
+  for (int li = 0; li < static_cast<int>(comp_.layers.size()); ++li) {
+    auto& l = comp_.layers[static_cast<size_t>(li)];
+    const Autopilot& ap = l.autopilot;
+    if (ap.mode == AutopilotMode::Off || l.activeColumn < 0 || ap.amount <= 0.f) continue;
+    const double due = ap.inBeats ? clock_.timeAtBeat(clock_.beatsAt(l.triggeredAt) + ap.amount)
+                                  : l.triggeredAt + ap.amount;
+    if (now < due) continue;
+    std::vector<int> candidates;
+    const int n = static_cast<int>(l.clips.size());
+    if (ap.mode == AutopilotMode::Next) {
+      for (int k = 1; k <= n; ++k) {
+        const int c = (l.activeColumn + k) % n;
+        if (l.clips[static_cast<size_t>(c)]) { candidates.push_back(c); break; }
+      }
+    } else {
+      for (int c = 0; c < n; ++c)
+        if (l.clips[static_cast<size_t>(c)] && c != l.activeColumn) candidates.push_back(c);
+      if (candidates.empty()) candidates.push_back(l.activeColumn);
+    }
+    if (candidates.empty()) continue;
+    rng_ ^= rng_ << 13; rng_ ^= rng_ >> 7; rng_ ^= rng_ << 17;  // xorshift64
+    const int next = candidates[static_cast<size_t>(rng_ % candidates.size())];
+    // Start exactly on the boundary so autopilot stays in time with the music.
+    if (next == l.activeColumn) { l.triggeredAt = due; l.startOffset = 0; }
+    else startClip(li, next, due);
+    ++revision_;
+  }
 }
 
 bool Engine::startColumn(int column, double at) {
   if (!validColumn(comp_, column)) return false;
   // Arena-style: layers with a clip in this column start it; empty cells stop the layer.
   for (int i = 0; i < static_cast<int>(comp_.layers.size()); ++i) {
-    auto& l = comp_.layers[static_cast<size_t>(i)];
-    if (comp_.clipAt(i, column)) { l.activeColumn = column; l.triggeredAt = at; }
-    else l.activeColumn = -1;
+    if (comp_.clipAt(i, column)) startClip(i, column, at);
+    else comp_.layers[static_cast<size_t>(i)].activeColumn = -1;
   }
   return true;
 }
@@ -131,6 +190,7 @@ bool Engine::startColumn(int column, double at) {
 bool Engine::queueOrRun(int layer, int column) {
   if (layer >= 0 ? !comp_.clipAt(layer, column) : !validColumn(comp_, column)) return false;
   const double grid = quantizeBeats(comp_.quantize);
+  if (layer < 0) lastColumn_ = column;
   if (grid <= 0) return layer >= 0 ? startClip(layer, column, time_) : startColumn(column, time_);
   const double b = clock_.beatsAt(time_);
   double at = std::ceil(b / grid - 1e-9) * grid;
@@ -142,6 +202,7 @@ bool Engine::queueOrRun(int layer, int column) {
 
 void Engine::tick(double now) {
   time_ = now;
+  runAutopilot(now);
   if (pending_.empty()) return;
   const double b = clock_.beatsAt(now);
   bool fired = false;
@@ -181,6 +242,19 @@ bool Engine::apply(const Command& command) {
           [&](const cmd::TapTempo&) { clock_.tap(time_); return true; },
           [&](const cmd::NudgeBeats& n) { clock_.nudge(n.beats, time_); return true; },
           [&](const cmd::Resync&) { clock_.resync(time_); return true; },
+          [&](const cmd::NextColumn&) { const int col = stepColumn(1); return col >= 0 && queueOrRun(-1, col); },
+          [&](const cmd::PrevColumn&) { const int col = stepColumn(-1); return col >= 0 && queueOrRun(-1, col); },
+          [&](const cmd::JumpToCue& j) {
+            const Clip* clip = c.clipAt(j.layer, j.column);
+            if (!clip || j.slot < 0 || j.slot >= kCueSlots || clip->cues[j.slot] < 0) return false;
+            auto& l = c.layers[static_cast<size_t>(j.layer)];
+            if (l.activeColumn == j.column) {  // jump within the playing clip: no transition
+              l.triggeredAt = time_;
+              l.startOffset = clip->cues[j.slot];
+              return true;
+            }
+            return startClip(j.layer, j.column, time_, clip->cues[j.slot]);
+          },
           [&](const cmd::AssignClip& a) {
             if (!validLayer(c, a.layer) || !validColumn(c, a.column)) return false;
             pushUndo("");
@@ -188,6 +262,7 @@ bool Engine::apply(const Command& command) {
             clip.id = c.newId();
             clip.name = a.name.empty() ? a.source.path.stem().string() : a.name;
             clip.source = a.source;
+            clip.speed = makeFloatParam(c.newId(), "speed", "Speed", 1.f, 0.f, 4.f);
             if (a.source.kind == SourceKind::Generator) {
               IsfMeta meta;
               std::string err;
@@ -313,6 +388,38 @@ bool Engine::apply(const Command& command) {
           [&](const cmd::SetQuantize& q) {
             pushUndo("");
             c.quantize = q.quantize;
+            return true;
+          },
+          [&](const cmd::SetClipPlayMode& m) {
+            if (!c.clipAt(m.layer, m.column)) return false;
+            pushUndo("");
+            c.clipAt(m.layer, m.column)->playMode = m.mode;
+            return true;
+          },
+          [&](const cmd::SetClipReverse& r) {
+            if (!c.clipAt(r.layer, r.column)) return false;
+            pushUndo("");
+            c.clipAt(r.layer, r.column)->reverse = r.reverse;
+            return true;
+          },
+          [&](const cmd::SetCue& q) {
+            if (!c.clipAt(q.layer, q.column) || q.slot < 0 || q.slot >= kCueSlots) return false;
+            pushUndo("");
+            c.clipAt(q.layer, q.column)->cues[q.slot] = q.seconds < 0 ? -1 : q.seconds;
+            return true;
+          },
+          [&](const cmd::SetLayerTransition& t) {
+            if (!validLayer(c, t.layer)) return false;
+            pushUndo("transition:" + std::to_string(c.layers[static_cast<size_t>(t.layer)].id));
+            c.layers[static_cast<size_t>(t.layer)].transitionSeconds = std::clamp(t.seconds, 0.f, 30.f);
+            return true;
+          },
+          [&](const cmd::SetAutopilot& a) {
+            if (!validLayer(c, a.layer)) return false;
+            pushUndo("autopilot:" + std::to_string(c.layers[static_cast<size_t>(a.layer)].id));
+            Autopilot ap = a.autopilot;
+            ap.amount = std::clamp(ap.amount, 0.25f, 3600.f);
+            c.layers[static_cast<size_t>(a.layer)].autopilot = ap;
             return true;
           },
       },
