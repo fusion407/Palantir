@@ -1,6 +1,7 @@
 #include "core/engine.h"
 
 #include "core/ffgl_meta.h"
+#include "core/sources.h"
 
 #include <algorithm>
 #include <cmath>
@@ -316,9 +317,8 @@ bool Engine::apply(const Command& command) {
             clip.source = a.source;
             clip.speed = makeFloatParam(c.newId(), "speed", "Speed", 1.f, 0.f, 4.f);
             if (a.source.kind == SourceKind::Generator) {
-              IsfMeta meta;
               std::string err;
-              if (parseIsf(a.source.path, meta, err)) clip.params = paramsFromIsf(meta, c);
+              sourceParams(a.source.path, c, clip.params, false, err);
             }
             c.layers[static_cast<size_t>(a.layer)].clips[static_cast<size_t>(a.column)] = std::move(clip);
             return true;
@@ -397,23 +397,17 @@ bool Engine::apply(const Command& command) {
           [&](const cmd::AddEffect& a) {
             auto* chain = effectsOfMut(a.target);
             if (!chain) return false;
-            std::string err;
-            IsfMeta meta;
-            FfglInfo ffglInfo;
-            const bool isFfgl = a.path.extension() == ".dll";
-            if (isFfgl) {
-              if (!queryFfgl(a.path, ffglInfo, err) || ffglInfo.type != ffgl::FF_EFFECT) return false;
-            } else if (!parseIsf(a.path, meta, err) || !meta.isEffect) {
-              return false;
-            }
+            std::string err, pluginName;
+            std::vector<Param> params;
+            if (!sourceParams(a.path, c, params, true, err, &pluginName)) return false;
             pushUndo("");
             chain = effectsOfMut(a.target);
             Effect e;
             e.id = c.newId();
-            e.name = isFfgl && !ffglInfo.name.empty() ? ffglInfo.name : a.path.stem().string();
+            e.name = !pluginName.empty() ? pluginName : a.path.stem().string();
             e.path = a.path;
             e.mix = makeFloatParam(c.newId(), "mix", "Mix", 1.f, 0.f, 1.f);
-            e.params = isFfgl ? paramsFromFfgl(ffglInfo, c) : paramsFromIsf(meta, c);
+            e.params = std::move(params);
             chain->push_back(std::move(e));
             return true;
           },
@@ -564,6 +558,23 @@ bool Engine::apply(const Command& command) {
             c.decks.erase(c.decks.begin() + r.deck);
             if (c.activeDeck > r.deck) --c.activeDeck;
             return true;
+          },
+          [&](const cmd::RefreshSourceParams& r) {
+            bool any = false;
+            std::string err;
+            auto effects = [&](std::vector<Effect>& fx) {
+              for (auto& e : fx) if (e.path == r.path) any |= refreshParams(r.path, c, e.params, err);
+            };
+            auto clip = [&](std::optional<Clip>& slot) {
+              if (!slot) return;
+              if (slot->source.kind == SourceKind::Generator && slot->source.path == r.path)
+                any |= refreshParams(r.path, c, slot->params, err);
+              effects(slot->effects);
+            };
+            effects(c.effects);
+            for (auto& l : c.layers) { effects(l.effects); for (auto& s : l.clips) clip(s); }
+            for (auto& d : c.decks) for (auto& [lid, slots] : d.clips) for (auto& s : slots) clip(s);
+            return any;
           },
           [&](const cmd::SetTimecodeCues& t) {
             if (t.cues == c.timecodeCues) return true;

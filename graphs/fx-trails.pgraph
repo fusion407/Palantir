@@ -1,0 +1,21 @@
+{
+  "format": "palantir-graph",
+  "version": 1,
+  "nodes": [
+    {"id": 1, "type": "output", "x": 820, "y": 120, "values": {}},
+    {"id": 2, "type": "input", "x": 40, "y": 60, "values": {}},
+    {"id": 3, "type": "param", "x": 40, "y": 260, "name": "decay", "values": {"default": 0.9, "min": 0.5, "max": 0.99}},
+    {"id": 4, "type": "param", "x": 40, "y": 420, "name": "zoom", "values": {"default": 1.015, "min": 0.95, "max": 1.05}},
+    {"id": 5, "type": "feedback", "x": 300, "y": 60, "values": {"rotate": 0.002}},
+    {"id": 6, "type": "color", "x": 560, "y": 60, "values": {"saturation": 1.3, "hue": 0.0}},
+    {"id": 7, "type": "lfo", "x": 300, "y": 360, "values": {"shape": 0.0, "beats": 8.0, "min": -0.1, "max": 0.1}}
+  ],
+  "links": [
+    {"from": [2, "image"], "to": [5, "image"]},
+    {"from": [3, "out"], "to": [5, "decay"]},
+    {"from": [4, "out"], "to": [5, "zoom"]},
+    {"from": [5, "image"], "to": [6, "image"]},
+    {"from": [7, "out"], "to": [6, "hue"]},
+    {"from": [6, "image"], "to": [1, "image"]}
+  ]
+}

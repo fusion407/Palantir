@@ -74,7 +74,9 @@ struct AddDeck { std::string name; };          // adds an empty deck (same colum
 struct SelectDeck { int deck; };               // playing clips keep playing (held) until replaced
 struct RenameDeck { int deck; std::string name; };
 struct RemoveDeck { int deck; };
-struct SetTimecodeCues { std::vector<TimecodeCue> cues; };  // replaces the whole advanced-output setup; ids of 0 are assigned
+struct SetTimecodeCues { std::vector<TimecodeCue> cues; };
+// A source file (graph, ISF) changed: rebuild the params of every clip/effect using it, keeping values by name.
+struct RefreshSourceParams { std::filesystem::path path; };  // replaces the whole advanced-output setup; ids of 0 are assigned
 }  // namespace cmd
 
 using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLayer, cmd::ClearAll, cmd::SetBpm,
@@ -87,7 +89,8 @@ using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLay
                              cmd::SetLayerTransition, cmd::SetAutopilot, cmd::SetOutput, cmd::SetLayerSolo,
                              cmd::SetLayerCrossfade, cmd::SetCrossfadeCurve, cmd::GroupLayers, cmd::SetLayerGroup,
                              cmd::SetGroupBypass, cmd::RemoveGroup, cmd::AddDeck, cmd::SelectDeck,
-                             cmd::RenameDeck, cmd::RemoveDeck, cmd::SetTimecodeCues>;
+                             cmd::RenameDeck, cmd::RemoveDeck, cmd::SetTimecodeCues,
+                             cmd::RefreshSourceParams>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1

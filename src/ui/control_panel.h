@@ -83,6 +83,10 @@ struct AppState {
   ControlState control;
   bool openControlTab = false;  // select the Control tab on the next frame
   bool showOutputEditor = false;
+  // Node graphs.
+  std::filesystem::path editGraph;   // UI asked to open this graph in the editor
+  std::filesystem::path graphDir;    // where new graphs are created
+  bool graphEditorFocused = false;   // the editor has the keyboard: skip global shortcuts
   uint64_t dmxPackets = 0;
 };
 
@@ -123,6 +127,7 @@ class ControlPanel {
   int hoveredLayer_ = -1, hoveredColumn_ = -1;
   core::Target selection_ = core::Target::composition();
   control::Router* router_ = nullptr;
+  AppState* app_ = nullptr;
   std::map<uint64_t, std::string> paths_;  // param id -> address, refreshed each frame
   char presetName_[64] = "my-controller";
   char deckName_[64] = "";

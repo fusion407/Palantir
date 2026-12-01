@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "core/ffgl_meta.h"
+#include "core/sources.h"
 
 namespace palantir::core {
 namespace {
@@ -109,15 +110,7 @@ void effectsFromJson(const json& arr, std::vector<Effect>& out, Composition& c, 
     e.mix = makeFloatParam(c.newId(), "mix", "Mix", 1.f, 0.f, 1.f);
     if (je.contains("mix")) applyParam(je["mix"], e.mix);
     std::string err;
-    if (e.path.extension() == ".dll") {
-      FfglInfo info;
-      if (queryFfgl(e.path, info, err)) e.params = paramsFromFfgl(info, c);
-      else warnings.push_back("FFGL effect '" + e.name + "': " + err);
-    } else {
-      IsfMeta meta;
-      if (parseIsf(e.path, meta, err)) e.params = paramsFromIsf(meta, c);
-      else warnings.push_back("effect '" + e.name + "': " + err);
-    }
+    if (!sourceParams(e.path, c, e.params, false, err)) warnings.push_back("effect '" + e.name + "': " + err);
     applyParamsByName(je.value("params", json::array()), e.params, warnings, "effect '" + e.name + "'");
     out.push_back(std::move(e));
   }
@@ -179,9 +172,8 @@ Clip clipFromJson(const json& jc, Composition& c, const fs::path& base, std::vec
   if (jc.contains("cues") && jc["cues"].is_array())
     for (size_t q = 0; q < static_cast<size_t>(kCueSlots) && q < jc["cues"].size(); ++q) cl.cues[q] = jc["cues"][q].get<double>();
   if (cl.source.kind == SourceKind::Generator) {
-    IsfMeta meta;
     std::string err;
-    if (parseIsf(cl.source.path, meta, err)) cl.params = paramsFromIsf(meta, c);
+    sourceParams(cl.source.path, c, cl.params, false, err);
   }
   applyParamsByName(jc.value("params", json::array()), cl.params, warnings, "clip '" + cl.name + "'");
   effectsFromJson(jc.value("effects", json::array()), cl.effects, c, base, warnings);

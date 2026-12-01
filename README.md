@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M7d**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock sync, and LTC timecode cues. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M8**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock sync, LTC timecode cues, and a node-graph editor for building your own generators and effects. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -33,7 +33,7 @@ To use your own footage, encode it to Hap with any Hap-capable encoder, such as 
 
 ## Library
 
-The library panel lists three kinds of item:
+The library panel lists these kinds of item:
 
 | Tag | What it is | Folder |
 |---|---|---|
@@ -41,6 +41,7 @@ The library panel lists three kinds of item:
 | **[FX]** | ISF effect, i.e. an ISF file with an `inputImage` input | `effects/` |
 | **[MOV]** | Hap movie | `media/` |
 | **[FFGL]** | FFGL 2 effect plugin (`.dll`) | `plugins/` next to the exe |
+| **[GRAPH]** / **[FX GRAPH]** | Node graph (`.pgraph`): a generator, or an effect if it has an *Input* node | `graphs/` |
 | **[SPOUT]** | Live Spout sender from another app. The list refreshes every 2 s. | — |
 
 Standard ISF files work, including multi-pass ones (`PASSES` with persistent and float buffers). Image inputs other than `inputImage` aren't supported yet. Saving a shader reloads it live in the grid.
@@ -158,6 +159,18 @@ Click **Output setup** in the toolbar.
 
 The setup is saved in the composition. Scripts can read and write it at `GET/PUT /api/v1/output`.
 
+### Node graphs
+
+Build generators and effects by wiring nodes instead of writing shaders. *+ Graph* or *+ Effect graph* in the library creates a starter graph in `graphs/` and opens it. Double-click a [GRAPH] item, or press *Edit graph* in Properties, to edit an existing one.
+
+- **Value nodes** (yellow pins) are computed on the CPU every frame: Constant, Param, Time, Beat, LFO, Audio, Math, Map range, Smooth.
+- **Texture nodes** (blue pins) render on the GPU: Input, Output, Solid color, Gradient, Noise, Shape, Transform, Blur, Blend, Color adjust, Kaleidoscope, Displace, Threshold, Feedback.
+- Any unconnected value input can be typed into on the node; connect a value output to drive it instead.
+- **Param** nodes become ordinary parameters on the clip or effect, so they can be modulated, MIDI-mapped, and set over OSC or the API.
+- Loops are only allowed through a **Feedback** node's input, which reads the previous frame.
+
+In the editor: right-click the canvas to add a node, drag from a pin to connect, drag a connected input away to disconnect, middle-drag to pan, Del to delete, and Ctrl+Z / Ctrl+Y to undo and redo. The preview shows the graph live (an effect graph previews on the current output). Edits save automatically. Every clip and effect using the file reloads within half a second, and keeps the values of params that still exist.
+
 ### Editing
 
 | Action | How |
@@ -175,7 +188,7 @@ The setup is saved in the composition. Scripts can read and write it at `GET/PUT
 
 | Option | Effect |
 |---|---|
-| `--shaders DIR` / `--effects DIR` / `--media DIR` | Library folders. By default Palantir searches next to the exe, then up to 3 parent folders. |
+| `--shaders DIR` / `--effects DIR` / `--graphs DIR` / `--media DIR` | Library folders. By default Palantir searches next to the exe, then up to 3 parent folders. |
 | `--empty` | Start with an empty grid |
 | `--no-audio` / `--fake-audio` | No audio input / a synthetic kick drum on every beat |
 | `--bpm N` | Starting tempo |
@@ -185,6 +198,7 @@ The setup is saved in the composition. Scripts can read and write it at `GET/PUT
 | `--midi-in NAME` / `--midi-out NAME` | Open MIDI ports whose names contain NAME |
 | `--frames N --capture out.ppm [--capture-ui ui.ppm]` | Render N frames, save images, print live modulated values and layer state, then exit (for tests) |
 | `file.palantir` | Open a composition at startup |
+| `--edit-graph FILE.pgraph` | Open a node graph in the editor at startup |
 | `--record out.mov` / `--spout-out` | Start recording / Spout output at startup |
 | `--http-port N` / `--http-host ADDR` / `--no-http` | API server settings |
 | `--output-preset blend3` / `--output-editor` / `--capture-screens PREFIX` | Test helpers for advanced output |

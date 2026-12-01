@@ -105,4 +105,4 @@ Everything else is the same under A or B: FFmpeg + Hap, miniaudio, RtMidi, oscpa
 2. **Platforms:** defaulting to Windows-first (Spout, DX interop); macOS needs a Metal backend later.
 3. **Licensing model** for Palantir. Ableton Link is GPLv2 unless you get a commercial licence, and FFmpeg must be dynamically linked (LGPL). These choices force the answer to open-source vs. closed.
 4. **Plugin strategy:** ISF only for MVP (recommended), with FFGL hosting in v1.
-5. **Node-graph editor (Wire-like):** postpone to after v1. It is a product in its own right.
+5. **Node-graph editor (Wire-like):** postponed to after v1 in this plan, then built early as M8 (see the roadmap). Graphs are `.pgraph` files that run wherever ISF does.

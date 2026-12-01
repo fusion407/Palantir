@@ -19,6 +19,7 @@
 #include "media/hap_player.h"
 #include "render/gl.h"
 #include "render/ffgl_host.h"
+#include "render/graph_renderer.h"
 #include "render/isf.h"
 #include "video/spout_io.h"
 
@@ -54,9 +55,11 @@ class Compositor {
   // Last load error for a clip or effect id (empty when fine).
   std::string errorFor(uint64_t id) const;
 
-  // Reloads ISF shaders whose files changed on disk (keeps the old program on errors).
-  // Returns the number reloaded.
+  // Reloads ISF shaders and node graphs whose files changed on disk (keeps the old
+  // program on errors). Returns the number reloaded.
   int reloadChangedShaders();
+  // Graph files reloaded since the last call (their params may have changed).
+  std::vector<std::filesystem::path> takeReloadedGraphs() { return std::move(reloadedGraphs_); }
 
   // Drops resources for clips/effects no longer in `comp`. Call when the model changes.
   void collect(const core::Composition& comp);
@@ -84,6 +87,7 @@ class Compositor {
     isf::PassState pass;
     std::unique_ptr<media::HapPlayer> hap;
     std::unique_ptr<video::SpoutReceiver> spout;
+    std::unique_ptr<GraphInstance> graph;
     GLuint hapTex = 0, hapAlphaTex = 0;  // alpha: Hap Q Alpha's second (RGTC1) plane
     int texW = 0, texH = 0;  // padded to multiples of 4
     bool hasFrame = false;
@@ -97,6 +101,7 @@ class Compositor {
     std::unique_ptr<isf::Shader> isf;
     isf::PassState pass;
     std::unique_ptr<FfglInstance> ffgl;
+    std::unique_ptr<GraphInstance> graph;
     std::string error;
   };
 
@@ -128,6 +133,7 @@ class Compositor {
   double ledReadAt_ = -1;
   GLuint vao_ = 0;
   GLuint movieProg_ = 0, blendProg_ = 0, masterProg_ = 0, blitProg_ = 0, mixProg_ = 0;
+  std::vector<std::filesystem::path> reloadedGraphs_;
   int frameIndex_ = 0;
   double lastNow_ = 0;
   core::ModContext mod_;

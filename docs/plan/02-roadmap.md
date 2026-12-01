@@ -194,19 +194,33 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - 77 unit tests, covering decode-pool stress with 24 players, Hap Q Alpha plane equality, ISF size expressions, and polygon masks.
   - Renders: trails smearing scrolling bars, a Hap Q Alpha ring over bars, and an L-shaped mask clipping a screen.
 
+### M8 — Node-graph editor — ✅ done 2026-12-01
+Wire-equivalent, in an original design.
+- ✅ `.pgraph` files (JSON): nodes, typed links (value or texture), and editor positions.
+- ✅ 23 node types: 9 value nodes on the CPU and 14 texture nodes on the GPU, one render target per texture node.
+- ✅ Cycles are refused, except through a Feedback node, whose input reads the previous frame.
+- ✅ Param nodes become clip/effect parameters, so they work with modulation, MIDI, OSC and the API.
+- ✅ Graphs work everywhere ISF does: as generator clips, and as effects on clips, layers and the composition. Saved compositions rebuild their params on load.
+- ✅ Hot reload: a saved graph reloads in every clip and effect that uses it. `RefreshSourceParams` rebuilds their params and keeps values (and ids, so mappings survive) by name.
+- ✅ Editor window: node canvas, pins, bezier links, an add-node menu, inline value and option editing, live per-node thumbnails and values, a preview, undo/redo, and auto-save. Library buttons create new graphs.
+- ✅ Bundled examples: `graphs/pulse-rings.pgraph` (generator) and `graphs/fx-trails.pgraph` (effect).
+- ✅ Verified:
+  - 85 unit tests: connection rules, evaluation order with feedback, file round trip, value nodes, params on clips and effects, refresh and reload.
+  - Renders of both example graphs, and a capture of the editor.
+  - Live hot reload through the REST API: adding a Param node to a playing clip's file added the param and kept the edited value of the existing one.
+- Not done yet: graph-in-graph (sub-graphs), image file nodes, and zoom on the editor canvas.
+
 ### Still open
 | Item | Status |
 |---|---|
 | **Ableton Link** | Needs a decision: the SDK is GPLv2 unless licensed commercially (see architecture §7). |
 | **ML effects** (ONNX Runtime + DirectML; depth, person segmentation) | Needs approval to download ONNX Runtime binaries and model weights, and a check of each model's licence. |
 | **NDI** in/out | Needs the NDI SDK, whose licence you have to accept. |
-| **Node-graph editor** for user-built effects (Wire-equivalent) | Not started. A large project of its own. |
 | **Capture cards** (DeckLink) and **DJ-deck sync** (TCNet / StageLinQ) | Not started. Need vendor SDKs or protocol licences. |
 
 ## Immediate next steps
 1. Decide on Ableton Link (GPL vs. commercial licence), ML model downloads, and the NDI SDK licence.
-2. Node-graph editor (a large project of its own), or the licence-gated items above.
-3. Clip transport that chases LTC; a per-channel audio input selector for LTC on a dedicated channel.
+2. Clip transport that chases LTC; a per-channel audio input selector for LTC on a dedicated channel.
 3. Try MIDI control and clock on a real controller (APC mini-style template included).
-2. Scaffold M0 in this repo.
-3. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.
+4. Node graphs: sub-graphs, image file nodes, canvas zoom.
+5. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.

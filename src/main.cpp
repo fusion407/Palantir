@@ -1,6 +1,6 @@
 // Palantir — clip grid, Hap playback, layer compositing, parameter modulation.
 //
-//   palantir [composition.palantir] [--shaders DIR] [--effects DIR] [--media DIR] [--empty] [--no-audio] [--fake-audio]
+//   palantir [composition.palantir] [--shaders DIR] [--effects DIR] [--media DIR] [--graphs DIR] [--edit-graph FILE.pgraph] [--empty] [--no-audio] [--fake-audio]
 //            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
@@ -51,6 +51,7 @@
 #include "render/compositor.h"
 #include "render/gl.h"
 #include "ui/control_panel.h"
+#include "ui/graph_editor.h"
 
 namespace fs = std::filesystem;
 using namespace palantir;
@@ -58,7 +59,8 @@ using namespace palantir;
 namespace {
 
 struct Options {
-  fs::path shaders, effects, media, plugins;
+  fs::path shaders, effects, media, plugins, graphs;
+  fs::path editGraph;  // open this graph in the editor at startup
   fs::path composition;  // open at startup
   fs::path record;       // start recording at startup (tests)
   bool spoutOut = false;
@@ -105,6 +107,8 @@ Options parseArgs(int argc, char** argv) {
     if (s == "--shaders") o.shaders = next();
     else if (s == "--effects") o.effects = next();
     else if (s == "--media") o.media = next();
+    else if (s == "--graphs") o.graphs = next();
+    else if (s == "--edit-graph") o.editGraph = next();
     else if (s == "--empty") o.empty = true;
     else if (s == "--no-audio") o.noAudio = true;
     else if (s == "--fake-audio") o.fakeAudio = true;
@@ -147,6 +151,7 @@ Options parseArgs(int argc, char** argv) {
   if (o.shaders.empty()) o.shaders = findDir(exeDir, "shaders");
   if (o.effects.empty()) o.effects = findDir(exeDir, "effects");
   if (o.media.empty()) o.media = findDir(exeDir, "media");
+  if (o.graphs.empty()) o.graphs = findDir(exeDir, "graphs");
   if (o.plugins.empty()) o.plugins = exeDir / "plugins";
   return o;
 }
@@ -447,7 +452,10 @@ int main(int argc, char** argv) {
   ui::ControlPanel panel;
   app.openControlTab = opt.controlTab;
   app.showOutputEditor = opt.outputEditor;
-  panel.setLibrary({opt.shaders, opt.effects, opt.media, opt.plugins});
+  panel.setLibrary({opt.shaders, opt.effects, opt.graphs, opt.media, opt.plugins});
+  auto graphEditor = std::make_unique<ui::GraphEditor>();
+  app.graphDir = opt.graphs;
+  if (!opt.editGraph.empty()) app.editGraph = opt.editGraph;
 
   // Recording and Spout.
   media::Recorder recorder;
@@ -527,7 +535,7 @@ int main(int argc, char** argv) {
         if (kind) items.push_back({kind, e.path().filename().string(), std::string(reinterpret_cast<const char*>(u8.data()), u8.size())});
       }
     };
-    for (auto& d : {opt.shaders, opt.effects, opt.media, opt.plugins}) add(d);
+    for (auto& d : {opt.shaders, opt.effects, opt.graphs, opt.media, opt.plugins}) add(d);
     for (auto& s : app.spoutSenders) items.push_back({"spout", s, s});
     return items;
   };
@@ -745,6 +753,13 @@ int main(int argc, char** argv) {
     }
 
     panel.draw(engine, compositor, app, fps, commands);
+    if (!app.editGraph.empty()) {
+      std::string gerr;
+      if (!graphEditor->open(app.editGraph, gerr)) app.fileStatus = "Graph: " + gerr;
+      app.editGraph.clear();
+    }
+    graphEditor->draw(app.mod, compositor.finalTexture());
+    app.graphEditorFocused = graphEditor->focused();
     if (!g_dropped.empty()) { panel.onFilesDropped(g_dropped, engine.composition(), commands); g_dropped.clear(); }
     for (auto& c : commands) engine.apply(c);
     if (app.undoRequested) engine.undo();
@@ -807,7 +822,12 @@ int main(int argc, char** argv) {
     // ---- render ------------------------------------------------------------
     app.mod.beats = engine.beats();  // tempo may have changed this frame
     static double lastReloadCheck = 0;
-    if (now - lastReloadCheck > 0.5) { compositor.reloadChangedShaders(); lastReloadCheck = now; }
+    if (now - lastReloadCheck > 0.5) {
+      compositor.reloadChangedShaders();
+      // An edited graph may have gained or lost Param nodes: rebuild the params that use it.
+      for (auto& g : compositor.takeReloadedGraphs()) engine.apply(core::cmd::RefreshSourceParams{g});
+      lastReloadCheck = now;
+    }
     compositor.render(engine.composition(), now, app.mod);
     compositor.renderOutputs(engine.composition());
 
@@ -981,6 +1001,7 @@ int main(int argc, char** argv) {
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
+  graphEditor.reset();  // GL objects: before the context goes
   compositor.shutdown();
   glfwDestroyWindow(out.window);
   glfwDestroyWindow(control);

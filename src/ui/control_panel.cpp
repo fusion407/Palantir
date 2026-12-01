@@ -11,6 +11,9 @@
 #include "control/mapping.h"
 #include "core/ffgl_meta.h"
 #include "core/isf_meta.h"
+#include "core/graph.h"
+#include "core/sources.h"
+#include "ui/graph_editor.h"
 #include "core/paths.h"
 
 namespace palantir::ui {
@@ -58,6 +61,12 @@ LibKind classifyFile(const std::filesystem::path& p) {
     FfglInfo info;
     std::string err;
     return queryFfgl(p, info, err) && info.type == ffgl::FF_EFFECT ? LibKind::Effect : LibKind::Unsupported;
+  }
+  if (ext == ".pgraph") {
+    core::graph::Graph g;
+    std::string err;
+    if (!core::graph::loadGraph(p, g, err)) return LibKind::Generator;  // let the renderer report the error
+    return g.isEffect() ? LibKind::Effect : LibKind::Generator;
   }
   if (ext == ".fs" || ext == ".isf") {
     IsfMeta meta;
@@ -238,12 +247,13 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
                    ImGuiWindowFlags_NoBringToFrontOnFocus);
 
   router_ = app.control.router;
+  app_ = &app;
   paths_.clear();
   for (auto& r : listParams(comp)) paths_[r.param->id] = r.path;
 
   // Global shortcuts (ignored while typing in a text field, and while learning so keys can be mapped).
   const ImGuiIO& io = ImGui::GetIO();
-  if (!io.WantTextInput && !learning()) {
+  if (!io.WantTextInput && !learning() && !app.graphEditorFocused) {
     for (int i = 0; i < 9; ++i)
       if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + i), false) && !io.KeyCtrl)
         out.push_back(TriggerColumn{i});
@@ -492,6 +502,17 @@ void ControlPanel::drawBrowser(AppState& app) {
   ImGui::TextDisabled("LIBRARY");
   ImGui::SameLine();
   if (ImGui::SmallButton("Rescan")) { rescan(); app.spoutRefresh = true; }
+  for (bool fx : {false, true}) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(fx ? "+ Effect graph" : "+ Graph")) {
+      std::string err;
+      const auto p = createGraphFile(app.graphDir, fx, err);
+      if (p.empty()) app.fileStatus = "New graph: " + err;
+      else { rescan(); app.editGraph = p; }
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(fx ? "New node-graph effect in %s" : "New node-graph generator in %s", app.graphDir.string().c_str());
+  }
   ImGui::BeginChild("browser", ImVec2(0, 0), ImGuiChildFlags_Borders);
   spoutSenders_ = app.spoutSenders;
   for (size_t i = 0; i < spoutSenders_.size(); ++i) {
@@ -508,14 +529,18 @@ void ControlPanel::drawBrowser(AppState& app) {
   if (entries_.empty()) ImGui::TextWrapped("No .fs or .mov files found. Drag files onto the grid, or run hapgen.");
   for (size_t i = 0; i < entries_.size(); ++i) {
     const auto& e = entries_[i];
-    const char* tag = e.kind == LibKind::Movie ? "[MOV] " : e.kind != LibKind::Effect ? "[GEN] "
+    const bool isGraph = e.path.extension() == ".pgraph";
+    const char* tag = isGraph ? (e.kind == LibKind::Effect ? "[FX GRAPH] " : "[GRAPH] ")
+                      : e.kind == LibKind::Movie ? "[MOV] " : e.kind != LibKind::Effect ? "[GEN] "
                       : e.path.extension() == ".dll" ? "[FFGL] " : "[FX]  ";
     ImGui::PushID(static_cast<int>(i));
-    ImGui::Selectable((std::string(tag) + e.label).c_str());
+    ImGui::Selectable((std::string(tag) + e.label).c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
+    if (isGraph && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) app.editGraph = e.path;
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s\n%s", e.path.string().c_str(),
+      ImGui::SetTooltip("%s\n%s%s", e.path.string().c_str(),
                         e.kind == LibKind::Effect ? "Drag onto a clip, a layer panel, or the preview (composition)"
-                                                  : "Drag onto a grid cell");
+                                                  : "Drag onto a grid cell",
+                        isGraph ? "\nDouble-click to edit the graph" : "");
     if (ImGui::BeginDragDropSource()) {
       const size_t idx = i;
       ImGui::SetDragDropPayload(kFilePayload, &idx, sizeof idx);
@@ -759,6 +784,7 @@ void ControlPanel::drawEffects(const Engine& engine, render::Compositor& rc, con
     if (open) {
       const std::string err = rc.errorFor(e.id);
       if (!err.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", err.c_str());
+      if (core::isGraphFile(e.path) && ImGui::SmallButton("Edit graph") && app_) app_->editGraph = e.path;
       drawParamRow(e.mix, mod, out);
       for (auto& p : e.params) drawParamRow(p, mod, out);
     }
@@ -863,6 +889,11 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
       if (duration > 0) ImGui::TextDisabled("  %s %.2f / %.2f s", playing ? "playing" : "stopped", std::fmod(std::max(0.0, playhead), duration), duration);
       else ImGui::TextDisabled("  %s %.2f s", playing ? "playing" : "stopped", playhead);
       drawParamRow(c->speed, mod, out);
+      if (c->source.kind == SourceKind::Generator && core::isGraphFile(c->source.path)) {
+        if (ImGui::SmallButton("Edit graph") && app_) app_->editGraph = c->source.path;
+        const std::string err = rc.errorFor(c->id);
+        if (!err.empty()) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", err.c_str()); }
+      }
       // Cue points: Set stores the current playhead; Go plays from it.
       ImGui::AlignTextToFramePadding();
       ImGui::TextUnformatted("Cues");

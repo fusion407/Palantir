@@ -131,6 +131,8 @@ add_library(palantir_core STATIC
   src/core/output.cpp
   src/core/midi_clock.cpp
   src/core/ltc.cpp
+  src/core/graph.cpp
+  src/core/sources.cpp
   src/control/dmx.cpp
   src/control/mapping.cpp
   src/control/router.cpp
@@ -151,7 +153,8 @@ add_library(palantir_core STATIC
   src/video/spout_io.cpp
   src/render/gl.cpp
   src/render/isf.cpp
-  src/render/compositor.cpp)
+  src/render/compositor.cpp
+  src/render/graph_renderer.cpp)
 target_include_directories(palantir_core PUBLIC src ${stb_SOURCE_DIR})
 if(WIN32)
   target_link_libraries(palantir_core PUBLIC spoutgl)
@@ -172,7 +175,7 @@ endfunction()
 palantir_warnings(palantir_core)
 
 # --- app ------------------------------------------------------------------------
-add_executable(palantir src/main.cpp src/ui/control_panel.cpp src/ui/file_dialog.cpp)
+add_executable(palantir src/main.cpp src/ui/control_panel.cpp src/ui/file_dialog.cpp src/ui/graph_editor.cpp)
 target_link_libraries(palantir PRIVATE palantir_core imgui glfw)
 if(WIN32)
   target_link_libraries(palantir PRIVATE opengl32)
@@ -186,7 +189,9 @@ add_custom_command(TARGET palantir POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_SOURCE_DIR}/effects $<TARGET_FILE_DIR:palantir>/effects
   COMMAND ${CMAKE_COMMAND} -E copy_directory
-          ${CMAKE_SOURCE_DIR}/web $<TARGET_FILE_DIR:palantir>/web)
+          ${CMAKE_SOURCE_DIR}/web $<TARGET_FILE_DIR:palantir>/web
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_SOURCE_DIR}/graphs $<TARGET_FILE_DIR:palantir>/graphs)
 
 # --- tools ----------------------------------------------------------------------
 add_executable(hapgen tools/hapgen.cpp)
@@ -200,10 +205,11 @@ palantir_warnings(palantir_mcp)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)
+target_compile_definitions(palantir_tests PRIVATE PALANTIR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 palantir_warnings(palantir_tests)
 add_test(NAME palantir_tests COMMAND palantir_tests)
 

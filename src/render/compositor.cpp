@@ -1,8 +1,11 @@
 #include "render/compositor.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
+
+#include "core/sources.h"
 
 namespace palantir::render {
 namespace {
@@ -265,6 +268,7 @@ void Compositor::shutdown() {
   clips_.clear();
   for (auto& [id, e] : effects_) { isf::destroyState(e.pass); if (e.isf) isf::destroy(*e.isf); }
   effects_.clear();
+  destroyGraphPrograms();
   for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_, &ledRT_}) t->destroy();
   for (auto& t : screens_) t.destroy();
   for (auto& [i, t] : layerOut_) t.destroy();
@@ -286,6 +290,9 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
   std::string err;
   if (clip.source.kind == core::SourceKind::Spout) {
     r.spout = std::make_unique<video::SpoutReceiver>();
+  } else if (clip.source.kind == core::SourceKind::Generator && core::isGraphFile(clip.source.path)) {
+    r.graph = std::make_unique<GraphInstance>();
+    if (!r.graph->load(clip.source.path, err)) { r.failed = true; r.error = err; }
   } else if (clip.source.kind == core::SourceKind::Generator) {
     r.isf = std::make_unique<isf::Shader>();
     if (!isf::load(clip.source.path, *r.isf, err)) { r.failed = true; r.error = err; r.isf.reset(); }
@@ -326,7 +333,10 @@ Compositor::EffectRes& Compositor::resFor(const core::Effect& fx) {
   auto [it, inserted] = effects_.try_emplace(fx.id);
   EffectRes& r = it->second;
   if (!inserted) return r;
-  if (fx.path.extension() == ".dll") {
+  if (core::isGraphFile(fx.path)) {
+    r.graph = std::make_unique<GraphInstance>();
+    r.graph->load(fx.path, r.error);  // kept on failure so a fixed file reloads
+  } else if (fx.path.extension() == ".dll") {
     r.ffgl = std::make_unique<FfglInstance>();
     if (!r.ffgl->create(fx.path, std::max(1, final_.w), std::max(1, final_.h), r.error)) r.ffgl.reset();
   } else {
@@ -365,6 +375,12 @@ struct ParamValues {
       core::evaluate(p, mod, out.data());
       v.emplace_back(&p.name, out);
     }
+  }
+  core::graph::ValueEvaluator::ParamLookup graphLookup() const {
+    return [this](const std::string& name, float& out) {
+      for (auto& [n, val] : v) if (*n == name) { out = val[0]; return true; }
+      return false;
+    };
   }
   isf::ValueLookup lookup() const {
     return [this](const std::string& name) -> const float* {
@@ -417,6 +433,16 @@ void Compositor::mixInto(GLuint dry, GLuint wet, float amount, const RenderTarge
 
 bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position, const RenderTarget& target) {
   if (r.failed) return false;
+  if (r.graph) {
+    const ParamValues values(clip.params, mod_);
+    core::ModContext m = mod_;
+    m.time = position;  // generators run on clip time, like ISF TIME
+    bindTarget(target);
+    gl::glClearColor(0, 0, 0, 0);
+    gl::glClear(GL_COLOR_BUFFER_BIT);
+    r.graph->render(m, values.graphLookup(), 0, target.fbo, target.w, target.h, vao_);
+    return true;
+  }
   if (r.isf) {
     const ParamValues values(clip.params, mod_);
     isf::render(*r.isf, r.pass, {static_cast<float>(position), static_cast<float>(1.0 / 60.0), target.w, target.h, frameIndex_},
@@ -465,13 +491,21 @@ int Compositor::applyChain(const std::vector<core::Effect>& chain, RenderTarget*
   for (const auto& fx : chain) {
     if (fx.bypassed) continue;
     EffectRes& r = resFor(fx);
-    if (!r.isf && !r.ffgl) continue;
+    if (!r.isf && !r.ffgl && !(r.graph && r.graph->ready())) continue;
     const float mix = core::evaluate1(fx.mix, mod_);
     if (mix <= 0.001f) continue;
     const int a = (cur + 1) % 3, b = (cur + 2) % 3;
 
     // Effect pass: rts[cur] -> rts[a]
     clearTarget(*rts[a]);
+    if (r.graph) {
+      const ParamValues values(fx.params, mod_);
+      r.graph->render(mod_, values.graphLookup(), rts[cur]->tex, rts[a]->fbo, rts[a]->w, rts[a]->h, vao_);
+      if (mix >= 0.999f) { cur = a; continue; }
+      mixInto(rts[cur]->tex, rts[a]->tex, mix, *rts[b]);
+      cur = b;
+      continue;
+    }
     if (r.ffgl) {
       r.ffgl->process(rts[cur]->tex, rts[a]->w, rts[a]->h, rts[a]->fbo, fx.params, mod_);
       if (mix >= 0.999f) { cur = a; continue; }
@@ -634,6 +668,27 @@ int Compositor::reloadChangedShaders() {
   };
   for (auto& [id, r] : clips_) check(r.isf, r.pass, r.error, &r.thumbDone);
   for (auto& [id, e] : effects_) check(e.isf, e.pass, e.error, nullptr);
+  // Node graphs: reload in place (a graph that fails keeps rendering its last good version).
+  std::vector<std::filesystem::path> graphs;
+  auto checkGraph = [&](GraphInstance* g, std::string& error, bool* thumbDone, bool* failed) {
+    if (!g || !g->changedOnDisk()) return;
+    std::string err;
+    const auto path = g->path();
+    if (g->load(path, err)) {
+      error.clear();
+      if (failed) *failed = false;
+      if (thumbDone) *thumbDone = false;
+      if (std::find(graphs.begin(), graphs.end(), path) == graphs.end()) graphs.push_back(path);
+      std::printf("[graph] reloaded %s\n", path.filename().string().c_str());
+    } else {
+      error = err;
+      std::fprintf(stderr, "[graph] %s: %s\n", path.filename().string().c_str(), err.c_str());
+    }
+  };
+  for (auto& [id, r] : clips_) checkGraph(r.graph.get(), r.error, &r.thumbDone, &r.failed);
+  for (auto& [id, e] : effects_) checkGraph(e.graph.get(), e.error, nullptr, nullptr);
+  reloaded += static_cast<int>(graphs.size());
+  for (auto& p : graphs) reloadedGraphs_.push_back(p);
   return reloaded;
 }
 

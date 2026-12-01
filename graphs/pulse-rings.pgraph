@@ -1,0 +1,29 @@
+{
+  "format": "palantir-graph",
+  "version": 1,
+  "nodes": [
+    {"id": 1, "type": "output", "x": 1060, "y": 200, "values": {}},
+    {"id": 2, "type": "time", "x": 40, "y": 40, "values": {"speed": 1.0}},
+    {"id": 3, "type": "noise", "x": 300, "y": 20, "values": {"scale": 3.0, "detail": 5.0, "contrast": 1.4}},
+    {"id": 4, "type": "lfo", "x": 40, "y": 200, "values": {"shape": 0.0, "beats": 16.0, "min": 0.0, "max": 1.0}},
+    {"id": 5, "type": "gradient", "x": 300, "y": 300, "values": {"spread": 0.6, "angle": 0.125}},
+    {"id": 6, "type": "blend", "x": 560, "y": 120, "values": {"mode": 2.0, "amount": 1.0}},
+    {"id": 7, "type": "beat", "x": 40, "y": 420, "values": {"beats": 1.0}},
+    {"id": 8, "type": "map", "x": 40, "y": 560, "values": {"inMin": 0.0, "inMax": 1.0, "outMin": 0.05, "outMax": 0.5}},
+    {"id": 9, "type": "shape", "x": 300, "y": 560, "values": {"kind": 1.0, "thickness": 0.015, "softness": 0.01}},
+    {"id": 10, "type": "param", "x": 560, "y": 520, "name": "rings", "values": {"default": 0.8, "min": 0.0, "max": 1.0}},
+    {"id": 11, "type": "blend", "x": 800, "y": 200, "values": {"mode": 1.0}}
+  ],
+  "links": [
+    {"from": [2, "seconds"], "to": [3, "time"]},
+    {"from": [4, "out"], "to": [5, "hue"]},
+    {"from": [5, "image"], "to": [6, "a"]},
+    {"from": [3, "image"], "to": [6, "b"]},
+    {"from": [7, "phase"], "to": [8, "in"]},
+    {"from": [8, "out"], "to": [9, "size"]},
+    {"from": [6, "image"], "to": [11, "a"]},
+    {"from": [9, "image"], "to": [11, "b"]},
+    {"from": [10, "out"], "to": [11, "amount"]},
+    {"from": [11, "image"], "to": [1, "image"]}
+  ]
+}
