@@ -60,7 +60,9 @@ struct SetQuantize { Quantize quantize; };
 struct SetClipPlayMode { int layer, column; PlayMode mode; };
 struct SetClipReverse { int layer, column; bool reverse; };
 struct SetCue { int layer, column, slot; double seconds; };
-struct SyncClock { double bpm, beats; };  // external clock (Ableton Link): tempo and beat position now
+struct SyncClock { double bpm, beats; };
+// Points clips and effects that use an old file at a new one (missing media).
+struct RelinkMedia { std::map<std::filesystem::path, std::filesystem::path> map; };  // external clock (Ableton Link): tempo and beat position now
 struct SetClipChase { int layer, column; bool enabled; Timecode start; };  // follow LTC from `start`  // seconds < 0 clears the cue
 struct SetLayerTransition { int layer; float seconds; };
 struct SetAutopilot { int layer; Autopilot autopilot; };
@@ -92,7 +94,7 @@ using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLay
                              cmd::SetLayerCrossfade, cmd::SetCrossfadeCurve, cmd::GroupLayers, cmd::SetLayerGroup,
                              cmd::SetGroupBypass, cmd::RemoveGroup, cmd::AddDeck, cmd::SelectDeck,
                              cmd::RenameDeck, cmd::RemoveDeck, cmd::SetTimecodeCues,
-                             cmd::RefreshSourceParams, cmd::SetClipChase, cmd::SyncClock>;
+                             cmd::RefreshSourceParams, cmd::SetClipChase, cmd::SyncClock, cmd::RelinkMedia>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1

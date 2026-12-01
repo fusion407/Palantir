@@ -1,6 +1,7 @@
 #include "core/engine.h"
 
 #include "core/ffgl_meta.h"
+#include "core/media_relink.h"
 #include "core/sources.h"
 
 #include <algorithm>
@@ -295,6 +296,13 @@ bool Engine::apply(const Command& command) {
           [&](const cmd::TapTempo&) { clock_.tap(time_); return true; },
           [&](const cmd::NudgeBeats& n) { clock_.nudge(n.beats, time_); return true; },
           [&](const cmd::Resync&) { clock_.resync(time_); return true; },
+          [&](const cmd::RelinkMedia& r) {
+            Composition probe = c;
+            if (relinkMedia(probe, r.map) == 0) return false;
+            pushUndo("");
+            relinkMedia(c, r.map);
+            return true;
+          },
           [&](const cmd::SyncClock& s) {
             // Runs every frame while Link is on: only a tempo change counts as a state change.
             const bool tempoChanged = std::abs(s.bpm - clock_.bpm()) > 0.01;

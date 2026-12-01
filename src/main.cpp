@@ -36,6 +36,7 @@
 #include "audio/analyzer.h"
 #include "audio/audio_input.h"
 #include "control/artnet.h"
+#include "core/media_relink.h"
 #include "control/dmx.h"
 #include "control/midi_io.h"
 #include "control/osc.h"
@@ -398,6 +399,8 @@ int main(int argc, char** argv) {
     if (!core::loadComposition(p, f, warnings, ferr)) { app.fileStatus = "open failed: " + ferr; std::fprintf(stderr, "[file] %s\n", ferr.c_str()); return false; }
     adopt(std::move(f.comp), f.bpm);
     currentFile = p;
+    app.missingMedia = core::findMissingMedia(engine.composition());
+    if (!app.missingMedia.empty()) app.showMissing = true;  // offer to relink right away
     app.fileStatus = warnings.empty() ? "opened " + p.filename().string()
                                       : "opened with " + std::to_string(warnings.size()) + " warning(s): " + warnings.front();
     for (auto& w : warnings) std::fprintf(stderr, "[file] warning: %s\n", w.c_str());
@@ -892,6 +895,19 @@ int main(int argc, char** argv) {
 
     // LED fixtures: sample the composition and send DMX at ~40 Hz.
     const auto& fixtures = engine.composition().output.fixtures;
+    // Missing media: re-checked when the composition changes and every few seconds
+    // (a drive plugged back in). When files come back, failed clips/effects load again.
+    {
+      static uint64_t lastRev = ~0ull;
+      static double lastCheck = -10;
+      if (engine.editRevision() != lastRev || now - lastCheck > 3.0) {
+        const size_t before = app.missingMedia.size();
+        app.missingMedia = core::findMissingMedia(engine.composition());
+        if (app.missingMedia.size() < before) compositor.retryFailed();
+        lastRev = engine.editRevision();
+        lastCheck = now;
+      }
+    }
     // Art-Net discovery: started and stopped from the output editor (or the API).
     if (app.artnetDiscover && !artnet.running()) {
       std::string anErr;

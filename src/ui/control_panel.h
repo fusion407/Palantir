@@ -11,6 +11,7 @@
 #include "control/artnet.h"
 #include "control/router.h"
 #include "core/engine.h"
+#include "core/media_relink.h"
 #include "render/compositor.h"
 
 namespace palantir::ui {
@@ -100,6 +101,9 @@ struct AppState {
   bool graphEditorFocused = false;   // the editor has the keyboard: skip global shortcuts
   uint64_t dmxPackets = 0;
   // Art-Net discovery (off until asked: it listens on the shared port 6454).
+  // Missing media (files the composition uses that are not on disk).
+  std::vector<core::MissingFile> missingMedia;
+  bool showMissing = false;  // the relink window
   bool artnetDiscover = false;
   bool artnetPollNow = false;
   std::vector<control::ArtNode> artnetNodes;
@@ -120,6 +124,9 @@ class ControlPanel {
                       std::vector<core::Command>& out);
 
  private:
+  void drawMissingMedia(AppState& app, std::vector<core::Command>& out);
+  char relinkFolder_[512] = "";
+  std::string relinkStatus_;
   void drawToolbar(const core::Engine& engine, AppState& app, double fps, std::vector<core::Command>& out);
   void drawClock(const core::Engine& engine, std::vector<core::Command>& out);
   void drawAudio(AppState& app);

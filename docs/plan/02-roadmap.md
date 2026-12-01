@@ -96,7 +96,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - **NDI**: needs the NDI SDK and accepting its licence, which you have to do.
   - FFGL sources and mixers (effects only).
   - Syphon (macOS).
-  - "Relocate missing media" UI.
+  - ~~"Relocate missing media" UI~~ (M15).
   - Recording audio.
 
 ## M5 — Remote API (2 wks) · §13 — ✅ done 2026-12-01
@@ -298,6 +298,16 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - Live: two Palantir instances on this PC (five IPv4 adapters) listed each other, with the right IP (192.168.40.201) and distinct MACs. The output editor shows the node.
 - Not verified: real Art-Net hardware (no LED controller here); ArtPoll targeted mode and ArtAddress (remote configuration of nodes) are not implemented.
 - ✅ Follow-up: the main toolbar had grown wide enough to clip the *ndi.video* link at 1500 px. It is now laid out as eight groups (file, edit, grid, crossfader, output setup, display, sharing and record, status) that move to a new row when they no longer fit, using widths measured the frame before. Checked at 1920, 1500 and 1100 px wide; `--control-size WxH` sets the control window size.
+
+### M15 — Relink missing media — ✅ done 2026-12-01
+- ✅ `core::findMissingMedia`: every clip (generator, movie) and effect (ISF, FFGL, graph) file that is not on disk, across all decks, held clips and effect chains, with usage counts. Live sources (Spout, NDI, cameras) never count as missing.
+- ✅ `core::searchFolder`: finds missing files by name under a folder (recursive, case-insensitive). With duplicates, the candidate sharing the most parent-folder names with the old path wins. Once one file is found, files from the same old folder are tried next to its new location first.
+- ✅ `cmd::RelinkMedia` (undoable) rewrites the paths. The compositor now notices a clip or effect whose path changed and reloads it, and when missing files reappear (a drive plugged back in), failed clips and effects are retried.
+- ✅ UI: a red *Missing media (N)* toolbar button, and a *Missing media* window that opens by itself when a composition with missing files is opened. It has *Locate…* per file (which also searches the chosen file's folder for the rest) and *Search folder*. REST: `GET /media/missing`, `POST /media/relink {"folder": …, "map": [{"from","to"}]}`.
+- ✅ Verified:
+  - 108 unit tests: a moved show with a same-named decoy, case differences, an inactive deck and an effect; undo; and REST.
+  - Live: a saved show whose media folder was renamed opened with the window showing the file. Relinking over REST made the clip play in the running app (output went from black to 149/255 average) with nothing left missing.
+- Not done: relinking files used inside graphs (image and sub-graph nodes) and FFGL plugin folders; a folder picker (paths are typed, or found through *Locate…*).
 
 ### Still open
 | Item | Status |

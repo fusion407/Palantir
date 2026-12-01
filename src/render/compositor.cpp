@@ -306,10 +306,42 @@ void Compositor::drawFullscreen() {
   gl::glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
+void Compositor::destroyRes(ClipRes& r) {
+  isf::destroyState(r.pass);
+  if (r.isf) isf::destroy(*r.isf);
+  if (r.hapTex) gl::glDeleteTextures(1, &r.hapTex);
+  if (r.hapAlphaTex) gl::glDeleteTextures(1, &r.hapAlphaTex);
+  r.thumb.destroy();
+}
+
+void Compositor::destroyRes(EffectRes& r) {
+  isf::destroyState(r.pass);
+  if (r.isf) isf::destroy(*r.isf);
+}
+
+void Compositor::retryFailed() {
+  for (auto it = clips_.begin(); it != clips_.end();) {
+    if (!it->second.failed) { ++it; continue; }
+    destroyRes(it->second);
+    it = clips_.erase(it);
+  }
+  for (auto it = effects_.begin(); it != effects_.end();) {
+    if (it->second.error.empty()) { ++it; continue; }
+    destroyRes(it->second);
+    it = effects_.erase(it);
+  }
+}
+
 Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
+  auto found = clips_.find(clip.id);
+  if (found != clips_.end() && (found->second.source.path != clip.source.path || found->second.source.kind != clip.source.kind)) {
+    destroyRes(found->second);  // relinked or reassigned: load the new source
+    clips_.erase(found);
+  }
   auto [it, inserted] = clips_.try_emplace(clip.id);
   ClipRes& r = it->second;
   if (!inserted) return r;
+  r.source = clip.source;
   std::string err;
   if (clip.source.kind == core::SourceKind::Spout) {
     r.spout = std::make_unique<video::SpoutReceiver>();
@@ -359,9 +391,14 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
 }
 
 Compositor::EffectRes& Compositor::resFor(const core::Effect& fx) {
+  if (auto found = effects_.find(fx.id); found != effects_.end() && found->second.path != fx.path) {
+    destroyRes(found->second);
+    effects_.erase(found);
+  }
   auto [it, inserted] = effects_.try_emplace(fx.id);
   EffectRes& r = it->second;
   if (!inserted) return r;
+  r.path = fx.path;
   if (core::isGraphFile(fx.path)) {
     r.graph = std::make_unique<GraphInstance>();
     r.graph->load(fx.path, r.error);  // kept on failure so a fixed file reloads
@@ -761,17 +798,12 @@ void Compositor::collect(const core::Composition& comp) {
   }
   for (auto it = clips_.begin(); it != clips_.end();) {
     if (liveClips.count(it->first)) { ++it; continue; }
-    isf::destroyState(it->second.pass);
-    if (it->second.isf) isf::destroy(*it->second.isf);
-    if (it->second.hapTex) gl::glDeleteTextures(1, &it->second.hapTex);
-    if (it->second.hapAlphaTex) gl::glDeleteTextures(1, &it->second.hapAlphaTex);
-    it->second.thumb.destroy();
+    destroyRes(it->second);
     it = clips_.erase(it);
   }
   for (auto it = effects_.begin(); it != effects_.end();) {
     if (liveFx.count(it->first)) { ++it; continue; }
-    isf::destroyState(it->second.pass);
-    if (it->second.isf) isf::destroy(*it->second.isf);
+    destroyRes(it->second);
     it = effects_.erase(it);
   }
 }

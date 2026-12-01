@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "core/media_relink.h"
 #include "core/paths.h"
 #include "core/serialize.h"
 
@@ -553,6 +554,30 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
 
     // --- advanced output ---
     if (rest == "output" && m == "GET") return ok(outputToJson(comp.output));
+    // --- missing media ---
+    if (rest == "media/missing" && m == "GET") {
+      json list = json::array();
+      for (auto& f : findMissingMedia(comp)) list.push_back({{"path", utf8(f.path)}, {"clips", f.clips}, {"effects", f.effects}});
+      return ok({{"missing", list}});
+    }
+    if (rest == "media/relink" && m == "POST") {
+      const json b = parseBody(req);
+      std::map<std::filesystem::path, std::filesystem::path> map;
+      if (b.contains("map"))
+        for (auto& e : b["map"]) map[fromUtf8(e.value("from", ""))] = fromUtf8(e.value("to", ""));
+      if (b.contains("folder")) {
+        std::vector<std::filesystem::path> missing;
+        for (auto& f : findMissingMedia(comp)) if (!map.count(f.path)) missing.push_back(f.path);
+        for (auto& [from, to] : searchFolder(missing, fromUtf8(b["folder"].get<std::string>()))) map[from] = to;
+      }
+      if (map.empty() && !b.contains("folder")) return bad("body needs \"folder\" or \"map\": [{\"from\",\"to\"}]");
+      json done = json::array();
+      for (auto& [from, to] : map) done.push_back({{"from", utf8(from)}, {"to", utf8(to)}});
+      if (!map.empty()) ctx.apply(cmd::RelinkMedia{map});
+      json still = json::array();
+      for (auto& f : findMissingMedia(ctx.engine->composition())) still.push_back(utf8(f.path));
+      return ok({{"relinked", done}, {"stillMissing", still}});
+    }
     if (rest == "output/artnet") {
       if (!ctx.artnetNodes) return notFound("Art-Net discovery is not available");
       if (m == "PUT") {
@@ -641,6 +666,8 @@ std::string openApiJson() {
       {"post", "/effects/{id}/move", "Move an effect within its chain.", R"({"delta":-1})"},
       {"delete", "/effects/{id}", "Remove an effect.", nullptr},
       {"get", "/output", "Advanced output: screens, slices (input rect, warp grid, soft edges) and LED fixtures.", nullptr},
+      {"get", "/media/missing", "Files the composition uses that are not on disk, with how many clips / effects use each.", nullptr},
+      {"post", "/media/relink", "Relink missing files: search a folder (recursively, by name) and/or give explicit paths.", R"({"folder":"D:/show","map":[{"from":"C:/old/a.mov","to":"D:/show/a.mov"}]})"},
       {"get", "/output/artnet", "Art-Net nodes found by discovery (ArtPoll), with their output universes.", nullptr},
       {"put", "/output/artnet", "Turn Art-Net discovery on or off.", R"({"discover":true})"},
       {"put", "/output", "Replace the advanced output setup (same shape as GET).", R"({"screens":[{"name":"Left","width":1920,"height":1080,"slices":[{"input":[0,0,0.55,1],"grid":[1,1],"softEdge":{"right":0.1}}]}],"fixtures":[]})"},

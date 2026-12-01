@@ -67,6 +67,9 @@ class Compositor {
 
   // Drops resources for clips/effects no longer in `comp`. Call when the model changes.
   void collect(const core::Composition& comp);
+  // Drops clips and effects that failed to load, so they load again next frame
+  // (after missing media reappears or is relinked).
+  void retryFailed();
 
   // Draws `tex` to the currently bound framebuffer as a fullscreen triangle.
   // `vao` must belong to the current context (VAOs are not shared).
@@ -102,6 +105,7 @@ class Compositor {
     bool thumbDone = false;
     std::string error;
     bool failed = false;
+    core::ClipSource source;  // what this was loaded from: a different path reloads it
   };
   struct EffectRes {
     std::unique_ptr<isf::Shader> isf;
@@ -109,9 +113,12 @@ class Compositor {
     std::unique_ptr<FfglInstance> ffgl;
     std::unique_ptr<GraphInstance> graph;
     std::string error;
+    std::filesystem::path path;  // what this was loaded from
   };
 
   ClipRes& resFor(const core::Clip& clip);
+  static void destroyRes(ClipRes& r);
+  static void destroyRes(EffectRes& r);
   EffectRes& resFor(const core::Effect& fx);
   // Renders clip into `target`; returns false if nothing was drawn.
   bool renderClip(const core::Clip& clip, ClipRes& r, double position, const RenderTarget& target);

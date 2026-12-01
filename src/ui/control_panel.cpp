@@ -13,6 +13,7 @@
 #include "core/isf_meta.h"
 #include "core/graph.h"
 #include "core/sources.h"
+#include "ui/file_dialog.h"
 #include "ui/graph_editor.h"
 #include "core/paths.h"
 
@@ -314,6 +315,72 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
 
   ImGui::End();
   drawOutputEditor(engine, rc, app, out);
+  drawMissingMedia(app, out);
+}
+
+void ControlPanel::drawMissingMedia(AppState& app, std::vector<Command>& out) {
+  if (!app.showMissing) return;
+  ImGui::SetNextWindowSize(ImVec2(760, 420), ImGuiCond_FirstUseEver);
+  if (!ImGui::Begin("Missing media", &app.showMissing)) { ImGui::End(); return; }
+  if (app.missingMedia.empty()) {
+    ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "All media found.");
+    if (!relinkStatus_.empty()) ImGui::TextDisabled("%s", relinkStatus_.c_str());
+    ImGui::End();
+    return;
+  }
+  ImGui::TextWrapped("%d file(s) used by this composition are not on disk. Locate one and the others are looked for "
+                     "in the same place (and below it), or search a folder.", static_cast<int>(app.missingMedia.size()));
+  std::vector<std::filesystem::path> all;
+  for (auto& m : app.missingMedia) all.push_back(m.path);
+  // Search a folder by name.
+  ImGui::SetNextItemWidth(420);
+  ImGui::InputTextWithHint("##relinkfolder", "Folder to search, e.g. D:\\Show", relinkFolder_, sizeof relinkFolder_);
+  ImGui::SameLine();
+  ImGui::BeginDisabled(relinkFolder_[0] == 0);
+  if (ImGui::Button("Search folder")) {
+    const auto found = core::searchFolder(all, std::filesystem::path(reinterpret_cast<const char8_t*>(relinkFolder_)));
+    relinkStatus_ = "Found " + std::to_string(found.size()) + " of " + std::to_string(all.size()) + " in " + relinkFolder_;
+    if (!found.empty()) out.push_back(RelinkMedia{found});
+  }
+  ImGui::EndDisabled();
+  if (!relinkStatus_.empty()) ImGui::TextDisabled("%s", relinkStatus_.c_str());
+  ImGui::Separator();
+  if (ImGui::BeginTable("missing", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("File");
+    ImGui::TableSetupColumn("Used by", ImGuiTableColumnFlags_WidthFixed, 140);
+    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 80);
+    ImGui::TableHeadersRow();
+    for (size_t i = 0; i < app.missingMedia.size(); ++i) {
+      const auto& m = app.missingMedia[i];
+      ImGui::PushID(static_cast<int>(i));
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(m.path.filename().string().c_str());
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", m.path.string().c_str());
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", m.path.parent_path().string().c_str());
+      ImGui::TableNextColumn();
+      if (m.clips) ImGui::Text("%d clip%s", m.clips, m.clips == 1 ? "" : "s");
+      if (m.effects) { if (m.clips) ImGui::SameLine(); ImGui::Text("%d effect%s", m.effects, m.effects == 1 ? "" : "s"); }
+      ImGui::TableNextColumn();
+      if (ImGui::SmallButton("Locate...")) {
+        std::string ext = m.path.extension().string();
+        if (!ext.empty() && ext[0] == '.') ext = ext.substr(1);
+        if (auto chosen = openFileDialog(("Find " + m.path.filename().string()).c_str(), ext.empty() ? "*" : ext.c_str())) {
+          std::map<std::filesystem::path, std::filesystem::path> map{{m.path, *chosen}};
+          // The rest probably moved together: look in the chosen file's folder tree.
+          std::vector<std::filesystem::path> others;
+          for (auto& p : all) if (p != m.path) others.push_back(p);
+          for (auto& [from, to] : core::searchFolder(others, chosen->parent_path())) map[from] = to;
+          relinkStatus_ = "Relinked " + std::to_string(map.size()) + " file(s) from " + chosen->parent_path().string();
+          out.push_back(RelinkMedia{map});
+        }
+      }
+      ImGui::PopID();
+    }
+    ImGui::EndTable();
+  }
+  ImGui::End();
 }
 
 void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, std::vector<Command>& out) {
@@ -443,6 +510,15 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   endGroup();
   // 7. Status.
   beginGroup();
+  if (!app.missingMedia.empty()) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.2f, 0.15f, 1));
+    char label[48];
+    std::snprintf(label, sizeof label, "Missing media (%d)", static_cast<int>(app.missingMedia.size()));
+    if (ImGui::Button(label)) app.showMissing = !app.showMissing;
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Some clips or effects point at files that are not on disk. Click to relink them.");
+    ImGui::SameLine();
+  }
   ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled("%.0f fps", fps);
   if (!app.fileStatus.empty()) { ImGui::SameLine(); ImGui::TextDisabled("  %s", app.fileStatus.c_str()); }
