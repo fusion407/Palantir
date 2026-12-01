@@ -186,7 +186,7 @@ void render(const Shader& s, PassState& st, const FrameInfo& f, const ValueLooku
     FrameInfo pf = f;
     pf.width = pw;
     pf.height = ph;
-    bind(s, pf, values, inputImage);
+    isf::bind(s, pf, values, inputImage);  // qualified: ADL would otherwise pick std::bind
     if (s.locPassIndex >= 0) gl::glUniform1i(s.locPassIndex, static_cast<GLint>(i));
     // Buffers: the latest contents (for a persistent buffer being written, last frame's).
     int unit = 8;

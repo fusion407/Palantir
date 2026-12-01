@@ -182,6 +182,18 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - No clip transport that chases timecode.
   - Not tested with a real timecode source.
 
+### M7d — ✅ done 2026-12-01 (earlier milestones' leftover gaps)
+- ✅ Multi-pass ISF: `PASSES` with named `TARGET` buffers sized by `$WIDTH`/`$HEIGHT` expressions, `PERSISTENT` (ping-pong) and `FLOAT` buffers, and `PASSINDEX`. `effects/trails.fs` is an original two-pass feedback effect.
+- ✅ Shader hot-reload in the grid: ISF clips and effects reload within 0.5 s of saving. On a compile error the old program keeps running and the error is shown.
+- ✅ Hap Q Alpha (`HapM`): a YCoCg DXT5 colour plane plus an RGTC1 alpha plane. `hapgen` writes `ring_hapqalpha.mov`.
+- ✅ Shared decode pool (2–8 threads, sized to the CPU) instead of one thread per movie clip. It's safe to remove a clip while its frame is queued.
+- ✅ Slice polygon masks: concave polygons (even-odd rule, up to 32 points), with an invert option. Points are dragged on the output canvas.
+- ✅ Audio input device picker (Audio panel combo, `--audio-device NAME`).
+- 🐞 Fixed: argument-dependent lookup made the multi-pass renderer call `std::bind` instead of `isf::bind`. MSVC only reported it as a discarded-value warning. Now visually verified.
+- ✅ Verified:
+  - 77 unit tests, covering decode-pool stress with 24 players, Hap Q Alpha plane equality, ISF size expressions, and polygon masks.
+  - Renders: trails smearing scrolling bars, a Hap Q Alpha ring over bars, and an L-shaped mask clipping a screen.
+
 ### Still open
 | Item | Status |
 |---|---|
@@ -194,6 +206,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
 ## Immediate next steps
 1. Decide on Ableton Link (GPL vs. commercial licence), ML model downloads, and the NDI SDK licence.
 2. Node-graph editor (a large project of its own), or the licence-gated items above.
+3. Clip transport that chases LTC; a per-channel audio input selector for LTC on a dedicated channel.
 3. Try MIDI control and clock on a real controller (APC mini-style template included).
 2. Scaffold M0 in this repo.
 3. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.

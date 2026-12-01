@@ -20,7 +20,8 @@ constexpr const char* kMovieFS = R"(#version 410 core
 in vec2 uv;
 out vec4 color;
 uniform sampler2D tex;
-uniform int kind;        // 0 = RGB/RGBA, 1 = scaled YCoCg (Hap Q)
+uniform sampler2D alphaTex;  // Hap Q Alpha
+uniform int kind;        // 0 = RGB/RGBA, 1 = scaled YCoCg (Hap Q), 2 = YCoCg + separate alpha (Hap Q Alpha)
 uniform vec2 fitScale;   // aspect fit inside the target
 uniform vec2 texScale;   // content size / padded texture size
 void main() {
@@ -28,11 +29,11 @@ void main() {
   if (any(lessThan(s, vec2(0.0))) || any(greaterThan(s, vec2(1.0)))) { color = vec4(0.0); return; }
   vec2 t = vec2(s.x, 1.0 - s.y) * texScale;
   vec4 c = texture(tex, t);
-  if (kind == 1) {
+  if (kind >= 1) {
     c += vec4(-0.50196078431373, -0.50196078431373, 0.0, 0.0);
     float scale = c.z * (255.0 / 8.0) + 1.0;
     float co = c.x / scale, cg = c.y / scale, y = c.w;
-    c = vec4(y + co - cg, y + cg, y - co - cg, 1.0);
+    c = vec4(y + co - cg, y + cg, y - co - cg, kind == 2 ? texture(alphaTex, t).r : 1.0);
   }
   color = c;
 })";
@@ -114,6 +115,18 @@ uniform vec4 edge;     // left, right, top, bottom widths
 uniform vec2 curve;    // power, gamma
 uniform float gain;
 uniform int straight;  // layer images carry straight alpha
+uniform vec2 maskPts[32];  // screen polygon (top-left origin)
+uniform int maskCount;
+uniform int maskInvert;
+uniform vec2 screenSize;
+bool inMask(vec2 p) {
+  bool inside = false;
+  for (int i = 0, j = maskCount - 1; i < maskCount; j = i++) {
+    vec2 a = maskPts[i], b = maskPts[j];
+    if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
 float ramp(float x) {
   x = clamp(x, 0.0, 1.0);
   float a = pow(x, curve.x), b = pow(1.0 - x, curve.x);
@@ -129,6 +142,10 @@ void main() {
   if (edge.z > 0.0) f *= ramp(vuv.y / edge.z);
   if (edge.w > 0.0) f *= ramp((1.0 - vuv.y) / edge.w);
   f = pow(f, 1.0 / max(curve.y, 0.1));
+  if (maskCount >= 3) {
+    vec2 sp = vec2(gl_FragCoord.x / screenSize.x, 1.0 - gl_FragCoord.y / screenSize.y);
+    if (inMask(sp) == (maskInvert == 1)) f = 0.0;
+  }
   color = vec4(rgb * f * gain, 1.0);
 })";
 
@@ -242,6 +259,7 @@ void Compositor::shutdown() {
     isf::destroyState(r.pass);
     if (r.isf) isf::destroy(*r.isf);
     if (r.hapTex) gl::glDeleteTextures(1, &r.hapTex);
+    if (r.hapAlphaTex) gl::glDeleteTextures(1, &r.hapAlphaTex);
     r.thumb.destroy();
   }
   clips_.clear();
@@ -287,6 +305,16 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
       gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
       gl::glCompressedTexImage2D(GL_TEXTURE_2D, 0, info.glFormat, r.texW, r.texH, 0,
                                  static_cast<GLsizei>(info.bytesPerFrame), nullptr);
+      if (info.alphaGlFormat) {
+        gl::glGenTextures(1, &r.hapAlphaTex);
+        gl::glBindTexture(GL_TEXTURE_2D, r.hapAlphaTex);
+        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl::glCompressedTexImage2D(GL_TEXTURE_2D, 0, info.alphaGlFormat, r.texW, r.texH, 0,
+                                   static_cast<GLsizei>(info.alphaBytes), nullptr);
+      }
       r.hap->request(0);
     }
   }
@@ -312,11 +340,16 @@ Compositor::EffectRes& Compositor::resFor(const core::Effect& fx) {
 void Compositor::pumpMovie(ClipRes& r, size_t frame) {
   r.hap->request(frame);
   size_t got = 0;
-  if (r.hap->takeReady(r.dxt, got) && r.dxt.size() >= r.hap->info().bytesPerFrame) {
-    const auto& info = r.hap->info();
+  const auto& info = r.hap->info();
+  if (r.hap->takeReady(r.dxt, got) && r.dxt.size() >= info.bytesPerFrame + info.alphaBytes) {
     gl::glBindTexture(GL_TEXTURE_2D, r.hapTex);
     gl::glCompressedTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, r.texW, r.texH, info.glFormat,
                                   static_cast<GLsizei>(info.bytesPerFrame), r.dxt.data());
+    if (r.hapAlphaTex) {
+      gl::glBindTexture(GL_TEXTURE_2D, r.hapAlphaTex);
+      gl::glCompressedTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, r.texW, r.texH, info.alphaGlFormat,
+                                    static_cast<GLsizei>(info.alphaBytes), r.dxt.data() + info.bytesPerFrame);
+    }
     r.hasFrame = true;
   }
 }
@@ -413,7 +446,12 @@ bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position,
     gl::glActiveTexture(GL_TEXTURE0);
     gl::glBindTexture(GL_TEXTURE_2D, r.hapTex);
     gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "tex"), 0);
-    gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "kind"), info.kind == media::HapKind::YCoCgDXT5 ? 1 : 0);
+    gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "kind"),
+                    info.kind == media::HapKind::YCoCgAlpha ? 2 : info.kind == media::HapKind::YCoCgDXT5 ? 1 : 0);
+    gl::glActiveTexture(GL_TEXTURE0 + 1);
+    gl::glBindTexture(GL_TEXTURE_2D, r.hapAlphaTex);
+    gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "alphaTex"), 1);
+    gl::glActiveTexture(GL_TEXTURE0);
     setFit(gl::glGetUniformLocation(movieProg_, "fitScale"), info.width, info.height, target.w, target.h);
     gl::glUniform2f(gl::glGetUniformLocation(movieProg_, "texScale"), float(info.width) / r.texW,
                     float(info.height) / r.texH);
@@ -620,6 +658,7 @@ void Compositor::collect(const core::Composition& comp) {
     isf::destroyState(it->second.pass);
     if (it->second.isf) isf::destroy(*it->second.isf);
     if (it->second.hapTex) gl::glDeleteTextures(1, &it->second.hapTex);
+    if (it->second.hapAlphaTex) gl::glDeleteTextures(1, &it->second.hapAlphaTex);
     it->second.thumb.destroy();
     it = clips_.erase(it);
   }
@@ -669,6 +708,15 @@ void Compositor::drawSlice(const core::Slice& sl, GLuint source, bool straightAl
   gl::glUniform2f(gl::glGetUniformLocation(sliceProg_, "curve"), sl.edge.power, sl.edge.gamma);
   gl::glUniform1f(gl::glGetUniformLocation(sliceProg_, "gain"), gain);
   gl::glUniform1i(gl::glGetUniformLocation(sliceProg_, "straight"), straightAlpha ? 1 : 0);
+  const int maskCount = static_cast<int>(std::min(sl.mask.size(), core::kMaxMaskPoints));
+  std::vector<float> mask;
+  for (int i = 0; i < maskCount; ++i) { mask.push_back(sl.mask[static_cast<size_t>(i)].x); mask.push_back(sl.mask[static_cast<size_t>(i)].y); }
+  if (maskCount > 0) gl::glUniform2fv(gl::glGetUniformLocation(sliceProg_, "maskPts"), maskCount, mask.data());
+  gl::glUniform1i(gl::glGetUniformLocation(sliceProg_, "maskCount"), maskCount >= 3 ? maskCount : 0);
+  gl::glUniform1i(gl::glGetUniformLocation(sliceProg_, "maskInvert"), sl.maskInvert ? 1 : 0);
+  GLint vp[4] = {0, 0, 1, 1};
+  gl::glGetIntegerv(0x0BA2 /* GL_VIEWPORT */, vp);
+  gl::glUniform2f(gl::glGetUniformLocation(sliceProg_, "screenSize"), static_cast<float>(vp[2]), static_cast<float>(vp[3]));
   gl::glBindVertexArray(sliceVao_);
   gl::glBindBuffer(GL_ARRAY_BUFFER, sliceVbo_);
   gl::glBufferData(GL_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(sliceVerts_.size() * sizeof(float)), sliceVerts_.data(), GL_DYNAMIC_DRAW);

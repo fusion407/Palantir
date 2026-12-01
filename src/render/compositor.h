@@ -84,7 +84,7 @@ class Compositor {
     isf::PassState pass;
     std::unique_ptr<media::HapPlayer> hap;
     std::unique_ptr<video::SpoutReceiver> spout;
-    GLuint hapTex = 0;
+    GLuint hapTex = 0, hapAlphaTex = 0;  // alpha: Hap Q Alpha's second (RGTC1) plane
     int texW = 0, texH = 0;  // padded to multiples of 4
     bool hasFrame = false;
     std::vector<uint8_t> dxt;

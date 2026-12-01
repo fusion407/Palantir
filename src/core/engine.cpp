@@ -483,6 +483,7 @@ bool Engine::apply(const Command& command) {
               for (auto& sl : sc.slices) {
                 if (!sl.id) sl.id = c.newId();
                 if (sl.points.size() != static_cast<size_t>((sl.gridCols + 1) * (sl.gridRows + 1))) resetWarp(sl, sl.gridCols, sl.gridRows);
+                if (sl.mask.size() > kMaxMaskPoints) sl.mask.resize(kMaxMaskPoints);
               }
             }
             for (auto& f : c.output.fixtures) {

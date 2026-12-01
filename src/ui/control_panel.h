@@ -76,6 +76,9 @@ struct AppState {
   // Read-only inputs for display.
   core::ModContext mod;
   std::string audioStatus;
+  std::vector<std::string> audioDevices;
+  int audioDevice = -1;          // -1 = system default
+  bool audioRequested = false;   // UI picked another device
   std::array<float, 48> spectrum{};
   ControlState control;
   bool openControlTab = false;  // select the Control tab on the next frame
@@ -99,7 +102,7 @@ class ControlPanel {
  private:
   void drawToolbar(const core::Engine& engine, AppState& app, double fps, std::vector<core::Command>& out);
   void drawClock(const core::Engine& engine, std::vector<core::Command>& out);
-  void drawAudio(const AppState& app);
+  void drawAudio(AppState& app);
   void drawGrid(const core::Engine& engine, render::Compositor& rc, std::vector<core::Command>& out);
   void drawBrowser(AppState& app);
   void drawControl(const core::Engine& engine, ControlState& cs, std::vector<core::Command>& out);

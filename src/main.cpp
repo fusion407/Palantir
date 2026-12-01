@@ -5,7 +5,7 @@
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
 //            [--record out.mov] [--spout-out] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
-//            [--fake-ltc HH:MM:SS:FF]
+//            [--fake-ltc HH:MM:SS:FF] [--audio-device NAME]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
 // Two windows share one GL context group: the control window (ImGui) renders
@@ -66,6 +66,7 @@ struct Options {
   std::string outputPreset; // "blend3": three soft-edged projectors (tests/demo)
   bool outputEditor = false; // open the advanced output editor at startup
   std::string fakeLtc;       // synthesize LTC from this timecode (tests, no audio hardware)
+  std::string audioDevice;   // capture device whose name contains this
   int httpPort = 8080;
   std::string httpHost = "127.0.0.1";
   bool noHttp = false;
@@ -138,6 +139,7 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--output-preset") o.outputPreset = next();
     else if (s == "--output-editor") o.outputEditor = true;
     else if (s == "--fake-ltc") o.fakeLtc = next();
+    else if (s == "--audio-device") o.audioDevice = next();
     else if (!s.empty() && s[0] != '-') o.composition = s;
     else std::fprintf(stderr, "unknown argument: %s\n", s.c_str());
   }
@@ -174,7 +176,8 @@ core::Composition buildDemo(const Options& o) {
   for (auto& p : listFiles(o.media, ui::LibKind::Movie)) {
     media::HapInfo info;
     std::string err;
-    if (media::probeHap(p, info, err)) (info.kind == media::HapKind::DXT5 ? alpha : opaque).push_back(p);
+    if (media::probeHap(p, info, err))
+      (info.kind == media::HapKind::DXT5 || info.kind == media::HapKind::YCoCgAlpha ? alpha : opaque).push_back(p);
     else std::fprintf(stderr, "[media] skip %s: %s\n", p.filename().string().c_str(), err.c_str());
   }
   const auto gens = listFiles(o.shaders, ui::LibKind::Generator);
@@ -397,11 +400,13 @@ int main(int argc, char** argv) {
   // Audio.
   audio::AudioInput audioIn;
   audio::BandAnalyzer analyzer;
+  app.audioDevices = audio::AudioInput::devices();
+  app.audioDevice = findPort(app.audioDevices, opt.audioDevice);
   if (opt.fakeAudio) {
     app.audioStatus = "synthetic kick (--fake-audio)";
   } else if (opt.noAudio) {
     app.audioStatus = "off (--no-audio)";
-  } else if (std::string aerr; audioIn.start(aerr)) {
+  } else if (std::string aerr; audioIn.start(aerr, app.audioDevice)) {
     app.audioStatus = audioIn.deviceName();
     std::printf("[audio] input: %s @ %.0f Hz\n", audioIn.deviceName().c_str(), audioIn.sampleRate());
   } else {
@@ -625,6 +630,12 @@ int main(int argc, char** argv) {
       else if (b == 0xFA) midiClock.start(t);
       else if (b == 0xFB) midiClock.cont(t);
       else if (b == 0xFC) midiClock.stop();
+    }
+    if (app.audioRequested) {
+      app.audioRequested = false;
+      std::string aerr;
+      if (audioIn.start(aerr, app.audioDevice)) app.audioStatus = audioIn.deviceName();
+      else app.audioStatus = "no input: " + aerr;
     }
     // LTC timecode: decode the audio input (or a synthesized signal) and fire timecode cues.
     if (cs.readTimecode) {

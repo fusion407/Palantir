@@ -17,8 +17,10 @@ class AudioInput {
   AudioInput(const AudioInput&) = delete;
   AudioInput& operator=(const AudioInput&) = delete;
 
-  // Opens the system default capture device (mono, 48 kHz). Returns false with `error` on failure.
-  bool start(std::string& error);
+  // Names of the capture devices (index order is what start() takes).
+  static std::vector<std::string> devices();
+  // Opens a capture device (mono, 48 kHz); -1 = the system default. Returns false with `error` on failure.
+  bool start(std::string& error, int device = -1);
   void stop();
   bool running() const;
   const std::string& deviceName() const;

@@ -38,6 +38,8 @@ struct Slice {
   bool smooth = false;                       // Catmull-Rom between grid points instead of straight lines
   SoftEdge edge;
   float brightness = 1.f;
+  std::vector<Vec2> mask;   // polygon on the screen (top-left origin); fewer than 3 points = no mask
+  bool maskInvert = false;  // show only outside the polygon
   bool operator==(const Slice&) const = default;
 };
 
@@ -83,6 +85,10 @@ struct OutputSetup {
 void resetWarp(Slice& s, int cols, int rows, Vec2 outMin = {0, 0}, Vec2 outMax = {1, 1});
 // Position on the screen of slice-local (u, v) in [0,1]², through the warp grid.
 Vec2 warpPoint(const Slice& s, float u, float v);
+// Even-odd point-in-polygon test (concave polygons supported).
+bool pointInPolygon(const std::vector<Vec2>& poly, Vec2 p);
+constexpr size_t kMaxMaskPoints = 32;
+
 // Soft-edge output factor (gamma-encoded) for slice-local (u, v).
 float softEdgeFactor(const SoftEdge& e, float u, float v);
 

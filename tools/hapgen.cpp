@@ -3,7 +3,7 @@
 //   hapgen [out-dir] [--size WxH] [--frames N] [--fps N]
 //
 // Produces: bars_hap.mov (Hap / DXT1), swirl_hapq.mov (Hap Q / YCoCg-DXT5),
-//           orb_hapalpha.mov (Hap Alpha / DXT5).
+//           orb_hapalpha.mov (Hap Alpha / DXT5), ring_hapqalpha.mov (Hap Q Alpha).
 
 #include "stb_dxt.h"
 
@@ -31,25 +31,28 @@ constexpr float kPi = 3.14159265f;
 
 unsigned char u8(float v) { return static_cast<unsigned char>(std::clamp(v, 0.f, 1.f) * 255.f + 0.5f); }
 
-enum class Kind { DXT1, DXT5, YCoCg };
+enum class Kind { DXT1, DXT5, YCoCg, YCoCgAlpha };
 
 bool writeClip(const fs::path& path, Kind kind, int w, int h, int frames, int fps, const Pixel& pixel) {
   const int bw = (w + 3) / 4, bh = (h + 3) / 4;
   const size_t blockBytes = kind == Kind::DXT1 ? 8 : 16;
-  std::vector<unsigned char> tex(size_t(bw) * bh * blockBytes);
-  unsigned long texLen = static_cast<unsigned long>(tex.size());
-  unsigned int format = kind == Kind::DXT1 ? HapTextureFormat_RGB_DXT1
-                       : kind == Kind::DXT5 ? HapTextureFormat_RGBA_DXT5
-                                            : HapTextureFormat_YCoCg_DXT5;
-  unsigned int compressor = HapCompressorSnappy, chunks = 1;
-  const unsigned long maxOut = HapMaxEncodedLength(1, &texLen, &format, &chunks);
+  const bool twoPlanes = kind == Kind::YCoCgAlpha;
+  std::vector<unsigned char> tex(size_t(bw) * bh * blockBytes), alphaTex(twoPlanes ? size_t(bw) * bh * 8 : 0);
+  unsigned long texLen[2] = {static_cast<unsigned long>(tex.size()), static_cast<unsigned long>(alphaTex.size())};
+  unsigned int format[2] = {static_cast<unsigned int>(kind == Kind::DXT1 ? HapTextureFormat_RGB_DXT1
+                                                    : kind == Kind::DXT5 ? HapTextureFormat_RGBA_DXT5
+                                                                         : HapTextureFormat_YCoCg_DXT5),
+                            static_cast<unsigned int>(HapTextureFormat_A_RGTC1)};
+  unsigned int compressor[2] = {HapCompressorSnappy, HapCompressorSnappy}, chunks[2] = {1, 1};
+  const unsigned planes = twoPlanes ? 2 : 1;
+  const unsigned long maxOut = HapMaxEncodedLength(planes, texLen, format, chunks);
   std::vector<unsigned char> encoded(maxOut);
 
   palantir::media::MovWriter mov;
-  const char* fourcc = kind == Kind::DXT1 ? "Hap1" : kind == Kind::DXT5 ? "Hap5" : "HapY";
+  const char* fourcc = kind == Kind::DXT1 ? "Hap1" : kind == Kind::DXT5 ? "Hap5" : twoPlanes ? "HapM" : "HapY";
   if (!mov.open(path, fourcc, w, h, static_cast<uint32_t>(fps))) return false;
 
-  unsigned char block[16 * 4];
+  unsigned char block[16 * 4], alphaBlock[16];
   for (int f = 0; f < frames; ++f) {
     for (int by = 0; by < bh; ++by) {
       for (int bx = 0; bx < bw; ++bx) {
@@ -58,7 +61,8 @@ bool writeClip(const fs::path& path, Kind kind, int w, int h, int frames, int fp
             unsigned char* p = block + (py * 4 + px) * 4;
             const int x = std::min(bx * 4 + px, w - 1), y = std::min(by * 4 + py, h - 1);
             pixel(x, y, f, p);
-            if (kind == Kind::YCoCg) {
+            alphaBlock[py * 4 + px] = p[3];
+            if (kind == Kind::YCoCg || twoPlanes) {
               // Scaled YCoCg with scale = 1: R = Co + 0.5, G = Cg + 0.5, B = 0, A = Y.
               const float r = p[0] / 255.f, g = p[1] / 255.f, b = p[2] / 255.f;
               const float Y = (r + 2 * g + b) / 4, Co = (r - b) / 2, Cg = (-r + 2 * g - b) / 4;
@@ -71,11 +75,12 @@ bool writeClip(const fs::path& path, Kind kind, int w, int h, int frames, int fp
         }
         stb_compress_dxt_block(tex.data() + (size_t(by) * bw + bx) * blockBytes, block,
                                kind == Kind::DXT1 ? 0 : 1, STB_DXT_HIGHQUAL);
+        if (twoPlanes) stb_compress_bc4_block(alphaTex.data() + (size_t(by) * bw + bx) * 8, alphaBlock);
       }
     }
-    const void* in = tex.data();
+    const void* in[2] = {tex.data(), alphaTex.data()};
     unsigned long used = 0;
-    if (HapEncode(1, &in, &texLen, &format, &compressor, &chunks, encoded.data(), maxOut, &used) !=
+    if (HapEncode(planes, in, texLen, format, compressor, chunks, encoded.data(), maxOut, &used) !=
         HapResult_No_Error) {
       std::fprintf(stderr, "HapEncode failed on frame %d\n", f);
       return false;
@@ -131,10 +136,24 @@ int main(int argc, char** argv) {
     p[3] = u8(alpha * alpha);
   };
 
+  // 4. Pulsing ring on transparent background (Hap Q Alpha: YCoCg colour + separate alpha plane).
+  Pixel ring = [&](int x, int y, int f, unsigned char p[4]) {
+    const float cx = float(x) / w - 0.5f, cy = (float(y) / h - 0.5f) * h / w;
+    const float d = std::sqrt(cx * cx + cy * cy);
+    const float r = 0.18f + 0.06f * std::sin(2 * kPi * f / frames);
+    const float a = std::clamp(1.f - std::abs(d - r) / 0.035f, 0.f, 1.f);
+    const float hue = std::atan2(cy, cx);
+    p[0] = u8(0.5f + 0.5f * std::cos(hue));
+    p[1] = u8(0.5f + 0.5f * std::cos(hue + 2.094f));
+    p[2] = u8(0.5f + 0.5f * std::cos(hue + 4.189f));
+    p[3] = u8(a);
+  };
+
   struct Job { const char* name; Kind kind; Pixel* fn; } jobs[] = {
       {"bars_hap.mov", Kind::DXT1, &bars},
       {"swirl_hapq.mov", Kind::YCoCg, &swirl},
       {"orb_hapalpha.mov", Kind::DXT5, &orb},
+      {"ring_hapqalpha.mov", Kind::YCoCgAlpha, &ring},
   };
   for (auto& j : jobs) {
     const fs::path p = out / j.name;

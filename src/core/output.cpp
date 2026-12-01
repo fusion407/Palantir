@@ -77,6 +77,15 @@ Vec2 warpPoint(const Slice& s, float u, float v) {
   return {cr(rows[0].x, rows[1].x, rows[2].x, rows[3].x, tv), cr(rows[0].y, rows[1].y, rows[2].y, rows[3].y, tv)};
 }
 
+bool pointInPolygon(const std::vector<Vec2>& poly, Vec2 p) {
+  bool inside = false;
+  for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+    const Vec2 a = poly[i], b = poly[j];
+    if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
 float softEdgeFactor(const SoftEdge& e, float u, float v) {
   // Ramp in linear light: f(x) = x^p / (x^p + (1-x)^p), so two overlapping
   // ramps sum to exactly 1; then gamma-encode for the projector.

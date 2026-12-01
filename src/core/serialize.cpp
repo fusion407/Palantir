@@ -201,6 +201,8 @@ json outputToJson(const OutputSetup& o) {
       js["slices"].push_back({{"id", sl.id}, {"name", sl.name}, {"enabled", sl.enabled}, {"sourceLayer", sl.sourceLayer},
                               {"input", {sl.inX, sl.inY, sl.inW, sl.inH}}, {"grid", {sl.gridCols, sl.gridRows}},
                               {"points", pts}, {"smooth", sl.smooth}, {"brightness", sl.brightness},
+                              {"mask", [&] { json m = json::array(); for (auto& p : sl.mask) m.push_back(vec2Json(p)); return m; }()},
+                              {"maskInvert", sl.maskInvert},
                               {"softEdge", {{"left", sl.edge.left}, {"right", sl.edge.right}, {"top", sl.edge.top},
                                             {"bottom", sl.edge.bottom}, {"power", sl.edge.power}, {"gamma", sl.edge.gamma}}}});
     }
@@ -241,6 +243,8 @@ OutputSetup outputFromJson(const json& j) {
       if (pts.size() == sl.points.size())
         for (size_t i = 0; i < pts.size(); ++i) sl.points[i] = vec2From(pts[i], sl.points[i]);
       sl.smooth = jl.value("smooth", false);
+      for (auto& mp : jl.value("mask", json::array())) if (sl.mask.size() < kMaxMaskPoints) sl.mask.push_back(vec2From(mp, {}));
+      sl.maskInvert = jl.value("maskInvert", false);
       sl.brightness = jl.value("brightness", 1.f);
       if (jl.contains("softEdge")) {
         const auto& e = jl["softEdge"];

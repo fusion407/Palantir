@@ -124,3 +124,16 @@ TEST(set_output_assigns_ids_undoes_and_serializes) {
   CHECK(e.undo());
   CHECK(e.composition().output.empty());
 }
+
+TEST(polygon_masks_point_test_and_persistence) {
+  // Concave "L" shape.
+  const std::vector<Vec2> l = {{0.1f, 0.1f}, {0.4f, 0.1f}, {0.4f, 0.6f}, {0.9f, 0.6f}, {0.9f, 0.9f}, {0.1f, 0.9f}};
+  CHECK(pointInPolygon(l, {0.2f, 0.2f}) && pointInPolygon(l, {0.8f, 0.8f}));
+  CHECK(!pointInPolygon(l, {0.8f, 0.3f}) && !pointInPolygon(l, {0.95f, 0.95f}));
+  CHECK(!pointInPolygon({}, {0.5f, 0.5f}));
+  OutputSetup o = makeProjectorBlend(1, 0, 640, 360);
+  o.screens[0].slices[0].mask = l;
+  o.screens[0].slices[0].maskInvert = true;
+  const OutputSetup back = outputFromJson(outputToJson(o));
+  CHECK(back.screens[0].slices[0].mask == l && back.screens[0].slices[0].maskInvert);
+}

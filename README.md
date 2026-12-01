@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M7c**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock sync, and LTC timecode cues. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M7d**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock sync, and LTC timecode cues. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -17,13 +17,13 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 72 unit tests |
+| `palantir_tests` | 77 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
 ## Test media
 
-Palantir plays **Hap**-family QuickTime files: Hap, Hap Alpha, Hap Q, and Hap R. Generate original test clips with:
+Palantir plays **Hap**-family QuickTime files: Hap, Hap Alpha, Hap Q, Hap Q Alpha, and Hap R. Generate original test clips with:
 
 ```powershell
 .\build\Release\hapgen.exe media\test
@@ -43,7 +43,7 @@ The library panel lists three kinds of item:
 | **[FFGL]** | FFGL 2 effect plugin (`.dll`) | `plugins/` next to the exe |
 | **[SPOUT]** | Live Spout sender from another app. The list refreshes every 2 s. | — |
 
-Any standard single-pass ISF file works. Image inputs other than `inputImage` aren't supported yet.
+Standard ISF files work, including multi-pass ones (`PASSES` with persistent and float buffers). Image inputs other than `inputImage` aren't supported yet. Saving a shader reloads it live in the grid.
 
 ## Run
 
@@ -153,6 +153,7 @@ Click **Output setup** in the toolbar.
 | Edge-blend several projectors | Start from *3-projector blend* (20% overlaps), then set each screen's *Output to* a monitor. Soft edges are corrected for the projector's gamma, so overlaps add up to even brightness. |
 | Map onto a surface | Add a screen and a slice. Drag the slice's input corners on the composition, then drag the warp points on the screen preview. Raise *Warp grid* for more points, and tick *Smooth warp* for curved surfaces. |
 | Send one layer somewhere else | Set a slice's *Source* to a layer. Its opacity still applies. |
+| Mask part of a screen | Select a slice, click *+ Mask*, then drag the pink polygon points on the output preview. *+ Point* adds a corner, and *Invert* shows only the outside. |
 | Drive an LED strip | Click *+ LED strip*, pick Art-Net or sACN, then set host, universe, start channel, pixel count, and colour order. Drag the strip's ends on the composition. 170 pixels fit in a universe, and longer strips continue in the next one. |
 
 The setup is saved in the composition. Scripts can read and write it at `GET/PUT /api/v1/output`.

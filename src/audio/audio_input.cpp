@@ -33,9 +33,37 @@ struct AudioInput::Impl {
 AudioInput::AudioInput() : impl_(std::make_unique<Impl>()) {}
 AudioInput::~AudioInput() { stop(); }
 
-bool AudioInput::start(std::string& error) {
+std::vector<std::string> AudioInput::devices() {
+  std::vector<std::string> names;
+  ma_context ctx;
+  if (ma_context_init(nullptr, 0, nullptr, &ctx) != MA_SUCCESS) return names;
+  ma_device_info* capture = nullptr;
+  ma_uint32 count = 0;
+  if (ma_context_get_devices(&ctx, nullptr, nullptr, &capture, &count) == MA_SUCCESS)
+    for (ma_uint32 i = 0; i < count; ++i) names.emplace_back(capture[i].name);
+  ma_context_uninit(&ctx);
+  return names;
+}
+
+bool AudioInput::start(std::string& error, int device) {
   stop();
+  ma_device_id id{};
+  bool haveId = false;
+  if (device >= 0) {
+    ma_context ctx;
+    if (ma_context_init(nullptr, 0, nullptr, &ctx) == MA_SUCCESS) {
+      ma_device_info* capture = nullptr;
+      ma_uint32 count = 0;
+      if (ma_context_get_devices(&ctx, nullptr, nullptr, &capture, &count) == MA_SUCCESS && device < static_cast<int>(count)) {
+        id = capture[device].id;
+        haveId = true;
+      }
+      ma_context_uninit(&ctx);
+    }
+    if (!haveId) { error = "audio input " + std::to_string(device + 1) + " is not available"; return false; }
+  }
   ma_device_config cfg = ma_device_config_init(ma_device_type_capture);
+  if (haveId) cfg.capture.pDeviceID = &id;
   cfg.capture.format = ma_format_f32;
   cfg.capture.channels = 1;
   cfg.sampleRate = 48000;

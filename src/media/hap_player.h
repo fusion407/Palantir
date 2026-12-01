@@ -1,21 +1,20 @@
-// Hap movie playback: a worker thread reads + decompresses frames (snappy →
-// DXT/BC blocks) so the render thread only does a compressed texture upload.
+// Hap movie playback. Frames are read and decompressed (snappy -> DXT/BC
+// blocks) by a shared decode pool, so the render thread only uploads
+// compressed textures. One pool serves every movie clip, sized to the CPU,
+// instead of one thread per clip.
 #pragma once
 
-#include <atomic>
-#include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "media/mov.h"
 
 namespace palantir::media {
 
-enum class HapKind { DXT1, DXT5, YCoCgDXT5, BC7 };
+enum class HapKind { DXT1, DXT5, YCoCgDXT5, YCoCgAlpha, BC7 };
 
 struct HapInfo {
   std::string codec;
@@ -23,8 +22,10 @@ struct HapInfo {
   int width = 0, height = 0;
   double fps = 30;
   size_t frames = 0;
-  unsigned glFormat = 0;  // GL compressed internal format to upload with
-  size_t bytesPerFrame = 0;
+  unsigned glFormat = 0;       // GL compressed internal format of the colour texture
+  size_t bytesPerFrame = 0;    // colour texture bytes
+  unsigned alphaGlFormat = 0;  // Hap Q Alpha: second (RGTC1) texture, else 0
+  size_t alphaBytes = 0;       // stored right after the colour bytes in a decoded frame
 };
 
 // Opens the file just to read metadata; used for the browser and thumbnails.
@@ -32,27 +33,23 @@ bool probeHap(const std::filesystem::path& path, HapInfo& info, std::string& err
 
 class HapPlayer {
  public:
+  HapPlayer();
   ~HapPlayer();
   bool open(const std::filesystem::path& path, std::string& error);
-  const HapInfo& info() const { return info_; }
+  const HapInfo& info() const;
 
   // Render thread: ask for a frame. Non-blocking.
   void request(size_t frame);
-  // Render thread: if a newer decoded frame is ready, copies it out and returns true.
+  // Render thread: if a newer decoded frame is ready, swaps it into `dxt` and returns true.
   bool takeReady(std::vector<uint8_t>& dxt, size_t& frame);
 
- private:
-  void run();
+  // Threads in the shared decode pool (for diagnostics).
+  static size_t poolThreads();
 
-  HapInfo info_;
-  MovReader reader_;
-  std::thread worker_;
-  std::mutex m_;
-  std::condition_variable cv_;
-  bool quit_ = false;
-  size_t wanted_ = 0, decodedFrame_ = SIZE_MAX, deliveredFrame_ = SIZE_MAX;
-  bool hasWanted_ = false;
-  std::vector<uint8_t> ready_;  // last decoded frame (guarded by m_)
+  struct State;  // shared with the decode pool
+
+ private:
+  std::shared_ptr<State> state_;
 };
 
 }  // namespace palantir::media

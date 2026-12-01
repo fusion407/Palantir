@@ -108,7 +108,9 @@ constexpr GLenum GL_RGBA32F = 0x8814;
   X(glBufferData, void, (GLenum, std::ptrdiff_t, const void*, GLenum))             \
   X(glVertexAttribPointer, void, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void*)) \
   X(glEnableVertexAttribArray, void, (GLuint))                                     \
-  X(glBlendFunc, void, (GLenum, GLenum))
+  X(glBlendFunc, void, (GLenum, GLenum))                                           \
+  X(glUniform2fv, void, (GLint, GLsizei, const GLfloat*))                          \
+  X(glGetIntegerv, void, (GLenum, GLint*))
 
 namespace gl {
 #define PALANTIR_GL_DECLARE(name, ret, params) extern ret(PALANTIR_GLAPI* name) params;

@@ -467,8 +467,18 @@ void ControlPanel::drawClock(const Engine& engine, std::vector<Command>& out) {
   }
 }
 
-void ControlPanel::drawAudio(const AppState& app) {
-  ImGui::TextDisabled("AUDIO  %s", app.audioStatus.c_str());
+void ControlPanel::drawAudio(AppState& app) {
+  ImGui::TextDisabled("AUDIO");
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(-1);
+  const std::string current = app.audioDevice >= 0 && app.audioDevice < static_cast<int>(app.audioDevices.size())
+                                  ? app.audioDevices[static_cast<size_t>(app.audioDevice)] : "Default input";
+  if (ImGui::BeginCombo("##audiodev", (current + "  (" + app.audioStatus + ")").c_str())) {
+    if (ImGui::Selectable("Default input", app.audioDevice < 0)) { app.audioDevice = -1; app.audioRequested = true; }
+    for (int i = 0; i < static_cast<int>(app.audioDevices.size()); ++i)
+      if (ImGui::Selectable(app.audioDevices[static_cast<size_t>(i)].c_str(), i == app.audioDevice)) { app.audioDevice = i; app.audioRequested = true; }
+    ImGui::EndCombo();
+  }
   ImGui::PlotHistogram("##spectrum", app.spectrum.data(), static_cast<int>(app.spectrum.size()), 0, nullptr, 0.f, 1.f,
                        ImVec2(-1, 40));
   for (int b = 0; b < kAudioBands; ++b) {
@@ -1191,6 +1201,26 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
     if (ImGui::SliderFloat4("Soft edge L R T B", e4, 0.f, 0.5f, "%.2f")) { sl->edge.left = e4[0]; sl->edge.right = e4[1]; sl->edge.top = e4[2]; sl->edge.bottom = e4[3]; }
     ImGui::SliderFloat("Edge curve", &sl->edge.power, 1.f, 4.f, "%.2f");
     ImGui::SliderFloat("Projector gamma", &sl->edge.gamma, 1.f, 3.f, "%.2f");
+    // Mask: a polygon on the screen; drag its points on the output canvas.
+    if (sl->mask.size() < 3) {
+      if (ImGui::SmallButton("+ Mask")) sl->mask = {{0.25f, 0.25f}, {0.75f, 0.25f}, {0.75f, 0.75f}, {0.25f, 0.75f}};
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add a polygon mask: only the inside of it shows on this screen");
+    } else {
+      ImGui::BeginDisabled(sl->mask.size() >= kMaxMaskPoints);
+      if (ImGui::SmallButton("+ Point")) {  // insert after the last point, halfway to the first
+        const Vec2 a = sl->mask.back(), b = sl->mask.front();
+        sl->mask.push_back({(a.x + b.x) / 2, (a.y + b.y) / 2});
+      }
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      ImGui::BeginDisabled(sl->mask.size() <= 3);
+      if (ImGui::SmallButton("- Point")) sl->mask.pop_back();
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      ImGui::Checkbox("Invert", &sl->maskInvert);
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Remove mask")) sl->mask.clear();
+    }
   }
   ImGui::SeparatorText("LED fixtures");
   for (int i = 0; i < static_cast<int>(edit_.fixtures.size()); ++i) {
@@ -1250,10 +1280,13 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
     ImGui::TextDisabled("Output: %s. Drag the warp points; grid lines show the mapped slice.", sc->name.c_str());
     std::vector<Vec2*> warp;
     for (auto& p : sl->points) warp.push_back(&p);
+    for (auto& p : sl->mask) warp.push_back(&p);  // mask points are draggable too
     const ImVec2 outOrigin = ImGui::GetCursorScreenPos();
     if (pointCanvas("##outcanvas", rc.screenTexture(static_cast<size_t>(selScreen_)), ImVec2(ow, oh), warp, IM_COL32(120, 200, 255, 255), dragOut_) >= 0)
       editing_ = true;
     auto toOut = [&](Vec2 p) { return ImVec2(outOrigin.x + p.x * ow, outOrigin.y + p.y * oh); };
+    for (size_t i = 0; i < sl->mask.size() && sl->mask.size() >= 3; ++i)
+      dl->AddLine(toOut(sl->mask[i]), toOut(sl->mask[(i + 1) % sl->mask.size()]), IM_COL32(255, 95, 168, 255), 2.f);
     const int steps = 16;
     for (int i = 0; i <= sl->gridCols * 2; ++i) {  // a few iso-lines through the warp
       const float u = static_cast<float>(i) / (sl->gridCols * 2);
