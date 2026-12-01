@@ -206,6 +206,7 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 | `--midi-in NAME` / `--midi-out NAME` | Open MIDI ports whose names contain NAME |
 | `--frames N --capture out.ppm [--capture-ui ui.ppm]` | Render N frames, save images, print live modulated values and layer state, then exit (for tests) |
 | `file.palantir` | Open a composition at startup |
+| `--control-size WxH` | Control window size (default 1500x900) |
 | `--edit-graph FILE.pgraph` | Open a node graph in the editor at startup (`--graph-zoom F` sets the canvas zoom) |
 | `--record out.mov` / `--spout-out` | Start recording / Spout output at startup |
 | `--http-port N` / `--http-host ADDR` / `--no-http` | API server settings |

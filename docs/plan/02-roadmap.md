@@ -297,7 +297,7 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - 107 unit tests: packet layout, round trip with a Net 1 / Sub-Net 2 node, truncated and foreign packets, loopback discovery between two discoverers (0.02 s), timeout, and REST.
   - Live: two Palantir instances on this PC (five IPv4 adapters) listed each other, with the right IP (192.168.40.201) and distinct MACs. The output editor shows the node.
 - Not verified: real Art-Net hardware (no LED controller here); ArtPoll targeted mode and ArtAddress (remote configuration of nodes) are not implemented.
-- Noticed: the main toolbar is now wide enough that the *ndi.video* link is cut off at 1500 px window width.
+- ✅ Follow-up: the main toolbar had grown wide enough to clip the *ndi.video* link at 1500 px. It is now laid out as eight groups (file, edit, grid, crossfader, output setup, display, sharing and record, status) that move to a new row when they no longer fit, using widths measured the frame before. Checked at 1920, 1500 and 1100 px wide; `--control-size WxH` sets the control window size.
 
 ### Still open
 | Item | Status |

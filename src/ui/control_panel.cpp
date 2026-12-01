@@ -317,6 +317,23 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
 }
 
 void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, std::vector<Command>& out) {
+  // Flow layout: the toolbar is drawn as groups; a group stays on the current row if its
+  // width (measured last frame) fits, otherwise it starts a new row. Nothing gets clipped.
+  int group = 0;
+  const float rightEdge = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+  const float groupGap = ImGui::GetStyle().ItemSpacing.x * 3;
+  auto beginGroup = [&] {
+    if (group > 0 && ImGui::GetItemRectMax().x + groupGap + toolbarW_[group] <= rightEdge) ImGui::SameLine(0, groupGap);
+    ImGui::BeginGroup();
+  };
+  auto endGroup = [&] {
+    ImGui::EndGroup();
+    toolbarW_[group] = ImGui::GetItemRectSize().x;
+    ++group;
+  };
+
+  // 0. File.
+  beginGroup();
   if (ImGui::Button("New")) app.fileAction = FileAction::New;
   ImGui::SameLine();
   if (ImGui::Button("Open")) app.fileAction = FileAction::Open;
@@ -324,10 +341,11 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   if (ImGui::Button("Save")) app.fileAction = FileAction::Save;
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ctrl+S save, Ctrl+Shift+S save as, Ctrl+O open, Ctrl+N new");
   ImGui::SameLine();
+  ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled("%s%s", app.fileLabel.c_str(), app.dirty ? " *" : "");
-  ImGui::SameLine();
-  ImGui::TextDisabled("|");
-  ImGui::SameLine();
+  endGroup();
+  // 1. Edit.
+  beginGroup();
   ImGui::BeginDisabled(!engine.canUndo());
   if (ImGui::Button("Undo")) app.undoRequested = true;
   ImGui::EndDisabled();
@@ -335,7 +353,9 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   ImGui::BeginDisabled(!engine.canRedo());
   if (ImGui::Button("Redo")) app.redoRequested = true;
   ImGui::EndDisabled();
-  ImGui::SameLine();
+  endGroup();
+  // 2. Grid.
+  beginGroup();
   if (ImGui::Button("+ Layer")) out.push_back(AddLayer{});
   ImGui::SameLine();
   if (ImGui::Button("+ Column")) out.push_back(AddColumn{});
@@ -349,7 +369,10 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trigger the next column");
   ImGui::SameLine();
   if (ImGui::Button("Composition")) selection_ = Target::composition();
-  ImGui::SameLine();
+  endGroup();
+  // 3. Crossfader.
+  beginGroup();
+  ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted("A");
   ImGui::SameLine();
   {
@@ -364,7 +387,9 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   }
   ImGui::SameLine();
   ImGui::TextUnformatted("B");
-  ImGui::SameLine();
+  endGroup();
+  // 4. Output setup and learn.
+  beginGroup();
   if (ImGui::Button("Output setup")) app.showOutputEditor = !app.showOutputEditor;
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Screens, slices, warping, soft-edge blending and LED pixel mapping");
   if (router_) {
@@ -376,9 +401,9 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("MIDI / key / OSC learn: click a target (clip, column, button, or the L next to a parameter),\nthen press or move a control.");
   }
-  ImGui::SameLine();
-  ImGui::TextDisabled("|");
-  ImGui::SameLine();
+  endGroup();
+  // 5. Output display.
+  beginGroup();
   ImGui::SetNextItemWidth(170);
   if (!app.monitorNames.empty()) {
     app.monitor = std::clamp(app.monitor, 0, static_cast<int>(app.monitorNames.size()) - 1);
@@ -387,10 +412,12 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
         if (ImGui::Selectable(app.monitorNames[static_cast<size_t>(i)].c_str(), i == app.monitor)) app.monitor = i;
       ImGui::EndCombo();
     }
+    ImGui::SameLine();
   }
-  ImGui::SameLine();
   if (ImGui::Button(app.fullscreen ? "Output: windowed" : "Output: fullscreen")) app.toggleRequested = true;
-  ImGui::SameLine();
+  endGroup();
+  // 6. Sharing and recording (the NDI link stays next to the NDI toggle, as its licence asks).
+  beginGroup();
   ImGui::Checkbox("Spout", &app.spoutOut);
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Share the output with other apps via Spout as \"%s\"", app.spoutName);
   ImGui::SameLine();
@@ -413,9 +440,13 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   if (app.recording) ImGui::PopStyleColor();
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip("Record the output to a Hap movie (Ctrl+R)%s%s", app.recordStatus.empty() ? "" : "\n", app.recordStatus.c_str());
-  ImGui::SameLine();
-  ImGui::TextDisabled("  %.0f fps", fps);
+  endGroup();
+  // 7. Status.
+  beginGroup();
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled("%.0f fps", fps);
   if (!app.fileStatus.empty()) { ImGui::SameLine(); ImGui::TextDisabled("  %s", app.fileStatus.c_str()); }
+  endGroup();
   if (learning()) {
     const auto& target = router_->learnTarget();
     ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), "LEARN  %s", target ? ("armed: " + control::describe(*target) + "  -  now press or move a control").c_str()

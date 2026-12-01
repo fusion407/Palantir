@@ -146,6 +146,9 @@ class ControlPanel {
   core::Target selection_ = core::Target::composition();
   control::Router* router_ = nullptr;
   AppState* app_ = nullptr;
+  // Toolbar groups' widths from the last frame: a group that no longer fits moves to the next row.
+  static constexpr int kToolbarGroups = 8;
+  float toolbarW_[kToolbarGroups] = {};
   std::map<uint64_t, std::string> paths_;  // param id -> address, refreshed each frame
   char presetName_[64] = "my-controller";
   char deckName_[64] = "";

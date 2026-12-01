@@ -78,6 +78,7 @@ struct Options {
   std::string fakeLtc;       // synthesize LTC from this timecode (tests, no audio hardware)
   bool link = false;         // join an Ableton Link session at startup
   bool artnetDiscover = false;  // Art-Net discovery at startup
+  int controlW = 1500, controlH = 900;  // control window size (--control-size WxH)
   int ltcChannel = 0;        // 1-based audio channel carrying LTC (0 = all mixed)
   std::string audioDevice;   // capture device whose name contains this
   int httpPort = 8080;
@@ -159,6 +160,10 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--fake-ltc") o.fakeLtc = next();
     else if (s == "--link") o.link = true;
     else if (s == "--artnet-discover") o.artnetDiscover = true;
+    else if (s == "--control-size") {
+      int w = 0, h = 0;
+      if (std::sscanf(next().c_str(), "%dx%d", &w, &h) == 2 && w >= 640 && h >= 400) { o.controlW = w; o.controlH = h; }
+    }
     else if (s == "--ltc-channel") o.ltcChannel = std::atoi(next().c_str());
     else if (s == "--audio-device") o.audioDevice = next();
     else if (!s.empty() && s[0] != '-') o.composition = s;
@@ -334,7 +339,7 @@ int main(int argc, char** argv) {
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
   glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
 
-  GLFWwindow* control = glfwCreateWindow(1500, 900, "Palantir — Control", nullptr, nullptr);
+  GLFWwindow* control = glfwCreateWindow(opt.controlW, opt.controlH, "Palantir — Control", nullptr, nullptr);
   if (!control) { glfwTerminate(); return 1; }
   Output out;
   out.window = glfwCreateWindow(out.ww, out.wh, "Palantir — Output", nullptr, control);  // shares textures
