@@ -1,5 +1,6 @@
 #include "render/compositor.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -88,6 +89,15 @@ void main() {
   color = vec4(texture(tex, s).rgb, 1.0);
 })";
 
+// Dry/wet crossfade between an effect's input and output.
+constexpr const char* kMixFS = R"(#version 410 core
+in vec2 uv;
+out vec4 color;
+uniform sampler2D dry;
+uniform sampler2D wet;
+uniform float amount;
+void main() { color = mix(texture(dry, uv), texture(wet, uv), amount); })";
+
 GLuint compileStage(GLenum stage, const char* src, std::string& err) {
   GLuint s = gl::glCreateShader(stage);
   gl::glShaderSource(s, 1, &src, nullptr);
@@ -171,32 +181,38 @@ void RenderTarget::destroy() {
 }
 
 bool Compositor::init(std::string& error) {
-  movieProg_ = makeProgram(kMovieFS, error);
-  if (!movieProg_) { error = "movie shader: " + error; return false; }
-  blendProg_ = makeProgram(kBlendFS, error);
-  if (!blendProg_) { error = "blend shader: " + error; return false; }
-  masterProg_ = makeProgram(kMasterFS, error);
-  if (!masterProg_) { error = "master shader: " + error; return false; }
-  blitProg_ = makeProgram(kBlitFS, error);
-  if (!blitProg_) { error = "blit shader: " + error; return false; }
+  struct { GLuint* prog; const char* src; const char* name; } progs[] = {
+      {&movieProg_, kMovieFS, "movie"}, {&blendProg_, kBlendFS, "blend"}, {&masterProg_, kMasterFS, "master"},
+      {&blitProg_, kBlitFS, "blit"},    {&mixProg_, kMixFS, "mix"}};
+  for (auto& p : progs) {
+    *p.prog = makeProgram(p.src, error);
+    if (!*p.prog) { error = std::string(p.name) + " shader: " + error; return false; }
+  }
   gl::glGenVertexArrays(1, &vao_);
   return true;
 }
 
 void Compositor::shutdown() {
-  for (auto& [id, r] : res_) {
+  for (auto& [id, r] : clips_) {
     if (r.isf) isf::destroy(*r.isf);
     if (r.hapTex) gl::glDeleteTextures(1, &r.hapTex);
     r.thumb.destroy();
   }
-  res_.clear();
-  for (auto* t : {&compA_, &compB_, &scratch_, &final_}) t->destroy();
-  for (GLuint p : {movieProg_, blendProg_, masterProg_, blitProg_}) if (p) gl::glDeleteProgram(p);
+  clips_.clear();
+  for (auto& [id, e] : effects_) if (e.isf) isf::destroy(*e.isf);
+  effects_.clear();
+  for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &final_}) t->destroy();
+  for (GLuint p : {movieProg_, blendProg_, masterProg_, blitProg_, mixProg_}) if (p) gl::glDeleteProgram(p);
   if (vao_) gl::glDeleteVertexArrays(1, &vao_);
 }
 
+void Compositor::drawFullscreen() {
+  gl::glBindVertexArray(vao_);
+  gl::glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
 Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
-  auto [it, inserted] = res_.try_emplace(clip.id);
+  auto [it, inserted] = clips_.try_emplace(clip.id);
   ClipRes& r = it->second;
   if (!inserted) return r;
   std::string err;
@@ -226,6 +242,18 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
   return r;
 }
 
+Compositor::EffectRes& Compositor::resFor(const core::Effect& fx) {
+  auto [it, inserted] = effects_.try_emplace(fx.id);
+  EffectRes& r = it->second;
+  if (!inserted) return r;
+  r.isf = std::make_unique<isf::Shader>();
+  if (!isf::load(fx.path, *r.isf, r.error)) {
+    r.isf.reset();
+    std::fprintf(stderr, "[effect] %s: %s\n", fx.path.filename().string().c_str(), r.error.c_str());
+  }
+  return r;
+}
+
 void Compositor::pumpMovie(ClipRes& r, size_t frame) {
   r.hap->request(frame);
   size_t got = 0;
@@ -238,13 +266,35 @@ void Compositor::pumpMovie(ClipRes& r, size_t frame) {
   }
 }
 
+namespace {
+// Evaluates `params` once and serves them to isf::bind by name.
+struct ParamValues {
+  std::vector<std::pair<const std::string*, std::array<float, 4>>> v;
+  ParamValues(const std::vector<core::Param>& params, const core::ModContext& mod) {
+    v.reserve(params.size());
+    for (auto& p : params) {
+      std::array<float, 4> out{};
+      core::evaluate(p, mod, out.data());
+      v.emplace_back(&p.name, out);
+    }
+  }
+  isf::ValueLookup lookup() const {
+    return [this](const std::string& name) -> const float* {
+      for (auto& [n, val] : v) if (*n == name) return val.data();
+      return nullptr;
+    };
+  }
+};
+}  // namespace
+
 bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double clipTime, const RenderTarget& target) {
   if (r.failed) return false;
   if (r.isf) {
     bindTarget(target);
-    isf::bind(*r.isf, {static_cast<float>(clipTime), static_cast<float>(1.0 / 60.0), target.w, target.h, frameIndex_});
-    gl::glBindVertexArray(vao_);
-    gl::glDrawArrays(GL_TRIANGLES, 0, 3);
+    const ParamValues values(clip.params, mod_);
+    isf::bind(*r.isf, {static_cast<float>(clipTime), static_cast<float>(1.0 / 60.0), target.w, target.h, frameIndex_},
+              values.lookup());
+    drawFullscreen();
     return true;
   }
   if (r.hap) {
@@ -261,16 +311,50 @@ bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double clipTime,
     setFit(gl::glGetUniformLocation(movieProg_, "fitScale"), info.width, info.height, target.w, target.h);
     gl::glUniform2f(gl::glGetUniformLocation(movieProg_, "texScale"), float(info.width) / r.texW,
                     float(info.height) / r.texH);
-    gl::glBindVertexArray(vao_);
-    gl::glDrawArrays(GL_TRIANGLES, 0, 3);
+    drawFullscreen();
     return true;
   }
   return false;
 }
 
-void Compositor::render(const core::Composition& comp, double now) {
+int Compositor::applyChain(const std::vector<core::Effect>& chain, RenderTarget* rts[3], int cur, double now) {
+  for (const auto& fx : chain) {
+    if (fx.bypassed) continue;
+    EffectRes& r = resFor(fx);
+    if (!r.isf) continue;
+    const float mix = core::evaluate1(fx.mix, mod_);
+    if (mix <= 0.001f) continue;
+    const int a = (cur + 1) % 3, b = (cur + 2) % 3;
+
+    // Effect pass: rts[cur] -> rts[a]
+    clearTarget(*rts[a]);
+    const ParamValues values(fx.params, mod_);
+    isf::bind(*r.isf, {static_cast<float>(now), static_cast<float>(1.0 / 60.0), rts[a]->w, rts[a]->h, frameIndex_},
+              values.lookup(), rts[cur]->tex);
+    drawFullscreen();
+    if (mix >= 0.999f) { cur = a; continue; }
+
+    // Dry/wet: mix(rts[cur], rts[a]) -> rts[b]
+    bindTarget(*rts[b]);
+    gl::glUseProgram(mixProg_);
+    gl::glActiveTexture(GL_TEXTURE0);
+    gl::glBindTexture(GL_TEXTURE_2D, rts[cur]->tex);
+    gl::glActiveTexture(GL_TEXTURE0 + 1);
+    gl::glBindTexture(GL_TEXTURE_2D, rts[a]->tex);
+    gl::glUniform1i(gl::glGetUniformLocation(mixProg_, "dry"), 0);
+    gl::glUniform1i(gl::glGetUniformLocation(mixProg_, "wet"), 1);
+    gl::glUniform1f(gl::glGetUniformLocation(mixProg_, "amount"), mix);
+    drawFullscreen();
+    gl::glActiveTexture(GL_TEXTURE0);
+    cur = b;
+  }
+  return cur;
+}
+
+void Compositor::render(const core::Composition& comp, double now, const core::ModContext& mod) {
+  mod_ = mod;
   if (final_.w != comp.width || final_.h != comp.height) {
-    for (auto* t : {&compA_, &compB_, &scratch_, &final_}) { t->destroy(); t->create(comp.width, comp.height); }
+    for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &final_}) { t->destroy(); t->create(comp.width, comp.height); }
   }
   gl::glDisable(GL_BLEND);
   gl::glDisable(GL_SCISSOR_TEST);
@@ -279,36 +363,43 @@ void Compositor::render(const core::Composition& comp, double now) {
   RenderTarget* dst = &compB_;
 
   for (const auto& layer : comp.layers) {
-    if (layer.bypassed || layer.activeColumn < 0 || layer.opacity <= 0.f) continue;
+    const float opacity = core::evaluate1(layer.opacity, mod_);
+    if (layer.bypassed || layer.activeColumn < 0 || opacity <= 0.f) continue;
     const auto& slot = layer.clips[static_cast<size_t>(layer.activeColumn)];
     if (!slot) continue;
     clearTarget(scratch_);
     if (!renderClip(*slot, resFor(*slot), now - layer.triggeredAt, scratch_)) continue;
+
+    RenderTarget* pool[3] = {&scratch_, &fxA_, &fxB_};
+    int cur = applyChain(slot->effects, pool, 0, now);
+    cur = applyChain(layer.effects, pool, cur, now);
 
     bindTarget(*dst);
     gl::glUseProgram(blendProg_);
     gl::glActiveTexture(GL_TEXTURE0);
     gl::glBindTexture(GL_TEXTURE_2D, src->tex);
     gl::glActiveTexture(GL_TEXTURE0 + 1);
-    gl::glBindTexture(GL_TEXTURE_2D, scratch_.tex);
+    gl::glBindTexture(GL_TEXTURE_2D, pool[cur]->tex);
     gl::glUniform1i(gl::glGetUniformLocation(blendProg_, "base"), 0);
     gl::glUniform1i(gl::glGetUniformLocation(blendProg_, "layer"), 1);
-    gl::glUniform1f(gl::glGetUniformLocation(blendProg_, "opacity"), layer.opacity);
+    gl::glUniform1f(gl::glGetUniformLocation(blendProg_, "opacity"), opacity);
     gl::glUniform1i(gl::glGetUniformLocation(blendProg_, "mode"), static_cast<int>(layer.blend));
-    gl::glBindVertexArray(vao_);
-    gl::glDrawArrays(GL_TRIANGLES, 0, 3);
+    drawFullscreen();
     gl::glActiveTexture(GL_TEXTURE0);
     std::swap(src, dst);
   }
 
+  // Composition effects run on the flattened layer stack.
+  RenderTarget* pool[3] = {src, dst, &fxA_};
+  RenderTarget* result = pool[applyChain(comp.effects, pool, 0, now)];
+
   bindTarget(final_);
   gl::glUseProgram(masterProg_);
   gl::glActiveTexture(GL_TEXTURE0);
-  gl::glBindTexture(GL_TEXTURE_2D, src->tex);
+  gl::glBindTexture(GL_TEXTURE_2D, result->tex);
   gl::glUniform1i(gl::glGetUniformLocation(masterProg_, "tex"), 0);
-  gl::glUniform1f(gl::glGetUniformLocation(masterProg_, "master"), comp.masterOpacity);
-  gl::glBindVertexArray(vao_);
-  gl::glDrawArrays(GL_TRIANGLES, 0, 3);
+  gl::glUniform1f(gl::glGetUniformLocation(masterProg_, "master"), core::evaluate1(comp.master, mod_));
+  drawFullscreen();
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
   ++frameIndex_;
   lastNow_ = now;
@@ -327,22 +418,32 @@ GLuint Compositor::thumbnail(const core::Clip& clip) {
   return drawn ? r.thumb.tex : 0;
 }
 
-std::string Compositor::clipError(uint64_t clipId) const {
-  auto it = res_.find(clipId);
-  return it == res_.end() ? std::string() : it->second.error;
+std::string Compositor::errorFor(uint64_t id) const {
+  if (auto it = clips_.find(id); it != clips_.end()) return it->second.error;
+  if (auto it = effects_.find(id); it != effects_.end()) return it->second.error;
+  return {};
 }
 
 void Compositor::collect(const core::Composition& comp) {
-  std::map<uint64_t, bool> live;
-  for (auto& l : comp.layers)
+  std::map<uint64_t, bool> liveClips, liveFx;
+  auto markFx = [&](const std::vector<core::Effect>& fx) { for (auto& e : fx) liveFx[e.id] = true; };
+  markFx(comp.effects);
+  for (auto& l : comp.layers) {
+    markFx(l.effects);
     for (auto& c : l.clips)
-      if (c) live[c->id] = true;
-  for (auto it = res_.begin(); it != res_.end();) {
-    if (live.count(it->first)) { ++it; continue; }
+      if (c) { liveClips[c->id] = true; markFx(c->effects); }
+  }
+  for (auto it = clips_.begin(); it != clips_.end();) {
+    if (liveClips.count(it->first)) { ++it; continue; }
     if (it->second.isf) isf::destroy(*it->second.isf);
     if (it->second.hapTex) gl::glDeleteTextures(1, &it->second.hapTex);
     it->second.thumb.destroy();
-    it = res_.erase(it);
+    it = clips_.erase(it);
+  }
+  for (auto it = effects_.begin(); it != effects_.end();) {
+    if (liveFx.count(it->first)) { ++it; continue; }
+    if (it->second.isf) isf::destroy(*it->second.isf);
+    it = effects_.erase(it);
   }
 }
 

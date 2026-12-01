@@ -54,9 +54,9 @@ TEST(opacity_drag_coalesces_into_one_undo_step) {
     e.setTime(i * 0.016);
     e.apply(cmd::SetLayerOpacity{0, 1.f - i * 0.05f});
   }
-  CHECK(e.composition().layers[0].opacity < 0.51f);
+  CHECK(e.composition().layers[0].opacity.value[0] < 0.51f);
   CHECK(e.undo());
-  CHECK(e.composition().layers[0].opacity == 1.f);
+  CHECK(e.composition().layers[0].opacity.value[0] == 1.f);
   CHECK(!e.canUndo());
 }
 

@@ -51,10 +51,17 @@ FetchContent_Declare(stb
   GIT_TAG master
   GIT_SHALLOW TRUE)
 
+# --- miniaudio: audio capture (public domain / MIT-0), header only ------------
+FetchContent_Declare(miniaudio
+  GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+  GIT_TAG 0.11.21
+  GIT_SHALLOW TRUE)
+
 FetchContent_MakeAvailable(glfw json snappy)
 FetchContent_Populate(imgui)
 FetchContent_Populate(hap)
 FetchContent_Populate(stb)
+FetchContent_Populate(miniaudio)
 
 # --- third-party static libs --------------------------------------------------
 add_library(imgui STATIC
@@ -67,6 +74,12 @@ target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/
 target_compile_definitions(imgui PUBLIC GLFW_INCLUDE_NONE)
 target_link_libraries(imgui PUBLIC glfw)
 
+add_library(miniaudio_impl STATIC src/audio/miniaudio_impl.c)
+target_include_directories(miniaudio_impl PUBLIC ${miniaudio_SOURCE_DIR})
+if(MSVC)
+  target_compile_options(miniaudio_impl PRIVATE /w)
+endif()
+
 add_library(hapcodec STATIC ${hap_SOURCE_DIR}/source/hap.c)
 target_include_directories(hapcodec PUBLIC ${hap_SOURCE_DIR}/source)
 target_link_libraries(hapcodec PUBLIC snappy)
@@ -78,13 +91,18 @@ endif()
 add_library(palantir_core STATIC
   src/core/model.cpp
   src/core/engine.cpp
+  src/core/clock.cpp
+  src/core/param.cpp
+  src/core/isf_meta.cpp
+  src/audio/analyzer.cpp
+  src/audio/audio_input.cpp
   src/media/mov.cpp
   src/media/hap_player.cpp
   src/render/gl.cpp
   src/render/isf.cpp
   src/render/compositor.cpp)
 target_include_directories(palantir_core PUBLIC src)
-target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec)
+target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec miniaudio_impl)
 
 function(palantir_warnings target)
   if(WIN32)
@@ -107,7 +125,9 @@ palantir_warnings(palantir)
 # Ship the bundled shaders next to the executable.
 add_custom_command(TARGET palantir POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
-          ${CMAKE_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:palantir>/shaders)
+          ${CMAKE_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:palantir>/shaders
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_SOURCE_DIR}/effects $<TARGET_FILE_DIR:palantir>/effects)
 
 # --- tools ----------------------------------------------------------------------
 add_executable(hapgen tools/hapgen.cpp)
@@ -117,7 +137,8 @@ palantir_warnings(hapgen)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/test_main.cpp)
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp
+  tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)
 palantir_warnings(palantir_tests)

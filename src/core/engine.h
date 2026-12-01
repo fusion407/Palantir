@@ -1,19 +1,31 @@
-// Engine: owns the Composition and applies Commands. Every mutation goes
-// through apply(), so UI, MIDI, OSC and the future REST API share one path
-// and get undo/redo for free.
+// Engine: owns the Composition, the BPM clock and pending quantized triggers,
+// and applies Commands. Every mutation goes through apply(), so UI, MIDI, OSC
+// and the future REST API share one path and get undo/redo for free.
 //
 // Edit commands are undoable (snapshot-based; the model is small). Performance
-// commands (trigger/clear) change only play state and are never undone —
+// commands (trigger/clear/tempo) change only play state and are never undone —
 // undo must not stop a playing clip mid-show.
 #pragma once
 
 #include <deque>
 #include <string>
 #include <variant>
+#include <vector>
 
+#include "core/clock.h"
 #include "core/model.h"
 
 namespace palantir::core {
+
+// Addresses an object that owns an effect chain.
+struct Target {
+  enum class Kind { Composition, Layer, Clip } kind = Kind::Composition;
+  int layer = -1, column = -1;
+  static Target composition() { return {}; }
+  static Target ofLayer(int l) { return {Kind::Layer, l, -1}; }
+  static Target ofClip(int l, int c) { return {Kind::Clip, l, c}; }
+  bool operator==(const Target&) const = default;
+};
 
 namespace cmd {
 // --- performance (not undoable) ---
@@ -21,6 +33,10 @@ struct TriggerClip { int layer, column; };
 struct TriggerColumn { int column; };
 struct ClearLayer { int layer; };
 struct ClearAll {};
+struct SetBpm { double bpm; };
+struct TapTempo {};
+struct NudgeBeats { double beats; };
+struct Resync {};
 // --- edits (undoable) ---
 struct AssignClip { int layer, column; ClipSource source; std::string name; };
 struct RemoveClip { int layer, column; };
@@ -31,20 +47,40 @@ struct SetLayerBypass { int layer; bool bypassed; };
 struct SetMasterOpacity { float value; };
 struct AddLayer {};
 struct AddColumn {};
+struct SetParam { uint64_t param; float value[4]; };
+struct SetPhase { uint64_t param; PhaseSource phase; };
+struct AddEffect { Target target; std::filesystem::path path; };
+struct RemoveEffect { uint64_t effect; };
+struct MoveEffect { uint64_t effect; int delta; };
+struct SetEffectBypass { uint64_t effect; bool bypassed; };
+struct SetQuantize { Quantize quantize; };
 }  // namespace cmd
 
-using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLayer, cmd::ClearAll,
-                             cmd::AssignClip, cmd::RemoveClip, cmd::MoveClip, cmd::SetLayerOpacity,
-                             cmd::SetLayerBlend, cmd::SetLayerBypass, cmd::SetMasterOpacity, cmd::AddLayer,
-                             cmd::AddColumn>;
+using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLayer, cmd::ClearAll, cmd::SetBpm,
+                             cmd::TapTempo, cmd::NudgeBeats, cmd::Resync, cmd::AssignClip, cmd::RemoveClip,
+                             cmd::MoveClip, cmd::SetLayerOpacity, cmd::SetLayerBlend, cmd::SetLayerBypass,
+                             cmd::SetMasterOpacity, cmd::AddLayer, cmd::AddColumn, cmd::SetParam, cmd::SetPhase,
+                             cmd::AddEffect, cmd::RemoveEffect, cmd::MoveEffect, cmd::SetEffectBypass,
+                             cmd::SetQuantize>;
+
+struct PendingTrigger {
+  int layer, column;  // column-wide trigger when layer == -1
+  double atBeat;
+};
 
 class Engine {
  public:
   explicit Engine(Composition c) : comp_(std::move(c)) {}
 
   const Composition& composition() const { return comp_; }
+  const Clock& clock() const { return clock_; }
   double time() const { return time_; }
-  void setTime(double t) { time_ = t; }
+  double beats() const { return clock_.beatsAt(time_); }
+  const std::vector<PendingTrigger>& pending() const { return pending_; }
+
+  // Advances engine time and fires quantized triggers that are due.
+  void tick(double now);
+  void setTime(double t) { time_ = t; }  // without firing (tests, setup)
 
   // Returns false if the command was invalid (bad index etc.).
   bool apply(const Command& c);
@@ -55,14 +91,26 @@ class Engine {
   // Increments on every successful apply/undo/redo; cheap change detection for views.
   uint64_t revision() const { return revision_; }
 
+  const Param* findParam(uint64_t id) const;
+  const Effect* findEffect(uint64_t id) const;
+  const std::vector<Effect>* effectsOf(const Target& t) const;
+
  private:
   struct Snapshot { Composition comp; std::string key; double at; };
   void pushUndo(const std::string& coalesceKey);
   void restoreKeepingPlayState(Composition from);
+  bool startClip(int layer, int column, double at);
+  bool startColumn(int column, double at);
+  bool queueOrRun(int layer, int column);
+  Param* findParamMut(uint64_t id);
+  std::vector<Effect>* effectsOfMut(const Target& t);
+  std::vector<Effect>* chainContaining(uint64_t effectId, size_t& index);
 
   Composition comp_;
+  Clock clock_;
   double time_ = 0;
   uint64_t revision_ = 0;
+  std::vector<PendingTrigger> pending_;
   std::deque<Snapshot> undo_, redo_;
   static constexpr size_t kMaxUndo = 200;
 };

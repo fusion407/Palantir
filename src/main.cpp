@@ -1,7 +1,8 @@
-// Palantir M1 — clip grid + Hap playback + layer compositing.
+// Palantir — clip grid, Hap playback, layer compositing, parameter modulation.
 //
-//   palantir [--shaders DIR] [--media DIR] [--empty] [--output-monitor N] [--fullscreen]
-//            [--trigger-column N] [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
+//   palantir [--shaders DIR] [--effects DIR] [--media DIR] [--empty] [--no-audio] [--fake-audio]
+//            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
+//            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //
 // Two windows share one GL context group: the control window (ImGui) renders
 // the composition; the output window only displays the final texture.
@@ -16,12 +17,15 @@
 #include <imgui_impl_opengl3.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
+#include "audio/analyzer.h"
+#include "audio/audio_input.h"
 #include "core/engine.h"
 #include "media/hap_player.h"
 #include "render/compositor.h"
@@ -34,8 +38,9 @@ using namespace palantir;
 namespace {
 
 struct Options {
-  fs::path shaders, media;
-  bool empty = false;
+  fs::path shaders, effects, media;
+  bool empty = false, noAudio = false, fakeAudio = false;
+  double bpm = 0;
   int outputMonitor = -1;  // -1 = last monitor
   bool fullscreen = false;
   int triggerColumn = -1;  // 1-based on the command line
@@ -60,8 +65,12 @@ Options parseArgs(int argc, char** argv) {
     std::string s = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (s == "--shaders") o.shaders = next();
+    else if (s == "--effects") o.effects = next();
     else if (s == "--media") o.media = next();
     else if (s == "--empty") o.empty = true;
+    else if (s == "--no-audio") o.noAudio = true;
+    else if (s == "--fake-audio") o.fakeAudio = true;
+    else if (s == "--bpm") o.bpm = std::stod(next());
     else if (s == "--output-monitor") o.outputMonitor = std::stoi(next());
     else if (s == "--fullscreen") o.fullscreen = true;
     else if (s == "--trigger-column") o.triggerColumn = std::stoi(next());
@@ -72,17 +81,16 @@ Options parseArgs(int argc, char** argv) {
   }
   const fs::path exeDir = fs::absolute(argv[0]).parent_path();
   if (o.shaders.empty()) o.shaders = findDir(exeDir, "shaders");
+  if (o.effects.empty()) o.effects = findDir(exeDir, "effects");
   if (o.media.empty()) o.media = findDir(exeDir, "media");
   return o;
 }
 
-std::vector<fs::path> listFiles(const fs::path& dir, core::SourceKind want) {
+std::vector<fs::path> listFiles(const fs::path& dir, ui::LibKind want) {
   std::vector<fs::path> out;
   std::error_code ec;
-  for (auto& e : fs::recursive_directory_iterator(dir, ec)) {
-    core::SourceKind k;
-    if (e.is_regular_file() && ui::classifySource(e.path(), k) && k == want) out.push_back(e.path());
-  }
+  for (auto& e : fs::recursive_directory_iterator(dir, ec))
+    if (e.is_regular_file() && ui::classifyFile(e.path()) == want) out.push_back(e.path());
   std::sort(out.begin(), out.end());
   return out;
 }
@@ -93,6 +101,78 @@ bool writePPM(const fs::path& path, const std::vector<unsigned char>& rgb, int w
   f << "P6\n" << w << ' ' << h << "\n255\n";
   for (int y = h - 1; y >= 0; --y) f.write(reinterpret_cast<const char*>(&rgb[size_t(y) * w * 3]), w * 3);
   return true;
+}
+
+// Demo grid: bottom layer = opaque movies (+ beat-pulsed zoom), middle = ISF generators
+// (Screen, opacity swelling over 4 beats), top = Hap Alpha movies; composition RGB split on bass.
+core::Composition buildDemo(const Options& o) {
+  core::Engine e(core::makeDefaultComposition(3, 6));
+  std::vector<fs::path> opaque, alpha;
+  for (auto& p : listFiles(o.media, ui::LibKind::Movie)) {
+    media::HapInfo info;
+    std::string err;
+    if (media::probeHap(p, info, err)) (info.kind == media::HapKind::DXT5 ? alpha : opaque).push_back(p);
+    else std::fprintf(stderr, "[media] skip %s: %s\n", p.filename().string().c_str(), err.c_str());
+  }
+  const auto gens = listFiles(o.shaders, ui::LibKind::Generator);
+  auto fill = [&](int layer, const std::vector<fs::path>& files, core::SourceKind kind) {
+    for (int c = 0; c < 6 && !files.empty(); ++c)
+      e.apply(core::cmd::AssignClip{layer, c, {kind, files[static_cast<size_t>(c) % files.size()]}, ""});
+  };
+  fill(0, opaque, core::SourceKind::Movie);
+  fill(1, gens, core::SourceKind::Generator);
+  fill(2, alpha, core::SourceKind::Movie);
+  e.apply(core::cmd::SetLayerBlend{1, core::BlendMode::Screen});
+
+  core::PhaseSource swell;
+  swell.kind = core::PhaseKind::Bpm;
+  swell.shape = core::Shape::Sine;
+  swell.beats = 4;
+  swell.from = 0.25f;
+  swell.to = 0.85f;
+  e.apply(core::cmd::SetPhase{e.composition().layers[1].opacity.id, swell});
+
+  // Modulate a param of the most recently added effect on `target`.
+  auto modulate = [&](const core::Target& target, const char* name, core::PhaseSource ph) {
+    const auto* chain = e.effectsOf(target);
+    if (!chain || chain->empty()) return;
+    for (auto& p : chain->back().params)
+      if (p.name == name) e.apply(core::cmd::SetPhase{p.id, ph});
+  };
+  const fs::path zoom = o.effects / "zoom.fs", rgb = o.effects / "rgb_split.fs";
+  if (fs::exists(zoom) && e.apply(core::cmd::AddEffect{core::Target::ofLayer(0), zoom})) {
+    core::PhaseSource pulse;
+    pulse.kind = core::PhaseKind::Bpm;
+    pulse.shape = core::Shape::Pulse;
+    pulse.beats = 1;
+    pulse.from = 1.0f;
+    pulse.to = 1.25f;
+    modulate(core::Target::ofLayer(0), "zoom", pulse);
+  }
+  if (fs::exists(rgb) && e.apply(core::cmd::AddEffect{core::Target::composition(), rgb})) {
+    core::PhaseSource bass;
+    bass.kind = core::PhaseKind::Audio;
+    bass.band = core::AudioBand::Bass;
+    bass.gain = 1.f;
+    bass.threshold = 0.3f;
+    bass.from = 0.f;
+    bass.to = 0.04f;
+    modulate(core::Target::composition(), "amount", bass);
+  }
+  std::printf("[demo] %zu opaque movies, %zu generators, %zu alpha movies\n", opaque.size(), gens.size(), alpha.size());
+  return e.composition();
+}
+
+// Synthetic kick drum on every beat (60 Hz sine, fast decay) for testing without a microphone.
+void fakeAudio(const core::Clock& clock, double now, float rate, std::vector<float>& out) {
+  out.resize(audio::BandAnalyzer::kFftSize);
+  constexpr double kTau = 6.283185307179586;
+  for (size_t i = 0; i < out.size(); ++i) {
+    const double t = now - static_cast<double>(out.size() - 1 - i) / rate;
+    const double b = clock.beatsAt(t);
+    const double env = std::exp(-(b - std::floor(b)) * 6.0);
+    out[i] = static_cast<float>(0.9 * env * std::sin(kTau * 60.0 * t));
+  }
 }
 
 struct Output {
@@ -134,7 +214,7 @@ int main(int argc, char** argv) {
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
   glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
 
-  GLFWwindow* control = glfwCreateWindow(1500, 860, "Palantir — Control", nullptr, nullptr);
+  GLFWwindow* control = glfwCreateWindow(1500, 900, "Palantir — Control", nullptr, nullptr);
   if (!control) { glfwTerminate(); return 1; }
   Output out;
   out.window = glfwCreateWindow(out.ww, out.wh, "Palantir — Output", nullptr, control);  // shares textures
@@ -172,36 +252,30 @@ int main(int argc, char** argv) {
     for (int i = 0; i < n; ++i) g_dropped.emplace_back(reinterpret_cast<const char8_t*>(paths[i]));
   });
 
-  // Model.
-  core::Engine engine(core::makeDefaultComposition(3, 6));
-  if (!opt.empty) {
-    // Build the demo on a scratch engine, then adopt its composition so it carries no undo history.
-    core::Engine scratch(core::makeDefaultComposition(3, 6));
-    std::vector<fs::path> opaque, alpha;
-    for (auto& p : listFiles(opt.media, core::SourceKind::Movie)) {
-      media::HapInfo info;
-      std::string e;
-      if (media::probeHap(p, info, e)) (info.kind == media::HapKind::DXT5 ? alpha : opaque).push_back(p);
-      else std::fprintf(stderr, "[media] skip %s: %s\n", p.filename().string().c_str(), e.c_str());
-    }
-    const auto gens = listFiles(opt.shaders, core::SourceKind::Generator);
-    auto fill = [&](int layer, const std::vector<fs::path>& files, core::SourceKind kind) {
-      for (int c = 0; c < 6 && !files.empty(); ++c)
-        scratch.apply(core::cmd::AssignClip{layer, c, {kind, files[static_cast<size_t>(c) % files.size()]}, ""});
-    };
-    fill(0, opaque, core::SourceKind::Movie);
-    fill(1, gens, core::SourceKind::Generator);
-    fill(2, alpha, core::SourceKind::Movie);
-    scratch.apply(core::cmd::SetLayerBlend{1, core::BlendMode::Screen});
-    scratch.apply(core::cmd::SetLayerOpacity{1, 0.6f});
-    engine = core::Engine(scratch.composition());
-    std::printf("[demo] %zu opaque movies, %zu generators, %zu alpha movies\n", opaque.size(), gens.size(), alpha.size());
-  }
+  // Model (the demo is adopted as the starting point, so it carries no undo history).
+  core::Engine engine(opt.empty ? core::makeDefaultComposition(3, 6) : buildDemo(opt));
+  engine.setTime(glfwGetTime());
+  if (opt.bpm > 0) engine.apply(core::cmd::SetBpm{opt.bpm});
   if (opt.triggerColumn > 0) engine.apply(core::cmd::TriggerColumn{opt.triggerColumn - 1});
 
-  ui::ControlPanel panel;
-  panel.setLibrary({opt.shaders, opt.media});
+  // Audio.
+  audio::AudioInput audioIn;
+  audio::BandAnalyzer analyzer;
   ui::AppState app;
+  if (opt.fakeAudio) {
+    app.audioStatus = "synthetic kick (--fake-audio)";
+  } else if (opt.noAudio) {
+    app.audioStatus = "off (--no-audio)";
+  } else if (std::string aerr; audioIn.start(aerr)) {
+    app.audioStatus = audioIn.deviceName();
+    std::printf("[audio] input: %s @ %.0f Hz\n", audioIn.deviceName().c_str(), audioIn.sampleRate());
+  } else {
+    app.audioStatus = "no input: " + aerr;
+    std::fprintf(stderr, "[audio] %s\n", aerr.c_str());
+  }
+
+  ui::ControlPanel panel;
+  panel.setLibrary({opt.shaders, opt.effects, opt.media});
   {
     int n = 0;
     GLFWmonitor** mons = glfwGetMonitors(&n);
@@ -211,14 +285,31 @@ int main(int argc, char** argv) {
   if (opt.fullscreen) { setOutputFullscreen(out, true, app.monitor); app.fullscreen = true; }
 
   uint64_t seenRevision = engine.revision();
-  double fpsTimer = glfwGetTime(), fps = 0;
+  double fpsTimer = glfwGetTime(), fps = 0, lastNow = glfwGetTime();
   int fpsFrames = 0, frame = 0;
   std::vector<core::Command> commands;
+  std::vector<float> samples;
 
   while (!glfwWindowShouldClose(control) && !glfwWindowShouldClose(out.window)) {
     glfwPollEvents();
     const double now = glfwGetTime();
-    engine.setTime(now);
+    engine.tick(now);
+
+    // ---- audio analysis → modulation context ---------------------------------
+    if (opt.fakeAudio) {
+      fakeAudio(engine.clock(), now, 48000.f, samples);
+      analyzer.process(samples.data(), samples.size(), 48000.f, now - lastNow);
+    } else if (audioIn.running()) {
+      audioIn.latest(audio::BandAnalyzer::kFftSize, samples);
+      analyzer.process(samples.data(), samples.size(), audioIn.sampleRate(), now - lastNow);
+    } else {
+      analyzer.process(nullptr, 0, 0.f, now - lastNow);
+    }
+    lastNow = now;
+    app.mod.time = now;
+    app.mod.beats = engine.beats();
+    app.mod.bands = analyzer.bands();
+    app.spectrum = analyzer.spectrum();
 
     // ---- UI → commands → engine ------------------------------------------
     glfwMakeContextCurrent(control);
@@ -240,7 +331,8 @@ int main(int argc, char** argv) {
     if (engine.revision() != seenRevision) { compositor.collect(engine.composition()); seenRevision = engine.revision(); }
 
     // ---- render ------------------------------------------------------------
-    compositor.render(engine.composition(), now);
+    app.mod.beats = engine.beats();  // tempo may have changed this frame
+    compositor.render(engine.composition(), now, app.mod);
 
     const bool lastFrame = opt.frames > 0 && frame + 1 >= opt.frames;
     if (lastFrame && !opt.capture.empty()) {
@@ -248,6 +340,16 @@ int main(int argc, char** argv) {
       const bool ok = compositor.readFinalPixels(rgb) &&
                       writePPM(opt.capture, rgb, compositor.width(), compositor.height());
       std::printf("[capture] %s %s\n", opt.capture.string().c_str(), ok ? "ok" : "FAILED");
+    }
+    if (lastFrame) {
+      // Report every modulated parameter's live value: evidence for tests.
+      std::printf("[mod] beat %.3f  bpm %.1f  bass %.2f\n", app.mod.beats, engine.clock().bpm(), app.mod.bands[0]);
+      core::Composition snapshot = engine.composition();
+      core::forEachParam(snapshot, [&](core::Param& p) {
+        if (p.phase.kind != core::PhaseKind::Manual)
+          std::printf("[mod]   %-8s %-9s -> %.4f\n", p.name.c_str(), core::phaseKindName(p.phase.kind),
+                      core::evaluate1(p, app.mod));
+      });
     }
 
     ImGui::Render();
@@ -285,6 +387,7 @@ int main(int argc, char** argv) {
     if (lastFrame) break;
   }
 
+  audioIn.stop();
   glfwMakeContextCurrent(out.window);
   gl::glDeleteVertexArrays(1, &out.vao);
   glfwMakeContextCurrent(control);

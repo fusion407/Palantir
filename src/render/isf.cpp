@@ -1,14 +1,12 @@
 #include "render/isf.h"
 
-#include <chrono>
 #include <ctime>
-#include <fstream>
 #include <sstream>
 
-#include <nlohmann/json.hpp>
-
-namespace palantir::isf {
+namespace palantir::render::isf {
 namespace {
+
+using core::IsfInputType;
 
 constexpr const char* kVertexSrc = R"(#version 410 core
 out vec2 isf_FragNormCoord;
@@ -20,33 +18,16 @@ void main() {
 }
 )";
 
-InputType parseType(const std::string& t) {
-  if (t == "float") return InputType::Float;
-  if (t == "bool") return InputType::Bool;
-  if (t == "long") return InputType::Long;
-  if (t == "color") return InputType::Color;
-  if (t == "point2D") return InputType::Point2D;
-  if (t == "event") return InputType::Event;
-  return InputType::Unsupported;
-}
-
-const char* glslType(InputType t) {
+const char* glslType(IsfInputType t) {
   switch (t) {
-    case InputType::Float: return "float";
-    case InputType::Bool: return "bool";
-    case InputType::Long: return "int";
-    case InputType::Color: return "vec4";
-    case InputType::Point2D: return "vec2";
-    case InputType::Event: return "bool";
+    case IsfInputType::Float: return "float";
+    case IsfInputType::Bool: return "bool";
+    case IsfInputType::Long: return "int";
+    case IsfInputType::Color: return "vec4";
+    case IsfInputType::Point2D: return "vec2";
+    case IsfInputType::Event: return "bool";
+    case IsfInputType::Image: return "sampler2D";
     default: return nullptr;
-  }
-}
-
-void readVec(const nlohmann::json& j, float* dst, int n) {
-  if (j.is_number() || j.is_boolean()) {
-    dst[0] = j.is_boolean() ? (j.get<bool>() ? 1.f : 0.f) : j.get<float>();
-  } else if (j.is_array()) {
-    for (int i = 0; i < n && i < static_cast<int>(j.size()); ++i) dst[i] = j[i].get<float>();
   }
 }
 
@@ -72,61 +53,25 @@ GLuint compile(GLenum stage, const std::string& src, std::string& error) {
 }  // namespace
 
 bool load(const std::filesystem::path& path, Shader& out, std::string& error) {
-  std::ifstream f(path, std::ios::binary);
-  if (!f) { error = "cannot open " + path.string(); return false; }
-  std::stringstream ss; ss << f.rdbuf();
-  const std::string text = ss.str();
-
-  // 1. Split JSON header (first /* ... */ block) from GLSL body.
-  const auto open = text.find("/*");
-  const auto close = open == std::string::npos ? std::string::npos : text.find("*/", open + 2);
-  if (open == std::string::npos || close == std::string::npos) {
-    error = "no ISF JSON header comment found"; return false;
-  }
   Shader s;
   s.path = path;
-  try {
-    const auto j = nlohmann::json::parse(text.substr(open + 2, close - open - 2));
-    s.description = j.value("DESCRIPTION", "");
-    if (j.contains("CATEGORIES"))
-      for (auto& c : j["CATEGORIES"]) s.categories.push_back(c.get<std::string>());
-    if (j.contains("PASSES") && j["PASSES"].size() > 1) {
-      error = "multi-pass ISF not supported yet"; return false;
-    }
-    if (j.contains("INPUTS")) {
-      for (auto& ij : j["INPUTS"]) {
-        Input in;
-        in.name = ij.at("NAME").get<std::string>();
-        in.label = ij.value("LABEL", in.name);
-        in.type = parseType(ij.value("TYPE", ""));
-        if (in.type == InputType::Unsupported) {
-          error = "input '" + in.name + "' has unsupported type '" + ij.value("TYPE", "") +
-                  "' (image/audio inputs arrive in a later milestone)";
-          return false;
-        }
-        const int n = in.type == InputType::Color ? 4 : in.type == InputType::Point2D ? 2 : 1;
-        if (ij.contains("DEFAULT")) readVec(ij["DEFAULT"], in.value, n);
-        if (ij.contains("MIN")) readVec(ij["MIN"], in.min, n);
-        if (ij.contains("MAX")) readVec(ij["MAX"], in.max, n);
-        s.inputs.push_back(in);
-      }
-    }
-  } catch (const std::exception& e) {
-    error = std::string("ISF JSON: ") + e.what(); return false;
-  }
+  if (!core::parseIsf(path, s.meta, error)) return false;
 
-  // 2. Build the fragment shader: ISF built-ins + declared inputs + body.
-  std::string body = text.substr(close + 2);
   std::ostringstream fs;
   fs << "#version 410 core\n"
         "in vec2 isf_FragNormCoord;\n"
         "out vec4 isf_FragColor;\n"
         "#define gl_FragColor isf_FragColor\n"
         "#define texture2D texture\n"
+        "#define IMG_SIZE(img) vec2(textureSize(img, 0))\n"
+        "#define IMG_NORM_PIXEL(img, c) texture(img, c)\n"
+        "#define IMG_PIXEL(img, c) texture(img, (c) / IMG_SIZE(img))\n"
+        "#define IMG_THIS_NORM_PIXEL(img) texture(img, isf_FragNormCoord)\n"
+        "#define IMG_THIS_PIXEL(img) texture(img, isf_FragNormCoord)\n"
         "uniform float TIME;\nuniform float TIMEDELTA;\nuniform vec2 RENDERSIZE;\n"
         "uniform int FRAMEINDEX;\nuniform vec4 DATE;\n";
-  for (auto& in : s.inputs) fs << "uniform " << glslType(in.type) << ' ' << in.name << ";\n";
-  fs << "#line 1\n" << body;
+  for (auto& in : s.meta.inputs) fs << "uniform " << glslType(in.type) << ' ' << in.name << ";\n";
+  fs << "#line 1\n" << s.meta.body;
 
   std::string err;
   GLuint vs = compile(GL_VERTEX_SHADER, kVertexSrc, err);
@@ -158,7 +103,11 @@ bool load(const std::filesystem::path& path, Shader& out, std::string& error) {
   s.locRenderSize = gl::glGetUniformLocation(prog, "RENDERSIZE");
   s.locFrameIndex = gl::glGetUniformLocation(prog, "FRAMEINDEX");
   s.locDate = gl::glGetUniformLocation(prog, "DATE");
-  for (auto& in : s.inputs) in.location = gl::glGetUniformLocation(prog, in.name.c_str());
+  for (auto& in : s.meta.inputs) {
+    Uniform u{in.name, in.type, gl::glGetUniformLocation(prog, in.name.c_str()), {}};
+    for (int i = 0; i < 4; ++i) u.def[i] = in.def[i];
+    s.uniforms.push_back(u);
+  }
 
   destroy(out);
   out = std::move(s);
@@ -170,7 +119,7 @@ void destroy(Shader& s) {
   s.program = 0;
 }
 
-void bind(const Shader& s, const FrameInfo& f) {
+void bind(const Shader& s, const FrameInfo& f, const ValueLookup& values, GLuint inputImage) {
   gl::glUseProgram(s.program);
   if (s.locTime >= 0) gl::glUniform1f(s.locTime, f.time);
   if (s.locTimeDelta >= 0) gl::glUniform1f(s.locTimeDelta, f.timeDelta);
@@ -186,22 +135,33 @@ void bind(const Shader& s, const FrameInfo& f) {
     localtime_r(&now, &lt);
 #endif
     const float secs = static_cast<float>(lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec);
-    gl::glUniform4f(s.locDate, static_cast<float>(lt.tm_year + 1900),
-                    static_cast<float>(lt.tm_mon + 1), static_cast<float>(lt.tm_mday), secs);
+    gl::glUniform4f(s.locDate, static_cast<float>(lt.tm_year + 1900), static_cast<float>(lt.tm_mon + 1),
+                    static_cast<float>(lt.tm_mday), secs);
   }
-  for (auto& in : s.inputs) {
-    if (in.location < 0) continue;
-    const float* v = in.value;
-    switch (in.type) {
-      case InputType::Float: gl::glUniform1f(in.location, v[0]); break;
-      case InputType::Bool:
-      case InputType::Event: gl::glUniform1i(in.location, v[0] != 0.f); break;
-      case InputType::Long: gl::glUniform1i(in.location, static_cast<GLint>(v[0])); break;
-      case InputType::Color: gl::glUniform4f(in.location, v[0], v[1], v[2], v[3]); break;
-      case InputType::Point2D: gl::glUniform2f(in.location, v[0], v[1]); break;
+  int nextUnit = 1;  // unit 0 is reserved for inputImage
+  for (auto& u : s.uniforms) {
+    if (u.location < 0) continue;
+    if (u.type == IsfInputType::Image) {
+      const bool isInput = u.name == "inputImage";
+      const int unit = isInput ? 0 : nextUnit++;
+      gl::glActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
+      gl::glBindTexture(GL_TEXTURE_2D, isInput ? inputImage : 0);
+      gl::glUniform1i(u.location, unit);
+      continue;
+    }
+    const float* found = values ? values(u.name) : nullptr;
+    const float* v = found ? found : u.def;
+    switch (u.type) {
+      case IsfInputType::Float: gl::glUniform1f(u.location, v[0]); break;
+      case IsfInputType::Bool:
+      case IsfInputType::Event: gl::glUniform1i(u.location, v[0] >= 0.5f); break;
+      case IsfInputType::Long: gl::glUniform1i(u.location, static_cast<GLint>(v[0] + 0.5f)); break;
+      case IsfInputType::Color: gl::glUniform4f(u.location, v[0], v[1], v[2], v[3]); break;
+      case IsfInputType::Point2D: gl::glUniform2f(u.location, v[0], v[1]); break;
       default: break;
     }
   }
+  gl::glActiveTexture(GL_TEXTURE0);
 }
 
-}  // namespace palantir::isf
+}  // namespace palantir::render::isf

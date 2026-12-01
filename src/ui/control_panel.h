@@ -2,6 +2,7 @@
 // mutates the Composition directly.
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -11,18 +12,28 @@
 
 namespace palantir::ui {
 
+enum class LibKind { Unsupported, Generator, Movie, Effect };
+
+// Classifies a file for the library / drag-and-drop (parses ISF headers).
+LibKind classifyFile(const std::filesystem::path& p);
+
 struct BrowserEntry {
   std::filesystem::path path;
-  core::SourceKind kind;
+  LibKind kind;
   std::string label;
 };
 
+// State shared between the app shell and the UI.
 struct AppState {
   bool undoRequested = false, redoRequested = false;
   int monitor = 0;
   bool fullscreen = false;
   bool toggleRequested = false;
   std::vector<std::string> monitorNames;
+  // Read-only inputs for display.
+  core::ModContext mod;
+  std::string audioStatus;
+  std::array<float, 48> spectrum{};
 };
 
 class ControlPanel {
@@ -40,15 +51,23 @@ class ControlPanel {
 
  private:
   void drawToolbar(const core::Engine& engine, AppState& app, double fps, std::vector<core::Command>& out);
-  void drawGrid(const core::Composition& comp, render::Compositor& rc, std::vector<core::Command>& out);
+  void drawClock(const core::Engine& engine, std::vector<core::Command>& out);
+  void drawAudio(const AppState& app);
+  void drawGrid(const core::Engine& engine, render::Compositor& rc, std::vector<core::Command>& out);
   void drawBrowser();
+  void drawProperties(const core::Engine& engine, render::Compositor& rc, const core::ModContext& mod,
+                      std::vector<core::Command>& out);
+  void drawEffects(const core::Engine& engine, render::Compositor& rc, const core::Target& target,
+                   const core::ModContext& mod, std::vector<core::Command>& out);
+  void dropEffectTarget(const core::Target& target, std::vector<core::Command>& out);
 
   std::vector<std::filesystem::path> dirs_;
   std::vector<BrowserEntry> entries_;
   int hoveredLayer_ = -1, hoveredColumn_ = -1;
+  core::Target selection_ = core::Target::composition();
 };
 
-// Classifies a file as a clip source, or returns false if unsupported.
-bool classifySource(const std::filesystem::path& p, core::SourceKind& kind);
+// Draws one parameter row (value + modulation source). Exposed for reuse.
+void drawParam(const core::Param& p, const core::ModContext& mod, std::vector<core::Command>& out);
 
 }  // namespace palantir::ui

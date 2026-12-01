@@ -1,6 +1,8 @@
 #include "core/engine.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <map>
 
 namespace palantir::core {
@@ -13,6 +15,51 @@ bool validLayer(const Composition& c, int l) { return l >= 0 && l < static_cast<
 bool validColumn(const Composition& c, int col) { return col >= 0 && col < static_cast<int>(c.columns.size()); }
 
 }  // namespace
+
+// ---- lookup -------------------------------------------------------------------
+
+Param* Engine::findParamMut(uint64_t id) {
+  Param* found = nullptr;
+  forEachParam(comp_, [&](Param& p) { if (p.id == id) found = &p; });
+  return found;
+}
+
+const Param* Engine::findParam(uint64_t id) const { return const_cast<Engine*>(this)->findParamMut(id); }
+
+std::vector<Effect>* Engine::effectsOfMut(const Target& t) {
+  switch (t.kind) {
+    case Target::Kind::Composition: return &comp_.effects;
+    case Target::Kind::Layer: return validLayer(comp_, t.layer) ? &comp_.layers[static_cast<size_t>(t.layer)].effects : nullptr;
+    case Target::Kind::Clip: {
+      Clip* c = comp_.clipAt(t.layer, t.column);
+      return c ? &c->effects : nullptr;
+    }
+  }
+  return nullptr;
+}
+
+const std::vector<Effect>* Engine::effectsOf(const Target& t) const { return const_cast<Engine*>(this)->effectsOfMut(t); }
+
+std::vector<Effect>* Engine::chainContaining(uint64_t effectId, size_t& index) {
+  auto search = [&](std::vector<Effect>& fx) -> bool {
+    for (size_t i = 0; i < fx.size(); ++i) if (fx[i].id == effectId) { index = i; return true; }
+    return false;
+  };
+  if (search(comp_.effects)) return &comp_.effects;
+  for (auto& l : comp_.layers) {
+    if (search(l.effects)) return &l.effects;
+    for (auto& slot : l.clips) if (slot && search(slot->effects)) return &slot->effects;
+  }
+  return nullptr;
+}
+
+const Effect* Engine::findEffect(uint64_t id) const {
+  size_t i = 0;
+  auto* chain = const_cast<Engine*>(this)->chainContaining(id, i);
+  return chain ? &(*chain)[i] : nullptr;
+}
+
+// ---- undo ----------------------------------------------------------------------
 
 void Engine::pushUndo(const std::string& key) {
   // Coalesce continuous gestures (e.g. dragging a slider) into one undo step.
@@ -32,12 +79,12 @@ void Engine::restoreKeepingPlayState(Composition from) {
     auto it = play.find(l.id);
     if (it != play.end()) { l.activeColumn = it->second.first; l.triggeredAt = it->second.second; }
     else l.activeColumn = -1;
-    // A restored grid may no longer have a clip where something is playing.
     if (l.activeColumn >= static_cast<int>(l.clips.size()) ||
         (l.activeColumn >= 0 && !l.clips[static_cast<size_t>(l.activeColumn)]))
       l.activeColumn = -1;
   }
   comp_ = std::move(from);
+  pending_.clear();
 }
 
 bool Engine::undo() {
@@ -60,36 +107,80 @@ bool Engine::redo() {
   return true;
 }
 
+// ---- triggering ---------------------------------------------------------------
+
+bool Engine::startClip(int layer, int column, double at) {
+  if (!comp_.clipAt(layer, column)) return false;
+  auto& l = comp_.layers[static_cast<size_t>(layer)];
+  l.activeColumn = column;
+  l.triggeredAt = at;
+  return true;
+}
+
+bool Engine::startColumn(int column, double at) {
+  if (!validColumn(comp_, column)) return false;
+  // Arena-style: layers with a clip in this column start it; empty cells stop the layer.
+  for (int i = 0; i < static_cast<int>(comp_.layers.size()); ++i) {
+    auto& l = comp_.layers[static_cast<size_t>(i)];
+    if (comp_.clipAt(i, column)) { l.activeColumn = column; l.triggeredAt = at; }
+    else l.activeColumn = -1;
+  }
+  return true;
+}
+
+bool Engine::queueOrRun(int layer, int column) {
+  if (layer >= 0 ? !comp_.clipAt(layer, column) : !validColumn(comp_, column)) return false;
+  const double grid = quantizeBeats(comp_.quantize);
+  if (grid <= 0) return layer >= 0 ? startClip(layer, column, time_) : startColumn(column, time_);
+  const double b = clock_.beatsAt(time_);
+  double at = std::ceil(b / grid - 1e-9) * grid;
+  // Replace any pending trigger for the same layer (or any column trigger).
+  std::erase_if(pending_, [&](const PendingTrigger& p) { return p.layer == layer; });
+  pending_.push_back({layer, column, at});
+  return true;
+}
+
+void Engine::tick(double now) {
+  time_ = now;
+  if (pending_.empty()) return;
+  const double b = clock_.beatsAt(now);
+  bool fired = false;
+  for (auto it = pending_.begin(); it != pending_.end();) {
+    if (it->atBeat <= b + 1e-9) {
+      const double at = clock_.timeAtBeat(it->atBeat);  // start exactly on the grid
+      if (it->layer >= 0) startClip(it->layer, it->column, at); else startColumn(it->column, at);
+      it = pending_.erase(it);
+      fired = true;
+    } else {
+      ++it;
+    }
+  }
+  if (fired) ++revision_;
+}
+
+// ---- apply ---------------------------------------------------------------------
+
 bool Engine::apply(const Command& command) {
   auto& c = comp_;
   const bool ok = std::visit(
       Overloaded{
-          [&](const cmd::TriggerClip& t) {
-            if (!c.clipAt(t.layer, t.column)) return false;
-            auto& l = c.layers[static_cast<size_t>(t.layer)];
-            l.activeColumn = t.column;
-            l.triggeredAt = time_;
-            return true;
-          },
-          [&](const cmd::TriggerColumn& t) {
-            if (!validColumn(c, t.column)) return false;
-            // Arena-style: layers with a clip in this column start it; empty cells stop the layer.
-            for (int i = 0; i < static_cast<int>(c.layers.size()); ++i) {
-              auto& l = c.layers[static_cast<size_t>(i)];
-              if (c.clipAt(i, t.column)) { l.activeColumn = t.column; l.triggeredAt = time_; }
-              else l.activeColumn = -1;
-            }
-            return true;
-          },
+          [&](const cmd::TriggerClip& t) { return queueOrRun(t.layer, t.column); },
+          [&](const cmd::TriggerColumn& t) { return queueOrRun(-1, t.column); },
           [&](const cmd::ClearLayer& t) {
             if (!validLayer(c, t.layer)) return false;
             c.layers[static_cast<size_t>(t.layer)].activeColumn = -1;
+            std::erase_if(pending_, [&](const PendingTrigger& p) { return p.layer == t.layer; });
             return true;
           },
           [&](const cmd::ClearAll&) {
             for (auto& l : c.layers) l.activeColumn = -1;
+            pending_.clear();
             return true;
           },
+          [&](const cmd::SetBpm& s) { clock_.setBpm(s.bpm, time_); return true; },
+          [&](const cmd::TapTempo&) { clock_.tap(time_); return true; },
+          [&](const cmd::NudgeBeats& n) { clock_.nudge(n.beats, time_); return true; },
+          [&](const cmd::Resync&) { clock_.resync(time_); return true; },
           [&](const cmd::AssignClip& a) {
             if (!validLayer(c, a.layer) || !validColumn(c, a.column)) return false;
             pushUndo("");
@@ -97,6 +188,11 @@ bool Engine::apply(const Command& command) {
             clip.id = c.newId();
             clip.name = a.name.empty() ? a.source.path.stem().string() : a.name;
             clip.source = a.source;
+            if (a.source.kind == SourceKind::Generator) {
+              IsfMeta meta;
+              std::string err;
+              if (parseIsf(a.source.path, meta, err)) clip.params = paramsFromIsf(meta, c);
+            }
             c.layers[static_cast<size_t>(a.layer)].clips[static_cast<size_t>(a.column)] = std::move(clip);
             return true;
           },
@@ -122,8 +218,9 @@ bool Engine::apply(const Command& command) {
           },
           [&](const cmd::SetLayerOpacity& s) {
             if (!validLayer(c, s.layer)) return false;
-            pushUndo("opacity:" + std::to_string(c.layers[static_cast<size_t>(s.layer)].id));
-            c.layers[static_cast<size_t>(s.layer)].opacity = std::clamp(s.value, 0.f, 1.f);
+            auto& p = c.layers[static_cast<size_t>(s.layer)].opacity;
+            pushUndo("param:" + std::to_string(p.id));
+            p.value[0] = std::clamp(s.value, 0.f, 1.f);
             return true;
           },
           [&](const cmd::SetLayerBlend& s) {
@@ -139,23 +236,83 @@ bool Engine::apply(const Command& command) {
             return true;
           },
           [&](const cmd::SetMasterOpacity& s) {
-            pushUndo("master");
-            c.masterOpacity = std::clamp(s.value, 0.f, 1.f);
+            pushUndo("param:" + std::to_string(c.master.id));
+            c.master.value[0] = std::clamp(s.value, 0.f, 1.f);
             return true;
           },
           [&](const cmd::AddLayer&) {
             pushUndo("");
-            Layer l;
-            l.id = c.newId();
-            l.name = "Layer " + std::to_string(c.layers.size() + 1);
-            l.clips.resize(c.columns.size());
-            c.layers.push_back(std::move(l));
+            c.layers.push_back(makeLayer(c, "Layer " + std::to_string(c.layers.size() + 1), c.columns.size()));
             return true;
           },
           [&](const cmd::AddColumn&) {
             pushUndo("");
             c.columns.push_back({c.newId(), "Column " + std::to_string(c.columns.size() + 1)});
             for (auto& l : c.layers) l.clips.resize(c.columns.size());
+            return true;
+          },
+          [&](const cmd::SetParam& s) {
+            if (!findParamMut(s.param)) return false;
+            pushUndo("param:" + std::to_string(s.param));
+            Param* p = findParamMut(s.param);  // re-find: pushUndo copied, pointers stay valid but be explicit
+            const float lo = std::min(p->min, p->max), hi = std::max(p->min, p->max);
+            const bool scalar = p->type == ParamType::Float || p->type == ParamType::Int || p->type == ParamType::Bool;
+            for (int i = 0; i < 4; ++i) p->value[i] = scalar && i == 0 ? std::clamp(s.value[i], lo, hi) : s.value[i];
+            if (p->type == ParamType::Int) p->value[0] = std::round(p->value[0]);
+            return true;
+          },
+          [&](const cmd::SetPhase& s) {
+            if (!findParamMut(s.param)) return false;
+            pushUndo("phase:" + std::to_string(s.param));
+            findParamMut(s.param)->phase = s.phase;
+            return true;
+          },
+          [&](const cmd::AddEffect& a) {
+            auto* chain = effectsOfMut(a.target);
+            if (!chain) return false;
+            IsfMeta meta;
+            std::string err;
+            if (!parseIsf(a.path, meta, err) || !meta.isEffect) return false;
+            pushUndo("");
+            chain = effectsOfMut(a.target);
+            Effect e;
+            e.id = c.newId();
+            e.name = a.path.stem().string();
+            e.path = a.path;
+            e.mix = makeFloatParam(c.newId(), "mix", "Mix", 1.f, 0.f, 1.f);
+            e.params = paramsFromIsf(meta, c);
+            chain->push_back(std::move(e));
+            return true;
+          },
+          [&](const cmd::RemoveEffect& r) {
+            size_t i = 0;
+            if (!chainContaining(r.effect, i)) return false;
+            pushUndo("");
+            auto* chain = chainContaining(r.effect, i);
+            chain->erase(chain->begin() + static_cast<std::ptrdiff_t>(i));
+            return true;
+          },
+          [&](const cmd::MoveEffect& m) {
+            size_t i = 0;
+            auto* chain = chainContaining(m.effect, i);
+            if (!chain) return false;
+            const long j = static_cast<long>(i) + m.delta;
+            if (j < 0 || j >= static_cast<long>(chain->size())) return false;
+            pushUndo("");
+            chain = chainContaining(m.effect, i);
+            std::swap((*chain)[i], (*chain)[static_cast<size_t>(j)]);
+            return true;
+          },
+          [&](const cmd::SetEffectBypass& s) {
+            size_t i = 0;
+            if (!chainContaining(s.effect, i)) return false;
+            pushUndo("");
+            (*chainContaining(s.effect, i))[i].bypassed = s.bypassed;
+            return true;
+          },
+          [&](const cmd::SetQuantize& q) {
+            pushUndo("");
+            c.quantize = q.quantize;
             return true;
           },
       },

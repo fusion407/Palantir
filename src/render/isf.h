@@ -1,32 +1,28 @@
-// ISF (Interactive Shader Format) loader — single-pass generators for M0.
-// Spec: https://github.com/mrRay/ISF_Spec  (JSON header in a leading /* */ comment).
+// ISF (Interactive Shader Format) shader program — single pass, generators
+// and effects. Spec: https://github.com/mrRay/ISF_Spec
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
+#include "core/isf_meta.h"
 #include "render/gl.h"
 
-namespace palantir::isf {
+namespace palantir::render::isf {
 
-enum class InputType { Float, Bool, Long, Color, Point2D, Event, Unsupported };
-
-struct Input {
+struct Uniform {
   std::string name;
-  std::string label;
-  InputType type = InputType::Unsupported;
-  float value[4] = {0, 0, 0, 0};  // current value (starts at DEFAULT)
-  float min[4] = {0, 0, 0, 0};
-  float max[4] = {1, 1, 1, 1};
+  core::IsfInputType type;
   GLint location = -1;
+  float def[4] = {0, 0, 0, 0};
 };
 
 struct Shader {
   std::filesystem::path path;
-  std::string description;
-  std::vector<std::string> categories;
-  std::vector<Input> inputs;
+  core::IsfMeta meta;
+  std::vector<Uniform> uniforms;
   GLuint program = 0;
   GLint locTime = -1, locTimeDelta = -1, locRenderSize = -1, locFrameIndex = -1, locDate = -1;
 };
@@ -39,7 +35,12 @@ struct FrameInfo {
   float time = 0, timeDelta = 0;
   int width = 1, height = 1, frameIndex = 0;
 };
-// Binds the program and uploads built-ins + input values. Caller draws.
-void bind(const Shader& s, const FrameInfo& f);
 
-}  // namespace palantir::isf
+// Returns the current value for an input name, or nullptr to use the shader default.
+using ValueLookup = std::function<const float*(const std::string& name)>;
+
+// Binds the program and uploads built-ins, input values and `inputImage`
+// (texture unit 0). Caller draws.
+void bind(const Shader& s, const FrameInfo& f, const ValueLookup& values, GLuint inputImage = 0);
+
+}  // namespace palantir::render::isf

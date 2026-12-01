@@ -1,10 +1,12 @@
 // Compositor: turns the Composition into textures each frame.
 //
-//   per layer (bottom → top): active clip → scratch RT → blend into comp (ping-pong)
-//   comp × master opacity → final RT   (shown in the preview and every output)
+//   per layer (bottom → top):
+//     active clip → clip effects → layer effects → blend into comp (ping-pong)
+//   comp → composition effects → × master opacity → final RT
 //
-// Owns per-clip GPU resources (ISF programs, Hap players + textures, thumbnails)
-// keyed by clip id; resources for clips that left the grid are released.
+// Parameters are evaluated (manual / timeline / BPM / audio) every frame from
+// the ModContext. Owns per-clip and per-effect GPU resources keyed by id;
+// resources for objects that left the model are released by collect().
 #pragma once
 
 #include <cstdint>
@@ -33,17 +35,17 @@ class Compositor {
   void shutdown();
 
   // Renders the whole composition at engine time `now` into finalTexture().
-  void render(const core::Composition& comp, double now);
+  void render(const core::Composition& comp, double now, const core::ModContext& mod);
   GLuint finalTexture() const { return final_.tex; }
   int width() const { return final_.w; }
   int height() const { return final_.h; }
 
   // Thumbnail for a clip, or 0 if not ready yet. Renders lazily.
   GLuint thumbnail(const core::Clip& clip);
-  // Last load error for a clip (empty when fine).
-  std::string clipError(uint64_t clipId) const;
+  // Last load error for a clip or effect id (empty when fine).
+  std::string errorFor(uint64_t id) const;
 
-  // Drops resources for clips no longer in `comp`. Call when the model changes.
+  // Drops resources for clips/effects no longer in `comp`. Call when the model changes.
   void collect(const core::Composition& comp);
 
   // Draws `tex` to the currently bound framebuffer as a fullscreen triangle.
@@ -64,18 +66,28 @@ class Compositor {
     std::string error;
     bool failed = false;
   };
+  struct EffectRes {
+    std::unique_ptr<isf::Shader> isf;
+    std::string error;
+  };
 
   ClipRes& resFor(const core::Clip& clip);
+  EffectRes& resFor(const core::Effect& fx);
   // Renders clip into `target`; returns false if nothing was drawn.
   bool renderClip(const core::Clip& clip, ClipRes& r, double clipTime, const RenderTarget& target);
   void pumpMovie(ClipRes& r, size_t frame);
+  // Runs `chain` on rts[cur]; returns the index of the target holding the result.
+  int applyChain(const std::vector<core::Effect>& chain, RenderTarget* rts[3], int cur, double now);
+  void drawFullscreen();
 
-  std::map<uint64_t, ClipRes> res_;
-  RenderTarget compA_, compB_, scratch_, final_;
+  std::map<uint64_t, ClipRes> clips_;
+  std::map<uint64_t, EffectRes> effects_;
+  RenderTarget compA_, compB_, scratch_, fxA_, fxB_, final_;
   GLuint vao_ = 0;
-  GLuint movieProg_ = 0, blendProg_ = 0, masterProg_ = 0, blitProg_ = 0;
+  GLuint movieProg_ = 0, blendProg_ = 0, masterProg_ = 0, blitProg_ = 0, mixProg_ = 0;
   int frameIndex_ = 0;
   double lastNow_ = 0;
+  core::ModContext mod_;
 };
 
 }  // namespace palantir::render

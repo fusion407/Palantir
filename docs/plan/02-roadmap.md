@@ -18,12 +18,28 @@ Milestones are ordered so that each one leaves you with something you can perfor
 - ⏳ Not yet: clip loop modes and speed UI, a shared decode pool (currently one thread per clip), ISF hot-reload inside the grid, save/load (M4), and a 4-layer 1080p60 Hap stress test.
 - **Done when:** you can fire columns of looping Hap clips across 4 blended layers at 1080p60.
 
-## M2 — Parameters and modulation (3 wks) · §5, §6, §7
-- The param system from architecture §5, with a properties panel generated from param metadata.
-- Effect chains (ISF effects) on clip, layer, and composition, using a dry/wet wrapper.
-- BPM clock (tap, nudge, resync), Timeline and BPM phase sources, beat-snap launching.
-- Audio input → FFT → bands → the FFT phase source.
-- **Done when:** an effect parameter pulses on the beat and another reacts to bass.
+## M2 — Parameters and modulation (3 wks) · §5, §6, §7 — ✅ done 2026-11-30
+- ✅ Param system (`core/param`):
+  - Types: Float, Int, Bool, Color, Point2D.
+  - Each param has a value, a range and a phase source: Manual, Timeline (seconds), BPM (beats) or Audio (band, gain, threshold).
+  - 6 shapes, with a from/to output range.
+  - Properties panel built automatically from param metadata. Live values show as progress bars.
+- ✅ ISF effect chains on clip, layer and composition:
+  - Each effect has dry/wet mix, bypass, move up/down and remove.
+  - Effects are added from the library by drag or combo.
+  - ISF image inputs (`inputImage`, `IMG_*` macros) supported. 5 bundled effects: zoom, rgb_split, brightness_contrast, kaleidoscope, flash.
+- ✅ BPM clock (`core/clock`): tap (key T), BPM edit without a phase jump, nudge, bar resync, beat indicator. Launch quantize (Off / Beat / Bar) with pending cells blinking.
+- ✅ Audio: miniaudio capture → 2048-point FFT → Bass / Low-mid / Mid / High / Level, with fast attack and smooth release. Spectrum and band meters in the UI. `--fake-audio` adds a synthetic kick for testing.
+- ✅ **Done-when verified:**
+  - Demo: layer-1 zoom pulses on every beat (BPM / Pulse), and the composition RGB split follows bass (Audio / Bass, threshold 0.3).
+  - Captures just before and just after a kick show the difference. The `[mod]` log shows, e.g., zoom 1.00 → 1.05 and rgb amount 0.000 → 0.031.
+- 27 unit tests (engine, clock, quantize, modulation, effects, FFT/bands, Hap round-trip).
+- ⏳ Follow-ups:
+  - Modifier stack (envelope/LFO/expression) on top of phase sources.
+  - Audio device picker.
+  - Ableton Link (M7).
+  - Per-clip transport time for Timeline sources (currently global time).
+  - Modulation of Color/Point2D params.
 
 ## M3 — Live control (2–3 wks) · §12, §8
 - MIDI learn (CC/note), feedback to controller LEDs, keyboard shortcuts, mapping presets.

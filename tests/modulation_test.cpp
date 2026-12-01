@@ -1,0 +1,267 @@
+// M2: parameters, modulation, clock, quantized launch, effect chains, audio analysis.
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+#include "audio/analyzer.h"
+#include "core/engine.h"
+#include "test.h"
+
+using namespace palantir;
+using namespace palantir::core;
+namespace fs = std::filesystem;
+
+namespace {
+
+bool near(double a, double b, double eps = 1e-3) { return std::abs(a - b) <= eps; }
+
+Param modulated(PhaseKind kind, Shape shape) {
+  Param p = makeFloatParam(1, "x", "X", 0.5f, 0.f, 10.f);
+  p.phase.kind = kind;
+  p.phase.shape = shape;
+  p.phase.from = 2.f;
+  p.phase.to = 6.f;
+  return p;
+}
+
+fs::path writeEffect(const char* name) {
+  const fs::path p = fs::temp_directory_path() / name;
+  std::ofstream f(p);
+  f << R"(/*{ "INPUTS": [ {"NAME":"inputImage","TYPE":"image"},
+       {"NAME":"amount","TYPE":"float","DEFAULT":0.25,"MIN":0,"MAX":1},
+       {"NAME":"on","TYPE":"bool","DEFAULT":true} ] }*/
+void main(){ gl_FragColor = IMG_THIS_PIXEL(inputImage) * amount; })";
+  return p;
+}
+
+}  // namespace
+
+// ---- shapes & evaluation -------------------------------------------------------
+
+TEST(shapes_cover_expected_values) {
+  CHECK(near(shapeValue(Shape::RampUp, 0.25), 0.25));
+  CHECK(near(shapeValue(Shape::RampDown, 0.25), 0.75));
+  CHECK(near(shapeValue(Shape::Triangle, 0.5), 1.0));
+  CHECK(near(shapeValue(Shape::Sine, 0.0), 0.0));
+  CHECK(near(shapeValue(Shape::Sine, 0.5), 1.0));
+  CHECK(near(shapeValue(Shape::Square, 0.25), 1.0) && near(shapeValue(Shape::Square, 0.75), 0.0));
+  CHECK(near(shapeValue(Shape::Pulse, 0.0), 1.0) && shapeValue(Shape::Pulse, 0.9) < 0.01f);
+  CHECK(near(shapeValue(Shape::RampUp, 3.25), 0.25));  // wraps
+}
+
+TEST(manual_param_returns_its_value) {
+  Param p = makeFloatParam(1, "x", "X", 0.7f, 0.f, 1.f);
+  CHECK(near(evaluate1(p, {}), 0.7));
+}
+
+TEST(bpm_phase_source_follows_beats) {
+  Param p = modulated(PhaseKind::Bpm, Shape::RampUp);
+  p.phase.beats = 4;
+  ModContext ctx;
+  ctx.beats = 2.0;  // halfway through a 4-beat ramp
+  CHECK(near(evaluate1(p, ctx), 4.0));  // 2 + (6-2)*0.5
+  ctx.beats = 4.0;
+  CHECK(near(evaluate1(p, ctx), 2.0));  // wrapped
+}
+
+TEST(timeline_phase_source_follows_seconds) {
+  Param p = modulated(PhaseKind::Timeline, Shape::Triangle);
+  p.phase.seconds = 2;
+  ModContext ctx;
+  ctx.time = 1.0;  // triangle peak
+  CHECK(near(evaluate1(p, ctx), 6.0));
+}
+
+TEST(audio_phase_source_applies_gain_and_threshold) {
+  Param p = modulated(PhaseKind::Audio, Shape::Sine);
+  p.phase.band = AudioBand::Bass;
+  p.phase.threshold = 0.5f;
+  ModContext ctx;
+  ctx.bands[0] = 0.4f;
+  CHECK(near(evaluate1(p, ctx), 2.0));  // below threshold -> from
+  ctx.bands[0] = 0.75f;
+  CHECK(near(evaluate1(p, ctx), 4.0));  // (0.75-0.5)/0.5 = 0.5 of the range
+  p.phase.gain = 4.f;
+  CHECK(near(evaluate1(p, ctx), 6.0));  // gain saturates
+}
+
+TEST(int_and_bool_params_quantize_modulated_values) {
+  Param i = modulated(PhaseKind::Bpm, Shape::RampUp);
+  i.type = ParamType::Int;
+  ModContext ctx;
+  ctx.beats = 0.3;  // 2 + 4*0.3 = 3.2 -> 3
+  CHECK(near(evaluate1(i, ctx), 3.0));
+  Param b = makeFloatParam(2, "b", "B", 0, 0, 1);
+  b.type = ParamType::Bool;
+  b.phase = {PhaseKind::Bpm, Shape::Square, 2, 1, AudioBand::Bass, 1, 0, 0, 1};
+  ctx.beats = 0.25;
+  CHECK(near(evaluate1(b, ctx), 1.0));
+  ctx.beats = 0.75;
+  CHECK(near(evaluate1(b, ctx), 0.0));
+}
+
+// ---- clock -----------------------------------------------------------------------
+
+TEST(clock_bpm_change_keeps_phase_continuous) {
+  Clock c;  // 120 BPM: 2 beats per second
+  CHECK(near(c.beatsAt(1.0), 2.0));
+  c.setBpm(60, 1.0);
+  CHECK(near(c.beatsAt(1.0), 2.0));
+  CHECK(near(c.beatsAt(2.0), 3.0));
+}
+
+TEST(clock_tap_tempo_sets_bpm_and_phase) {
+  Clock c;
+  for (int i = 0; i < 4; ++i) c.tap(10.0 + i * 0.5);  // 120 BPM taps
+  CHECK(near(c.bpm(), 120.0, 0.01));
+  const double b = c.beatsAt(11.5);
+  CHECK(near(b - std::round(b), 0.0));  // last tap lands on a beat
+  c.tap(20.0);  // > 2 s later starts a new tap sequence; tempo kept
+  CHECK(near(c.bpm(), 120.0, 0.01));
+}
+
+TEST(clock_resync_and_nudge) {
+  Clock c;
+  c.resync(3.3);
+  CHECK(near(std::fmod(c.beatsAt(3.3), 4.0), 0.0));
+  const double before = c.beatsAt(5.0);
+  c.nudge(0.25, 5.0);
+  CHECK(near(c.beatsAt(5.0), before + 0.25));
+}
+
+// ---- quantized launch ----------------------------------------------------------------
+
+TEST(quantized_trigger_waits_for_next_beat) {
+  Engine e(makeDefaultComposition(1, 2));
+  e.apply(cmd::AssignClip{0, 0, {SourceKind::Generator, "a.fs"}, ""});
+  e.apply(cmd::SetQuantize{Quantize::Beat});
+  e.setTime(0.2);  // 120 BPM -> beat 0.4
+  CHECK(e.apply(cmd::TriggerClip{0, 0}));
+  CHECK(e.composition().layers[0].activeColumn == -1);
+  CHECK(e.pending().size() == 1);
+  e.tick(0.45);  // beat 0.9: not yet
+  CHECK(e.composition().layers[0].activeColumn == -1);
+  e.tick(0.52);  // beat 1.04: fires, start time snapped to the beat (0.5 s)
+  CHECK(e.composition().layers[0].activeColumn == 0);
+  CHECK(near(e.composition().layers[0].triggeredAt, 0.5));
+  CHECK(e.pending().empty());
+}
+
+TEST(quantized_bar_and_clear_cancels_pending) {
+  Engine e(makeDefaultComposition(1, 1));
+  e.apply(cmd::AssignClip{0, 0, {SourceKind::Generator, "a.fs"}, ""});
+  e.apply(cmd::SetQuantize{Quantize::Bar});
+  e.setTime(0.1);
+  e.apply(cmd::TriggerColumn{0});
+  CHECK(near(e.pending().front().atBeat, 4.0));
+  e.apply(cmd::ClearAll{});
+  CHECK(e.pending().empty());
+}
+
+// ---- params & effects in the engine --------------------------------------------------
+
+TEST(set_param_clamps_and_undoes) {
+  Engine e(makeDefaultComposition(1, 1));
+  const uint64_t id = e.composition().layers[0].opacity.id;
+  CHECK(e.apply(cmd::SetParam{id, {5.f, 0, 0, 0}}));
+  CHECK(near(e.findParam(id)->value[0], 1.0));
+  CHECK(e.undo());
+  CHECK(near(e.findParam(id)->value[0], 1.0));
+  PhaseSource ph;
+  ph.kind = PhaseKind::Bpm;
+  CHECK(e.apply(cmd::SetPhase{id, ph}));
+  CHECK(e.findParam(id)->phase.kind == PhaseKind::Bpm);
+  CHECK(!e.apply(cmd::SetParam{999999, {0, 0, 0, 0}}));
+}
+
+TEST(generator_clip_gets_params_from_isf) {
+  const fs::path gen = fs::temp_directory_path() / "palantir_test_gen.fs";
+  { std::ofstream f(gen); f << R"(/*{"INPUTS":[{"NAME":"speed","TYPE":"float","DEFAULT":2,"MIN":0,"MAX":4},{"NAME":"tint","TYPE":"color","DEFAULT":[1,0,0,1]}]}*/ void main(){})"; }
+  Engine e(makeDefaultComposition(1, 1));
+  e.apply(cmd::AssignClip{0, 0, {SourceKind::Generator, gen}, ""});
+  const Clip* c = e.composition().clipAt(0, 0);
+  CHECK(c && c->params.size() == 2);
+  CHECK(c->params[0].name == "speed" && near(c->params[0].value[0], 2.0) && near(c->params[0].max, 4.0));
+  CHECK(c->params[1].type == ParamType::Color && near(c->params[1].value[0], 1.0));
+  fs::remove(gen);
+}
+
+TEST(effect_chain_add_move_bypass_remove_undo) {
+  const fs::path fx = writeEffect("palantir_test_fx.fs");
+  Engine e(makeDefaultComposition(1, 1));
+  CHECK(e.apply(cmd::AddEffect{Target::ofLayer(0), fx}));
+  CHECK(e.apply(cmd::AddEffect{Target::ofLayer(0), fx}));
+  const auto* chain = e.effectsOf(Target::ofLayer(0));
+  CHECK(chain->size() == 2);
+  CHECK((*chain)[0].params.size() == 2);  // image input is not a user param
+  CHECK(near((*chain)[0].mix.value[0], 1.0));
+  const uint64_t first = (*chain)[0].id, second = (*chain)[1].id;
+  CHECK(e.apply(cmd::MoveEffect{second, -1}));
+  CHECK(e.effectsOf(Target::ofLayer(0))->front().id == second);
+  CHECK(!e.apply(cmd::MoveEffect{second, -1}));  // already first
+  CHECK(e.apply(cmd::SetEffectBypass{first, true}));
+  CHECK(e.findEffect(first)->bypassed);
+  CHECK(e.apply(cmd::RemoveEffect{first}));
+  CHECK(e.effectsOf(Target::ofLayer(0))->size() == 1);
+  CHECK(e.undo());
+  CHECK(e.effectsOf(Target::ofLayer(0))->size() == 2);
+  // Effect params are addressable like any other param.
+  const uint64_t amount = e.effectsOf(Target::ofLayer(0))->front().params[0].id;
+  CHECK(e.apply(cmd::SetParam{amount, {0.5f, 0, 0, 0}}));
+  CHECK(near(e.findParam(amount)->value[0], 0.5));
+  fs::remove(fx);
+}
+
+TEST(add_effect_rejects_generators_and_bad_targets) {
+  const fs::path gen = fs::temp_directory_path() / "palantir_test_notfx.fs";
+  { std::ofstream f(gen); f << R"(/*{"INPUTS":[]}*/ void main(){})"; }
+  Engine e(makeDefaultComposition(1, 1));
+  CHECK(!e.apply(cmd::AddEffect{Target::ofLayer(0), gen}));   // no inputImage
+  CHECK(!e.apply(cmd::AddEffect{Target::ofClip(0, 0), gen}));  // empty cell
+  CHECK(!e.apply(cmd::AddEffect{Target::ofLayer(7), gen}));
+  fs::remove(gen);
+}
+
+// ---- audio analysis ---------------------------------------------------------------------
+
+namespace {
+std::vector<float> sine(double hz, float amp, float rate, size_t n) {
+  std::vector<float> s(n);
+  for (size_t i = 0; i < n; ++i) s[i] = amp * static_cast<float>(std::sin(6.283185307 * hz * i / rate));
+  return s;
+}
+}  // namespace
+
+TEST(analyzer_routes_tones_to_bands) {
+  audio::BandAnalyzer a;
+  auto bass = sine(80, 0.8f, 48000, 4096);
+  a.process(bass.data(), bass.size(), 48000, 1.0);
+  CHECK(a.bands()[0] > 0.9f);   // bass
+  CHECK(a.bands()[3] < 0.3f);   // high
+  audio::BandAnalyzer b;
+  auto high = sine(4000, 0.8f, 48000, 4096);
+  b.process(high.data(), high.size(), 48000, 1.0);
+  CHECK(b.bands()[3] > 0.9f);
+  CHECK(b.bands()[0] < 0.3f);
+}
+
+TEST(analyzer_releases_smoothly_after_silence) {
+  audio::BandAnalyzer a;
+  auto bass = sine(80, 0.8f, 48000, 4096);
+  a.process(bass.data(), bass.size(), 48000, 0.016);
+  const float peak = a.bands()[0];
+  a.process(nullptr, 0, 48000, 0.05);  // silence
+  CHECK(a.bands()[0] < peak && a.bands()[0] > peak * 0.5f);
+  for (int i = 0; i < 100; ++i) a.process(nullptr, 0, 48000, 0.05);
+  CHECK(a.bands()[0] < 0.01f);
+}
+
+TEST(fft_finds_a_pure_tone_bin) {
+  std::vector<std::complex<float>> v(64);
+  for (size_t i = 0; i < v.size(); ++i) v[i] = {static_cast<float>(std::cos(6.283185307 * 5 * i / 64.0)), 0.f};
+  audio::fft(v);
+  size_t best = 0;
+  for (size_t i = 1; i < 32; ++i) if (std::abs(v[i]) > std::abs(v[best])) best = i;
+  CHECK(best == 5);
+}

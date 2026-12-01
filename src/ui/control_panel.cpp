@@ -2,12 +2,19 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 
 #include <imgui.h>
 
+#include "core/isf_meta.h"
+
 namespace palantir::ui {
+
+using namespace palantir::core;
+using namespace palantir::core::cmd;
+
 namespace {
 
 constexpr float kCellW = 128, kCellH = 72;
@@ -18,19 +25,38 @@ constexpr const char* kFilePayload = "PLT_FILE";
 struct CellRef { int layer, column; };
 
 ImTextureID texId(GLuint t) { return static_cast<ImTextureID>(static_cast<intptr_t>(t)); }
+int imId(uint64_t id) { return static_cast<int>(id & 0x7fffffff); }
 
 std::string lower(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return s;
 }
 
+struct BeatDiv { float beats; const char* label; };
+constexpr BeatDiv kBeatDivs[] = {{0.25f, "1/4 beat"}, {0.5f, "1/2 beat"}, {1.f, "1 beat"}, {2.f, "2 beats"},
+                                 {4.f, "1 bar"},      {8.f, "2 bars"},    {16.f, "4 bars"}};
+
+const char* beatLabel(float beats) {
+  for (auto& d : kBeatDivs) if (std::abs(d.beats - beats) < 1e-4f) return d.label;
+  return "custom";
+}
+
+SetParam setParam1(uint64_t id, float v) { return SetParam{id, {v, 0, 0, 0}}; }
+
 }  // namespace
 
-bool classifySource(const std::filesystem::path& p, core::SourceKind& kind) {
+// ---- library ---------------------------------------------------------------------
+
+LibKind classifyFile(const std::filesystem::path& p) {
   const auto ext = lower(p.extension().string());
-  if (ext == ".fs" || ext == ".isf") { kind = core::SourceKind::Generator; return true; }
-  if (ext == ".mov") { kind = core::SourceKind::Movie; return true; }
-  return false;
+  if (ext == ".mov") return LibKind::Movie;
+  if (ext == ".fs" || ext == ".isf") {
+    IsfMeta meta;
+    std::string err;
+    if (!parseIsf(p, meta, err)) return LibKind::Generator;  // let the renderer report the error
+    return meta.isEffect ? LibKind::Effect : LibKind::Generator;
+  }
+  return LibKind::Unsupported;
 }
 
 void ControlPanel::setLibrary(std::vector<std::filesystem::path> dirs) {
@@ -43,9 +69,9 @@ void ControlPanel::rescan() {
   for (auto& d : dirs_) {
     std::error_code ec;
     for (auto& e : std::filesystem::recursive_directory_iterator(d, ec)) {
-      core::SourceKind k;
-      if (e.is_regular_file() && classifySource(e.path(), k))
-        entries_.push_back({e.path(), k, e.path().filename().string()});
+      if (!e.is_regular_file()) continue;
+      const LibKind k = classifyFile(e.path());
+      if (k != LibKind::Unsupported) entries_.push_back({e.path(), k, e.path().filename().string()});
     }
   }
   std::sort(entries_.begin(), entries_.end(), [](auto& a, auto& b) {
@@ -53,21 +79,147 @@ void ControlPanel::rescan() {
   });
 }
 
-void ControlPanel::onFilesDropped(const std::vector<std::filesystem::path>& files, const core::Composition& comp,
-                                  std::vector<core::Command>& out) {
+void ControlPanel::onFilesDropped(const std::vector<std::filesystem::path>& files, const Composition& comp,
+                                  std::vector<Command>& out) {
   int layer = hoveredLayer_, column = hoveredColumn_;
   if (layer < 0 || column < 0) { layer = 0; column = 0; }
   for (auto& f : files) {
-    core::SourceKind k;
-    if (!classifySource(f, k)) continue;
-    if (column >= static_cast<int>(comp.columns.size())) out.push_back(core::cmd::AddColumn{});
-    out.push_back(core::cmd::AssignClip{layer, column, {k, f}, ""});
+    const LibKind k = classifyFile(f);
+    if (k == LibKind::Effect) {
+      out.push_back(AddEffect{comp.clipAt(layer, column) ? Target::ofClip(layer, column) : Target::ofLayer(layer), f});
+      continue;
+    }
+    if (k != LibKind::Generator && k != LibKind::Movie) continue;
+    if (column >= static_cast<int>(comp.columns.size())) out.push_back(AddColumn{});
+    out.push_back(AssignClip{layer, column, {k == LibKind::Movie ? SourceKind::Movie : SourceKind::Generator, f}, ""});
     ++column;
   }
 }
 
-void ControlPanel::draw(const core::Engine& engine, render::Compositor& rc, AppState& app, double fps,
-                        std::vector<core::Command>& out) {
+// ---- parameter row -----------------------------------------------------------------
+
+void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out) {
+  ImGui::PushID(imId(p.id));
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted(p.label.c_str());
+  ImGui::SameLine(120);
+
+  const bool modulated = p.modulatable() && p.phase.kind != PhaseKind::Manual;
+  if (p.modulatable()) {
+    ImGui::SetNextItemWidth(84);
+    if (ImGui::BeginCombo("##src", phaseKindName(p.phase.kind))) {
+      for (PhaseKind k : {PhaseKind::Manual, PhaseKind::Timeline, PhaseKind::Bpm, PhaseKind::Audio}) {
+        if (ImGui::Selectable(phaseKindName(k), k == p.phase.kind) && k != p.phase.kind) {
+          PhaseSource ph = p.phase;
+          ph.kind = k;
+          if (k == PhaseKind::Audio) ph.shape = Shape::Sine;
+          out.push_back(SetPhase{p.id, ph});
+        }
+      }
+      ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("What drives this parameter");
+    ImGui::SameLine();
+  }
+
+  ImGui::SetNextItemWidth(-1);
+  const float lo = std::min(p.min, p.max), hi = std::max(p.min, p.max);
+  float live[4];
+  evaluate(p, mod, live);
+  switch (p.type) {
+    case ParamType::Float:
+    case ParamType::Int:
+      if (modulated) {
+        const float frac = hi > lo ? (live[0] - lo) / (hi - lo) : 0.f;
+        char buf[32];
+        std::snprintf(buf, sizeof buf, p.type == ParamType::Int ? "%.0f" : "%.3f", live[0]);
+        ImGui::ProgressBar(frac, ImVec2(-1, 0), buf);
+      } else if (p.type == ParamType::Int) {
+        int v = static_cast<int>(p.value[0]);
+        if (ImGui::SliderInt("##v", &v, static_cast<int>(lo), static_cast<int>(hi))) out.push_back(setParam1(p.id, float(v)));
+      } else {
+        float v = p.value[0];
+        if (ImGui::SliderFloat("##v", &v, lo, hi, "%.3f")) out.push_back(setParam1(p.id, v));
+      }
+      break;
+    case ParamType::Bool:
+      if (modulated) {
+        ImGui::TextUnformatted(live[0] >= 0.5f ? "ON" : "off");
+      } else {
+        bool b = p.value[0] >= 0.5f;
+        if (ImGui::Checkbox("##v", &b)) out.push_back(setParam1(p.id, b ? 1.f : 0.f));
+      }
+      break;
+    case ParamType::Color: {
+      float c[4] = {p.value[0], p.value[1], p.value[2], p.value[3]};
+      if (ImGui::ColorEdit4("##v", c, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar))
+        out.push_back(SetParam{p.id, {c[0], c[1], c[2], c[3]}});
+      break;
+    }
+    case ParamType::Point2D: {
+      float v[2] = {p.value[0], p.value[1]};
+      const float pl = lo < hi ? lo : 0.f, ph = lo < hi ? hi : 1.f;
+      if (ImGui::SliderFloat2("##v", v, pl, ph, "%.2f")) out.push_back(SetParam{p.id, {v[0], v[1], 0, 0}});
+      break;
+    }
+  }
+
+  // Modulation settings on a second, indented line.
+  if (modulated) {
+    PhaseSource ph = p.phase;
+    bool changed = false;
+    ImGui::Indent(120);
+    if (ph.kind == PhaseKind::Timeline || ph.kind == PhaseKind::Bpm) {
+      ImGui::SetNextItemWidth(96);
+      if (ImGui::BeginCombo("##shape", shapeName(ph.shape))) {
+        for (int s = 0; s < static_cast<int>(Shape::Count); ++s)
+          if (ImGui::Selectable(shapeName(static_cast<Shape>(s)), s == static_cast<int>(ph.shape))) {
+            ph.shape = static_cast<Shape>(s);
+            changed = true;
+          }
+        ImGui::EndCombo();
+      }
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(90);
+      if (ph.kind == PhaseKind::Timeline) {
+        changed |= ImGui::DragFloat("##sec", &ph.seconds, 0.05f, 0.05f, 120.f, "%.2f s");
+      } else if (ImGui::BeginCombo("##beats", beatLabel(ph.beats))) {
+        for (auto& d : kBeatDivs)
+          if (ImGui::Selectable(d.label, std::abs(d.beats - ph.beats) < 1e-4f)) { ph.beats = d.beats; changed = true; }
+        ImGui::EndCombo();
+      }
+    } else if (ph.kind == PhaseKind::Audio) {
+      ImGui::SetNextItemWidth(80);
+      if (ImGui::BeginCombo("##band", audioBandName(ph.band))) {
+        for (int b = 0; b < kAudioBands; ++b)
+          if (ImGui::Selectable(audioBandName(static_cast<AudioBand>(b)), b == static_cast<int>(ph.band))) {
+            ph.band = static_cast<AudioBand>(b);
+            changed = true;
+          }
+        ImGui::EndCombo();
+      }
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(80);
+      changed |= ImGui::SliderFloat("##gain", &ph.gain, 0.f, 4.f, "gain %.2f");
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(80);
+      changed |= ImGui::SliderFloat("##th", &ph.threshold, 0.f, 0.95f, "thr %.2f");
+    }
+    if (p.type != ParamType::Bool) {
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(-1);
+      changed |= ImGui::DragFloatRange2("##range", &ph.from, &ph.to, (hi - lo) / 200.f, lo, hi, "from %.2f", "to %.2f");
+    }
+    ImGui::Unindent(120);
+    if (changed) out.push_back(SetPhase{p.id, ph});
+  }
+  ImGui::PopID();
+}
+
+// ---- frame -------------------------------------------------------------------------
+
+void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& app, double fps,
+                        std::vector<Command>& out) {
   const auto& comp = engine.composition();
   const ImGuiViewport* vp = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(vp->WorkPos);
@@ -81,34 +233,54 @@ void ControlPanel::draw(const core::Engine& engine, render::Compositor& rc, AppS
   if (!io.WantTextInput) {
     for (int i = 0; i < 9; ++i)
       if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + i), false) && !io.KeyCtrl)
-        out.push_back(core::cmd::TriggerColumn{i});
+        out.push_back(TriggerColumn{i});
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) (io.KeyShift ? app.redoRequested : app.undoRequested) = true;
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) app.redoRequested = true;
-    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) out.push_back(core::cmd::ClearAll{});
+    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) out.push_back(ClearAll{});
+    if (ImGui::IsKeyPressed(ImGuiKey_T, false) && !io.KeyCtrl) out.push_back(TapTempo{});
   }
+
+  // Keep the selection valid after undo/remove.
+  if (selection_.kind == Target::Kind::Clip && !comp.clipAt(selection_.layer, selection_.column))
+    selection_ = Target::composition();
+  if (selection_.kind == Target::Kind::Layer && selection_.layer >= static_cast<int>(comp.layers.size()))
+    selection_ = Target::composition();
 
   drawToolbar(engine, app, fps, out);
   ImGui::Separator();
 
-  // Left column: preview + browser. Right: clip grid.
+  // Left column: preview, clock, audio, library. Right: grid over properties.
   const float leftW = 380;
   ImGui::BeginChild("left", ImVec2(leftW, 0), ImGuiChildFlags_None);
   ImGui::TextDisabled("PREVIEW  %dx%d", comp.width, comp.height);
   const float pw = leftW - 8, ph = pw * comp.height / comp.width;
   if (rc.finalTexture()) ImGui::Image(texId(rc.finalTexture()), ImVec2(pw, ph), ImVec2(0, 1), ImVec2(1, 0));
+  if (ImGui::IsItemClicked()) selection_ = Target::composition();
+  dropEffectTarget(Target::composition(), out);
+  ImGui::Spacing();
+  drawClock(engine, out);
+  ImGui::Spacing();
+  drawAudio(app);
   ImGui::Spacing();
   drawBrowser();
   ImGui::EndChild();
   ImGui::SameLine();
-  ImGui::BeginChild("grid", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-  drawGrid(comp, rc, out);
+
+  ImGui::BeginChild("right", ImVec2(0, 0), ImGuiChildFlags_None);
+  const float gridH = std::max(200.f, ImGui::GetContentRegionAvail().y * 0.52f);
+  ImGui::BeginChild("grid", ImVec2(0, gridH), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+  drawGrid(engine, rc, out);
+  ImGui::EndChild();
+  ImGui::Separator();
+  ImGui::BeginChild("props", ImVec2(0, 0), ImGuiChildFlags_None);
+  drawProperties(engine, rc, app.mod, out);
+  ImGui::EndChild();
   ImGui::EndChild();
 
   ImGui::End();
 }
 
-void ControlPanel::drawToolbar(const core::Engine& engine, AppState& app, double fps, std::vector<core::Command>& out) {
-  const auto& comp = engine.composition();
+void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, std::vector<Command>& out) {
   ImGui::BeginDisabled(!engine.canUndo());
   if (ImGui::Button("Undo")) app.undoRequested = true;
   ImGui::EndDisabled();
@@ -117,15 +289,13 @@ void ControlPanel::drawToolbar(const core::Engine& engine, AppState& app, double
   if (ImGui::Button("Redo")) app.redoRequested = true;
   ImGui::EndDisabled();
   ImGui::SameLine();
-  if (ImGui::Button("+ Layer")) out.push_back(core::cmd::AddLayer{});
+  if (ImGui::Button("+ Layer")) out.push_back(AddLayer{});
   ImGui::SameLine();
-  if (ImGui::Button("+ Column")) out.push_back(core::cmd::AddColumn{});
+  if (ImGui::Button("+ Column")) out.push_back(AddColumn{});
   ImGui::SameLine();
-  if (ImGui::Button("Clear All")) out.push_back(core::cmd::ClearAll{});
+  if (ImGui::Button("Clear All")) out.push_back(ClearAll{});
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(160);
-  float master = comp.masterOpacity;
-  if (ImGui::SliderFloat("Master", &master, 0.f, 1.f, "%.2f")) out.push_back(core::cmd::SetMasterOpacity{master});
+  if (ImGui::Button("Composition")) selection_ = Target::composition();
   ImGui::SameLine();
   ImGui::TextDisabled("|");
   ImGui::SameLine();
@@ -141,7 +311,60 @@ void ControlPanel::drawToolbar(const core::Engine& engine, AppState& app, double
   ImGui::SameLine();
   if (ImGui::Button(app.fullscreen ? "Output: windowed" : "Output: fullscreen")) app.toggleRequested = true;
   ImGui::SameLine();
-  ImGui::TextDisabled("  %.0f fps   1-9 column · Space clear · Ctrl+Z/Y undo/redo", fps);
+  ImGui::TextDisabled("  %.0f fps   1-9 column · Space clear · T tap · Ctrl+Z/Y undo/redo", fps);
+}
+
+void ControlPanel::drawClock(const Engine& engine, std::vector<Command>& out) {
+  const auto& comp = engine.composition();
+  ImGui::TextDisabled("TEMPO");
+  float bpm = static_cast<float>(engine.clock().bpm());
+  ImGui::SetNextItemWidth(90);
+  if (ImGui::DragFloat("##bpm", &bpm, 0.1f, 20.f, 400.f, "%.1f BPM")) out.push_back(SetBpm{bpm});
+  ImGui::SameLine();
+  if (ImGui::Button("TAP")) out.push_back(TapTempo{});
+  ImGui::SameLine();
+  if (ImGui::ArrowButton("##nudgeL", ImGuiDir_Left)) out.push_back(NudgeBeats{-0.03});
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Nudge earlier");
+  ImGui::SameLine();
+  if (ImGui::ArrowButton("##nudgeR", ImGuiDir_Right)) out.push_back(NudgeBeats{0.03});
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Nudge later");
+  ImGui::SameLine();
+  if (ImGui::Button("Resync")) out.push_back(Resync{});
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Make now the start of a bar");
+
+  // Beat indicator: 4 boxes, the current beat lit, brightness fading through the beat.
+  const double beats = engine.beats();
+  const int beatInBar = static_cast<int>(std::floor(beats)) & 3;
+  const float frac = static_cast<float>(beats - std::floor(beats));
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  for (int i = 0; i < 4; ++i) {
+    const ImVec2 a(p0.x + i * 26.f, p0.y), b(a.x + 22.f, a.y + 12.f);
+    const float lit = i == beatInBar ? 1.f - frac * 0.7f : 0.f;
+    const ImU32 col = i == beatInBar ? ImGui::GetColorU32(ImVec4(0.2f + 0.7f * lit, 0.6f * lit + 0.2f, 0.2f, 1))
+                                     : ImGui::GetColorU32(ImVec4(0.2f, 0.2f, 0.22f, 1));
+    dl->AddRectFilled(a, b, col, 2.f);
+  }
+  ImGui::Dummy(ImVec2(4 * 26.f, 12.f));
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(110);
+  if (ImGui::BeginCombo("Launch quantize", quantizeName(comp.quantize))) {
+    for (int q = 0; q < static_cast<int>(Quantize::Count); ++q)
+      if (ImGui::Selectable(quantizeName(static_cast<Quantize>(q)), q == static_cast<int>(comp.quantize)))
+        out.push_back(SetQuantize{static_cast<Quantize>(q)});
+    ImGui::EndCombo();
+  }
+}
+
+void ControlPanel::drawAudio(const AppState& app) {
+  ImGui::TextDisabled("AUDIO  %s", app.audioStatus.c_str());
+  ImGui::PlotHistogram("##spectrum", app.spectrum.data(), static_cast<int>(app.spectrum.size()), 0, nullptr, 0.f, 1.f,
+                       ImVec2(-1, 40));
+  for (int b = 0; b < kAudioBands; ++b) {
+    const float w = (ImGui::GetContentRegionAvail().x - 4 * ImGui::GetStyle().ItemSpacing.x) / 5.f;
+    if (b) ImGui::SameLine();
+    ImGui::ProgressBar(app.mod.bands[static_cast<size_t>(b)], ImVec2(w, 14), audioBandName(static_cast<AudioBand>(b)));
+  }
 }
 
 void ControlPanel::drawBrowser() {
@@ -152,9 +375,13 @@ void ControlPanel::drawBrowser() {
   if (entries_.empty()) ImGui::TextWrapped("No .fs or .mov files found. Drag files onto the grid, or run hapgen.");
   for (size_t i = 0; i < entries_.size(); ++i) {
     const auto& e = entries_[i];
+    const char* tag = e.kind == LibKind::Movie ? "[MOV] " : e.kind == LibKind::Effect ? "[FX]  " : "[GEN] ";
     ImGui::PushID(static_cast<int>(i));
-    ImGui::Selectable((std::string(e.kind == core::SourceKind::Movie ? "[MOV] " : "[ISF] ") + e.label).c_str());
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nDrag onto a grid cell", e.path.string().c_str());
+    ImGui::Selectable((std::string(tag) + e.label).c_str());
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s\n%s", e.path.string().c_str(),
+                        e.kind == LibKind::Effect ? "Drag onto a clip, a layer panel, or the preview (composition)"
+                                                  : "Drag onto a grid cell");
     if (ImGui::BeginDragDropSource()) {
       const size_t idx = i;
       ImGui::SetDragDropPayload(kFilePayload, &idx, sizeof idx);
@@ -166,10 +393,30 @@ void ControlPanel::drawBrowser() {
   ImGui::EndChild();
 }
 
-void ControlPanel::drawGrid(const core::Composition& comp, render::Compositor& rc, std::vector<core::Command>& out) {
+void ControlPanel::dropEffectTarget(const Target& target, std::vector<Command>& out) {
+  if (!ImGui::BeginDragDropTarget()) return;
+  if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kFilePayload)) {
+    size_t idx;
+    std::memcpy(&idx, p->Data, sizeof idx);
+    if (idx < entries_.size() && entries_[idx].kind == LibKind::Effect) {
+      out.push_back(AddEffect{target, entries_[idx].path});
+      selection_ = target;
+    }
+  }
+  ImGui::EndDragDropTarget();
+}
+
+void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::vector<Command>& out) {
+  const auto& comp = engine.composition();
   hoveredLayer_ = hoveredColumn_ = -1;
   const int nLayers = static_cast<int>(comp.layers.size());
   const int nCols = static_cast<int>(comp.columns.size());
+  auto pendingFor = [&](int layer, int column) {
+    for (auto& p : engine.pending())
+      if (p.column == column && (p.layer == layer || (p.layer < 0 && comp.clipAt(layer, column)))) return true;
+    return false;
+  };
+  const bool blink = std::fmod(engine.beats(), 0.5) < 0.25;
 
   // Column trigger row.
   ImGui::Dummy(ImVec2(kLayerPanelW, 0));
@@ -177,64 +424,79 @@ void ControlPanel::drawGrid(const core::Composition& comp, render::Compositor& r
     ImGui::SameLine();
     ImGui::PushID(c);
     if (ImGui::Button(comp.columns[static_cast<size_t>(c)].name.c_str(), ImVec2(kCellW, 0)))
-      out.push_back(core::cmd::TriggerColumn{c});
+      out.push_back(TriggerColumn{c});
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trigger every clip in this column (key %d)", c + 1);
     ImGui::PopID();
   }
 
-  // Layers, top of the stack first (like a timeline of layers).
+  // Layers, top of the stack first.
   for (int li = nLayers - 1; li >= 0; --li) {
     const auto& layer = comp.layers[static_cast<size_t>(li)];
-    ImGui::PushID(static_cast<int>(layer.id));
+    ImGui::PushID(imId(layer.id));
 
-    ImGui::BeginGroup();
+    const bool layerSelected = selection_.kind == Target::Kind::Layer && selection_.layer == li;
+    if (layerSelected) ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.16f, 0.2f, 0.3f, 1));
     ImGui::BeginChild("lp", ImVec2(kLayerPanelW, kCellH + 6), ImGuiChildFlags_Borders);
-    ImGui::Text("%s", layer.name.c_str());
+    if (ImGui::Selectable(layer.name.c_str(), layerSelected, 0, ImVec2(kLayerPanelW - 118, 0))) selection_ = Target::ofLayer(li);
+    if (!layer.effects.empty()) { ImGui::SameLine(); ImGui::TextDisabled("fx%zu", layer.effects.size()); }
     ImGui::SameLine(kLayerPanelW - 62);
-    if (ImGui::SmallButton("X")) out.push_back(core::cmd::ClearLayer{li});
+    if (ImGui::SmallButton("X")) out.push_back(ClearLayer{li});
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clear layer");
     ImGui::SameLine();
-    bool bypass = layer.bypassed;
+    const bool bypass = layer.bypassed;
     if (bypass) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.2f, 0.2f, 1));
-    if (ImGui::SmallButton("B")) out.push_back(core::cmd::SetLayerBypass{li, !bypass});
+    if (ImGui::SmallButton("B")) out.push_back(SetLayerBypass{li, !bypass});
     if (bypass) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bypass layer");
     ImGui::SetNextItemWidth(kLayerPanelW - 16);
-    float op = layer.opacity;
-    if (ImGui::SliderFloat("##op", &op, 0.f, 1.f, "Opacity %.2f")) out.push_back(core::cmd::SetLayerOpacity{li, op});
+    if (layer.opacity.phase.kind != PhaseKind::Manual) {
+      char buf[48];
+      std::snprintf(buf, sizeof buf, "Opacity: %s", phaseKindName(layer.opacity.phase.kind));
+      if (ImGui::Button(buf, ImVec2(kLayerPanelW - 16, 0))) selection_ = Target::ofLayer(li);
+    } else {
+      float op = layer.opacity.value[0];
+      if (ImGui::SliderFloat("##op", &op, 0.f, 1.f, "Opacity %.2f")) out.push_back(SetLayerOpacity{li, op});
+    }
     ImGui::SetNextItemWidth(kLayerPanelW - 16);
-    if (ImGui::BeginCombo("##blend", core::blendModeName(layer.blend))) {
-      for (int m = 0; m < static_cast<int>(core::BlendMode::Count); ++m)
-        if (ImGui::Selectable(core::blendModeName(static_cast<core::BlendMode>(m)), m == static_cast<int>(layer.blend)))
-          out.push_back(core::cmd::SetLayerBlend{li, static_cast<core::BlendMode>(m)});
+    if (ImGui::BeginCombo("##blend", blendModeName(layer.blend))) {
+      for (int m = 0; m < static_cast<int>(BlendMode::Count); ++m)
+        if (ImGui::Selectable(blendModeName(static_cast<BlendMode>(m)), m == static_cast<int>(layer.blend)))
+          out.push_back(SetLayerBlend{li, static_cast<BlendMode>(m)});
       ImGui::EndCombo();
     }
     ImGui::EndChild();
-    ImGui::EndGroup();
+    if (layerSelected) ImGui::PopStyleColor();
+    dropEffectTarget(Target::ofLayer(li), out);
 
     for (int c = 0; c < nCols; ++c) {
       ImGui::SameLine();
       ImGui::PushID(c);
       const auto& slot = layer.clips[static_cast<size_t>(c)];
       const bool active = layer.activeColumn == c;
-      if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.55f, 0.95f, 1));
+      const bool pending = pendingFor(li, c);
+      const bool selected = selection_.kind == Target::Kind::Clip && selection_.layer == li && selection_.column == c;
+      int pushed = 0;
+      if (active) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.55f, 0.95f, 1)); ++pushed; }
+      else if (pending && blink) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.65f, 0.1f, 1)); ++pushed; }
       bool clicked;
       if (slot) {
         const GLuint thumb = rc.thumbnail(*slot);
-        const std::string err = rc.clipError(slot->id);
+        const std::string err = rc.errorFor(slot->id);
         if (thumb) {
-          clicked = ImGui::ImageButton("cell", texId(thumb), ImVec2(kCellW - 8, kCellH - 8), ImVec2(0, 1),
-                                       ImVec2(1, 0), ImVec4(0, 0, 0, 1),
-                                       active ? ImVec4(1, 1, 1, 1) : ImVec4(0.8f, 0.8f, 0.8f, 1));
+          clicked = ImGui::ImageButton("cell", texId(thumb), ImVec2(kCellW - 8, kCellH - 8), ImVec2(0, 1), ImVec2(1, 0),
+                                       ImVec4(0, 0, 0, 1), active ? ImVec4(1, 1, 1, 1) : ImVec4(0.8f, 0.8f, 0.8f, 1));
         } else {
           clicked = ImGui::Button(err.empty() ? (slot->name + "\n(loading)").c_str() : (slot->name + "\n(error)").c_str(),
                                   ImVec2(kCellW, kCellH));
         }
+        if (selected)
+          ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                                              ImGui::GetColorU32(ImVec4(1, 1, 1, 0.9f)), 0.f, 0, 2.f);
         if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s\n%s%s%s", slot->name.c_str(), slot->source.path.string().c_str(),
-                            err.empty() ? "" : "\n\n", err.c_str());
+          ImGui::SetTooltip("%s\n%s%s%s%s", slot->name.c_str(), slot->source.path.string().c_str(),
+                            slot->effects.empty() ? "" : "\n(has effects)", err.empty() ? "" : "\n\n", err.c_str());
         if (ImGui::BeginPopupContextItem("ctx")) {
-          if (ImGui::MenuItem("Remove clip")) out.push_back(core::cmd::RemoveClip{li, c});
+          if (ImGui::MenuItem("Remove clip")) out.push_back(RemoveClip{li, c});
           ImGui::EndPopup();
         }
         if (ImGui::BeginDragDropSource()) {
@@ -244,25 +506,33 @@ void ControlPanel::drawGrid(const core::Composition& comp, render::Compositor& r
           ImGui::EndDragDropSource();
         }
       } else {
-        clicked = ImGui::Button("##empty", ImVec2(kCellW, kCellH));
-        if (clicked) out.push_back(core::cmd::ClearLayer{li});  // empty cell stops the layer, like Arena
+        if (ImGui::Button("##empty", ImVec2(kCellW, kCellH))) out.push_back(ClearLayer{li});  // empty cell stops the layer
         clicked = false;
       }
-      if (active) ImGui::PopStyleColor();
-      if (clicked) out.push_back(core::cmd::TriggerClip{li, c});
+      ImGui::PopStyleColor(pushed);
+      if (clicked) {
+        out.push_back(TriggerClip{li, c});
+        selection_ = Target::ofClip(li, c);
+      }
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { hoveredLayer_ = li; hoveredColumn_ = c; }
 
       if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kFilePayload)) {
           size_t idx;
           std::memcpy(&idx, p->Data, sizeof idx);
-          if (idx < entries_.size())
-            out.push_back(core::cmd::AssignClip{li, c, {entries_[idx].kind, entries_[idx].path}, ""});
+          if (idx < entries_.size()) {
+            const auto& e = entries_[idx];
+            if (e.kind == LibKind::Effect) {
+              if (slot) { out.push_back(AddEffect{Target::ofClip(li, c), e.path}); selection_ = Target::ofClip(li, c); }
+            } else {
+              out.push_back(AssignClip{li, c, {e.kind == LibKind::Movie ? SourceKind::Movie : SourceKind::Generator, e.path}, ""});
+            }
+          }
         }
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kCellPayload)) {
           CellRef ref;
           std::memcpy(&ref, p->Data, sizeof ref);
-          out.push_back(core::cmd::MoveClip{ref.layer, ref.column, li, c});
+          out.push_back(MoveClip{ref.layer, ref.column, li, c});
         }
         ImGui::EndDragDropTarget();
       }
@@ -270,7 +540,75 @@ void ControlPanel::drawGrid(const core::Composition& comp, render::Compositor& r
     }
     ImGui::PopID();
   }
-  ImGui::TextDisabled("Click a clip to play · click an empty cell to stop the layer · drag to move · right-click to remove");
+  ImGui::TextDisabled("Click a clip to play + select · click an empty cell to stop the layer · drag to move · right-click to remove");
+}
+
+void ControlPanel::drawEffects(const Engine& engine, render::Compositor& rc, const Target& target, const ModContext& mod,
+                               std::vector<Command>& out) {
+  const auto* chain = engine.effectsOf(target);
+  if (!chain) return;
+  ImGui::SeparatorText("Effects");
+  for (size_t i = 0; i < chain->size(); ++i) {
+    const Effect& e = (*chain)[i];
+    ImGui::PushID(imId(e.id));
+    bool on = !e.bypassed;
+    if (ImGui::Checkbox("##on", &on)) out.push_back(SetEffectBypass{e.id, !on});
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Enable / bypass");
+    ImGui::SameLine();
+    const bool open = ImGui::CollapsingHeader(e.name.c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap);
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - 78);
+    ImGui::BeginDisabled(i == 0);
+    if (ImGui::ArrowButton("##up", ImGuiDir_Up)) out.push_back(MoveEffect{e.id, -1});
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(i + 1 == chain->size());
+    if (ImGui::ArrowButton("##down", ImGuiDir_Down)) out.push_back(MoveEffect{e.id, 1});
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::SmallButton("X")) out.push_back(RemoveEffect{e.id});
+    if (open) {
+      const std::string err = rc.errorFor(e.id);
+      if (!err.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", err.c_str());
+      drawParam(e.mix, mod, out);
+      for (auto& p : e.params) drawParam(p, mod, out);
+    }
+    ImGui::PopID();
+  }
+  // Add from library.
+  ImGui::SetNextItemWidth(220);
+  if (ImGui::BeginCombo("##addfx", "+ Add effect")) {
+    for (auto& entry : entries_)
+      if (entry.kind == LibKind::Effect && ImGui::Selectable(entry.label.c_str()))
+        out.push_back(AddEffect{target, entry.path});
+    ImGui::EndCombo();
+  }
+}
+
+void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, const ModContext& mod,
+                                  std::vector<Command>& out) {
+  const auto& comp = engine.composition();
+  switch (selection_.kind) {
+    case Target::Kind::Composition:
+      ImGui::TextDisabled("COMPOSITION");
+      drawParam(comp.master, mod, out);
+      break;
+    case Target::Kind::Layer: {
+      const auto& l = comp.layers[static_cast<size_t>(selection_.layer)];
+      ImGui::TextDisabled("LAYER  %s", l.name.c_str());
+      drawParam(l.opacity, mod, out);
+      break;
+    }
+    case Target::Kind::Clip: {
+      const Clip* c = comp.clipAt(selection_.layer, selection_.column);
+      if (!c) return;
+      ImGui::TextDisabled("CLIP  %s  (%s, %s)", c->name.c_str(), comp.layers[static_cast<size_t>(selection_.layer)].name.c_str(),
+                          comp.columns[static_cast<size_t>(selection_.column)].name.c_str());
+      if (c->params.empty() && c->source.kind == SourceKind::Movie) ImGui::TextDisabled("Movie clip: no source parameters yet");
+      for (auto& p : c->params) drawParam(p, mod, out);
+      break;
+    }
+  }
+  drawEffects(engine, rc, selection_, mod, out);
 }
 
 }  // namespace palantir::ui
