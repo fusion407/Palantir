@@ -20,6 +20,8 @@ using GLboolean = unsigned char;
 using GLfloat = float;
 using GLchar = char;
 using GLubyte = unsigned char;
+using GLuint64 = std::uint64_t;
+using GLsync = struct __GLsync*;
 
 constexpr GLenum GL_FALSE_ = 0;
 constexpr GLenum GL_TRIANGLES = 0x0004;
@@ -56,6 +58,15 @@ constexpr GLenum GL_FLOAT = 0x1406;
 constexpr GLenum GL_ONE = 1;
 constexpr GLenum GL_RGBA32F = 0x8814;
 constexpr GLenum GL_R32F = 0x822E;
+constexpr GLenum GL_PIXEL_PACK_BUFFER = 0x88EB;
+constexpr GLenum GL_STREAM_READ = 0x88E1;
+constexpr GLbitfield GL_MAP_READ_BIT = 0x0001;
+constexpr GLenum GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
+constexpr GLenum GL_ALREADY_SIGNALED = 0x911A;
+constexpr GLenum GL_CONDITION_SATISFIED = 0x911C;
+constexpr GLenum GL_READ_FRAMEBUFFER = 0x8CA8;
+constexpr GLenum GL_DRAW_FRAMEBUFFER = 0x8CA9;
+constexpr GLenum GL_NEAREST = 0x2600;
 constexpr GLenum GL_RED = 0x1903;
 
 // name, return type, params
@@ -113,7 +124,13 @@ constexpr GLenum GL_RED = 0x1903;
   X(glEnableVertexAttribArray, void, (GLuint))                                     \
   X(glBlendFunc, void, (GLenum, GLenum))                                           \
   X(glUniform2fv, void, (GLint, GLsizei, const GLfloat*))                          \
-  X(glGetIntegerv, void, (GLenum, GLint*))
+  X(glGetIntegerv, void, (GLenum, GLint*))                                         \
+  X(glMapBufferRange, void*, (GLenum, std::ptrdiff_t, std::ptrdiff_t, GLbitfield)) \
+  X(glUnmapBuffer, GLboolean, (GLenum))                                            \
+  X(glFenceSync, GLsync, (GLenum, GLbitfield))                                     \
+  X(glClientWaitSync, GLenum, (GLsync, GLbitfield, GLuint64))                      \
+  X(glDeleteSync, void, (GLsync))                                                  \
+  X(glBlitFramebuffer, void, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum))
 
 namespace gl {
 #define PALANTIR_GL_DECLARE(name, ret, params) extern ret(PALANTIR_GLAPI* name) params;

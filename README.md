@@ -80,7 +80,7 @@ The demo grid shows off modulation:
 | Run a timecoded show | Control tab → *Read LTC from audio input*. Add cues (*+ Cue* takes the current timecode) that trigger columns as timecode passes them. If LTC is on one channel of a multi-channel interface, choose it under *LTC channel*. |
 | Lock a clip to timecode | Select the clip → *Chase timecode*, and set the timecode where the clip starts (*Set to current* takes the incoming one). The playhead then follows LTC, including jumps and rewinds; with no signal the clip holds its frame. |
 | Sync to a DJ mixer or DAW | Control tab → *Follow MIDI clock*. MIDI Start resyncs the bar. |
-| Send the output over the network | Toolbar → *NDI®* (or `--ndi-out`, `--ndi-name NAME`). Other NDI apps see it as "MACHINE (Palantir)". |
+| Send the output over the network | Toolbar → *NDI®* (or `--ndi-out`, `--ndi-name NAME`). Other NDI apps see it as "MACHINE (Palantir)". It sends up to 60 frames a second, read back from the GPU without stalling rendering. |
 | Use an NDI source as a clip | Live NDI sources appear in the library as **[NDI]**; drag one onto a grid cell. Over the API: `PUT /layers/{n}/clips/{m}` with `{"kind":"ndi","sender":"MACHINE (name)"}`. |
 | Sync with Link apps on the network | Control tab → *Ableton Link* → *Link* (or `--link`). Palantir joins the session's tempo and bar phase; changing the BPM here (typed, tapped or from MIDI clock) changes it for every peer. Nudge and resync have no lasting effect while Link is on, because the session sets the phase. |
 | Launch on the beat or bar | *Launch quantize*: Off, Beat, or Bar. Pending cells blink until they fire. |

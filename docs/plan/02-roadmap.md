@@ -263,8 +263,9 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
 - ✅ Verified:
   - 98 unit tests. A loopback test sends a 320×180 gradient, finds it on the network (0.3 s) and receives it within 5 levels per channel.
   - Live: instance A played `card-mirror` and sent it over NDI. Instance B found "BRADY-DESKTOP (Palantir A)" in its library, played it as a clip, and its 1920×1080 capture matches A's output.
-- Costs measured here: sending reads each output frame back from the GPU synchronously, which dropped A from about 165 to about 90 fps at 1080p. B stalled for about 0.4 s once when the receiver connected.
-- Not done: async readback (pixel buffer objects) for sending, NDI audio, and testing with NDI hardware or other NDI apps (Studio Monitor, Test Patterns).
+- ✅ Fast sending (follow-up the same day). The output is flipped by a framebuffer blit and read into a ring of three pixel-pack buffers without waiting. A buffer is mapped only once its fence has signalled, a few frames later. Frames go to NDI's async send, so compression runs on NDI's thread, and sending is capped at 60 fps whatever the render rate. Measured at 1080p with the same clip: 165 fps without NDI, about 90 fps with the first, synchronous version, and 163 fps (minimum 157) now. Picture checked end to end with the asymmetric test card: orientation and colours match.
+- Costs: the sent picture trails the output by about 2–3 frames. B stalled for about 0.4 s once when its receiver connected.
+- Not done: NDI audio, a setting for the send rate (fixed at 60 fps), and testing with NDI hardware or other NDI apps (Studio Monitor, Test Patterns).
 
 ### Still open
 | Item | Status |
@@ -273,6 +274,5 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
 | **Capture cards** (DeckLink) and **DJ-deck sync** (TCNet / StageLinQ) | Not started. Need vendor SDKs or protocol licences. |
 
 ## Immediate next steps
-1. NDI: async readback for sending (pixel buffer objects); try it with NDI Studio Monitor and Test Patterns.
-2. Try MIDI control, MIDI clock and LTC on real hardware (APC mini-style template included).
-3. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.
+1. Try NDI with NDI Studio Monitor and Test Patterns, and MIDI control, MIDI clock and LTC on real hardware.
+2. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.

@@ -1,7 +1,7 @@
 #include "video/ndi_io.h"
 
 #include <algorithm>
-#include <cstdio>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 
@@ -54,12 +54,6 @@ Runtime& runtime() {
   return rt;
 }
 
-void flipRows(std::vector<unsigned char>& rgba, int w, int h) {
-  const size_t row = static_cast<size_t>(w) * 4;
-  for (int y = 0; y < h / 2; ++y)
-    std::swap_ranges(rgba.begin() + static_cast<std::ptrdiff_t>(y * row), rgba.begin() + static_cast<std::ptrdiff_t>((y + 1) * row),
-                     rgba.begin() + static_cast<std::ptrdiff_t>((h - 1 - y) * row));
-}
 
 }  // namespace
 
@@ -88,19 +82,65 @@ std::vector<std::string> ndiSources() {
 
 // ---- sender ----------------------------------------------------------------------
 
+// GPU path: the output is flipped by a blit (NDI wants the top row first) and
+// read into a ring of pixel buffers without waiting; a buffer is mapped only
+// once its fence says the copy is done, a few frames later. Frames then go to
+// NDI's async send, which compresses on NDI's own thread. Two CPU buffers
+// alternate because an async frame must stay valid until the next send.
 struct NdiSender::Impl {
   NDIlib_send_instance_t send = nullptr;
   std::string name;
-  std::vector<unsigned char> pixels;
+  std::vector<unsigned char> pixels;  // sync path (sendRGBA)
+  // Async GPU path.
+  static constexpr int kSlots = 3;
+  struct Slot {
+    GLuint pbo = 0;
+    GLsync fence = nullptr;
+  } slots[kSlots];
+  int next = 0;  // slot the next readback goes into
+  GLuint srcFbo = 0, flipFbo = 0, flipTex = 0;
+  int w = 0, h = 0;
+  std::vector<unsigned char> out[2];
+  int outIndex = 0;
+  bool asyncPending = false;  // NDI holds out[outIndex ^ 1]
+  double lastCapture = -1;    // steady-clock seconds of the last readback
+  bool haveGl = false;
+
+  void releaseGl() {
+    if (!haveGl) return;
+    for (auto& s : slots) {
+      if (s.fence) gl::glDeleteSync(s.fence);
+      if (s.pbo) gl::glDeleteBuffers(1, &s.pbo);
+      s = Slot{};
+    }
+    if (srcFbo) gl::glDeleteFramebuffers(1, &srcFbo);
+    if (flipFbo) gl::glDeleteFramebuffers(1, &flipFbo);
+    if (flipTex) gl::glDeleteTextures(1, &flipTex);
+    srcFbo = flipFbo = flipTex = 0;
+    w = h = 0;
+    next = 0;
+    haveGl = false;
+  }
 };
 
 NdiSender::NdiSender() : impl_(std::make_unique<Impl>()) {}
-NdiSender::~NdiSender() { release(); }
+NdiSender::~NdiSender() {
+  // GL objects need the context: release() is called by the app while it is current.
+  if (impl_->send) {
+    runtime().lib->send_send_video_async_v2(impl_->send, nullptr);  // NDI lets go of our buffer
+    runtime().lib->send_destroy(impl_->send);
+  }
+}
 
 void NdiSender::release() {
-  if (impl_->send) runtime().lib->send_destroy(impl_->send);
+  if (impl_->send) {
+    runtime().lib->send_send_video_async_v2(impl_->send, nullptr);
+    runtime().lib->send_destroy(impl_->send);
+  }
   impl_->send = nullptr;
+  impl_->asyncPending = false;
   impl_->name.clear();
+  impl_->releaseGl();
 }
 
 bool NdiSender::active() const { return impl_->send != nullptr; }
@@ -109,19 +149,8 @@ int NdiSender::connections() const {
   return impl_->send ? runtime().lib->send_get_no_connections(impl_->send, 0) : 0;
 }
 
-bool NdiSender::sendRGBA(const std::string& name, const unsigned char* rgba, int w, int h, double fps) {
-  Runtime& rt = runtime();
-  if (!rt.lib || w <= 0 || h <= 0) return false;
-  if (impl_->send && impl_->name != name) release();
-  if (!impl_->send) {
-    NDIlib_send_create_t settings;
-    settings.p_ndi_name = name.c_str();
-    settings.clock_video = false;  // the render loop sets the pace
-    settings.clock_audio = false;
-    impl_->send = rt.lib->send_create(&settings);
-    if (!impl_->send) return false;
-    impl_->name = name;
-  }
+namespace {
+NDIlib_video_frame_v2_t makeFrame(const unsigned char* rgba, int w, int h, double fps) {
   NDIlib_video_frame_v2_t frame;
   frame.xres = w;
   frame.yres = h;
@@ -132,23 +161,123 @@ bool NdiSender::sendRGBA(const std::string& name, const unsigned char* rgba, int
   frame.frame_format_type = NDIlib_frame_format_type_progressive;
   frame.p_data = const_cast<uint8_t*>(rgba);
   frame.line_stride_in_bytes = w * 4;
-  rt.lib->send_send_video_v2(impl_->send, &frame);  // synchronous: the pixels may change after this
+  return frame;
+}
+
+double steadySeconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+bool NdiSender::sendRGBA(const std::string& name, const unsigned char* rgba, int w, int h, double fps) {
+  Runtime& rt = runtime();
+  if (!rt.lib || w <= 0 || h <= 0) return false;
+  if (impl_->send && impl_->name != name) release();
+  if (!impl_->send) {
+    NDIlib_send_create_t settings;
+    settings.p_ndi_name = name.c_str();
+    settings.clock_video = false;  // the caller sets the pace
+    settings.clock_audio = false;
+    impl_->send = rt.lib->send_create(&settings);
+    if (!impl_->send) return false;
+    impl_->name = name;
+  }
+  const NDIlib_video_frame_v2_t frame = makeFrame(rgba, w, h, fps);
+  rt.lib->send_send_video_v2(impl_->send, &frame);  // synchronous: also releases any async frame
+  impl_->asyncPending = false;
   return true;
 }
 
 bool NdiSender::send(const std::string& name, GLuint tex, int w, int h, double fps) {
-  if (!runtime().lib || !tex) return false;
-  impl_->pixels.resize(static_cast<size_t>(w) * h * 4);
-  GLuint fbo = 0;
-  gl::glGenFramebuffers(1, &fbo);
-  gl::glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-  gl::glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  Runtime& rt = runtime();
+  if (!rt.lib || !tex || w <= 0 || h <= 0) return false;
+  Impl& s = *impl_;
+  if (s.send && s.name != name) release();
+  if (!s.send) {
+    NDIlib_send_create_t settings;
+    settings.p_ndi_name = name.c_str();
+    settings.clock_video = false;
+    settings.clock_audio = false;
+    s.send = rt.lib->send_create(&settings);
+    if (!s.send) return false;
+    s.name = name;
+  }
+  // Pace: capture at most `fps` frames a second, whatever the render rate.
+  const double now = steadySeconds();
+  if (s.lastCapture >= 0 && now - s.lastCapture < 1.0 / fps - 0.002) return true;
+  s.lastCapture = (s.lastCapture >= 0 && now - s.lastCapture < 2.0 / fps) ? s.lastCapture + 1.0 / fps : now;
+
+  const size_t bytes = static_cast<size_t>(w) * h * 4;
+  if (w != s.w || h != s.h) {
+    if (s.asyncPending) { rt.lib->send_send_video_async_v2(s.send, nullptr); s.asyncPending = false; }
+    s.releaseGl();
+    s.haveGl = true;
+    s.w = w;
+    s.h = h;
+    for (auto& slot : s.slots) {
+      gl::glGenBuffers(1, &slot.pbo);
+      gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+      gl::glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<std::ptrdiff_t>(bytes), nullptr, GL_STREAM_READ);
+    }
+    gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    gl::glGenTextures(1, &s.flipTex);
+    gl::glBindTexture(GL_TEXTURE_2D, s.flipTex);
+    gl::glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    gl::glGenFramebuffers(1, &s.flipFbo);
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, s.flipFbo);
+    gl::glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s.flipTex, 0);
+    gl::glGenFramebuffers(1, &s.srcFbo);
+    for (auto& o : s.out) o.resize(bytes);
+  }
+
+  // 1. Collect the newest finished readback (older finished ones are dropped: lower latency).
+  int ready = -1;
+  for (int k = 0; k < Impl::kSlots; ++k) {  // oldest first: `next` is the oldest slot
+    Impl::Slot& slot = s.slots[(s.next + k) % Impl::kSlots];
+    if (!slot.fence) continue;
+    const GLenum st = gl::glClientWaitSync(slot.fence, 0, 0);
+    if (st != GL_ALREADY_SIGNALED && st != GL_CONDITION_SATISFIED) break;  // later ones are not done either
+    if (ready >= 0) { gl::glDeleteSync(s.slots[ready].fence); s.slots[ready].fence = nullptr; }
+    ready = (s.next + k) % Impl::kSlots;
+  }
+  // The slot about to be overwritten must be finished first (only when the GPU is far behind).
+  Impl::Slot& target = s.slots[s.next];
+  if (target.fence && ready != s.next) {
+    gl::glClientWaitSync(target.fence, 0, 100'000'000);  // up to 100 ms
+    if (ready >= 0) { gl::glDeleteSync(s.slots[ready].fence); s.slots[ready].fence = nullptr; }
+    ready = s.next;
+  }
+  if (ready >= 0) {
+    Impl::Slot& slot = s.slots[ready];
+    gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+    if (const void* p = gl::glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, static_cast<std::ptrdiff_t>(bytes), GL_MAP_READ_BIT)) {
+      std::vector<unsigned char>& buf = s.out[s.outIndex];
+      std::memcpy(buf.data(), p, bytes);
+      gl::glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+      const NDIlib_video_frame_v2_t frame = makeFrame(buf.data(), w, h, fps);
+      rt.lib->send_send_video_async_v2(s.send, &frame);  // NDI now holds buf and frees the other one
+      s.asyncPending = true;
+      s.outIndex ^= 1;
+    }
+    gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    gl::glDeleteSync(slot.fence);
+    slot.fence = nullptr;
+  }
+
+  // 2. Flip the output into flipTex with a blit, then start reading it into the next slot.
+  gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, s.srcFbo);
+  gl::glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  gl::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s.flipFbo);
+  gl::glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, s.flipFbo);
+  gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, target.pbo);
   gl::glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  gl::glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, impl_->pixels.data());
+  gl::glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);  // into the buffer, asynchronously
+  gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+  target.fence = gl::glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  gl::glDeleteFramebuffers(1, &fbo);
-  flipRows(impl_->pixels, w, h);  // NDI wants the top row first
-  return sendRGBA(name, impl_->pixels.data(), w, h, fps);
+  s.next = (s.next + 1) % Impl::kSlots;
+  return true;
 }
 
 // ---- receiver --------------------------------------------------------------------
