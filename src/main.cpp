@@ -4,7 +4,7 @@
 //            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
-//            [--record out.mov] [--spout-out] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
+//            [--record out.mov] [--spout-out] [--ndi-out] [--ndi-name NAME] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
 //            [--fake-ltc HH:MM:SS:FF] [--ltc-channel N] [--audio-device NAME] [--link]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
@@ -45,6 +45,7 @@
 #include "core/serialize.h"
 #include "media/recorder.h"
 #include "ui/file_dialog.h"
+#include "video/ndi_io.h"
 #include "video/spout_io.h"
 #include "stb_image_write.h"
 #include "media/hap_player.h"
@@ -67,6 +68,8 @@ struct Options {
   fs::path composition;  // open at startup
   fs::path record;       // start recording at startup (tests)
   bool spoutOut = false;
+  bool ndiOut = false;       // send the output over NDI at startup
+  std::string ndiName;       // NDI sender name (default "Palantir")
   fs::path captureScreens;  // prefix for per-screen captures (tests)
   std::string outputPreset; // "blend3": three soft-edged projectors (tests/demo)
   bool outputEditor = false; // open the advanced output editor at startup
@@ -142,6 +145,8 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--midi-out") o.midiOut = next();
     else if (s == "--record") o.record = next();
     else if (s == "--spout-out") o.spoutOut = true;
+    else if (s == "--ndi-out") o.ndiOut = true;
+    else if (s == "--ndi-name") o.ndiName = next();
     else if (s == "--http-port") o.httpPort = std::stoi(next());
     else if (s == "--http-host") o.httpHost = next();
     else if (s == "--no-http") o.noHttp = true;
@@ -471,6 +476,15 @@ int main(int argc, char** argv) {
   media::Recorder recorder;
   video::SpoutSender spoutOut;
   app.spoutOut = opt.spoutOut;
+  video::NdiSender ndiOut;
+  {
+    std::string why;
+    app.ndiAvailable = video::ndiAvailable(&why);
+    app.ndiStatus = why;
+    app.ndiOut = opt.ndiOut && app.ndiAvailable;
+    if (!opt.ndiName.empty()) std::snprintf(app.ndiName, sizeof app.ndiName, "%s", opt.ndiName.c_str());
+    std::printf("[ndi] %s\n", app.ndiAvailable ? "runtime loaded" : why.c_str());
+  }
   double lastSpoutScan = -10;
   auto recordingsDir = [&]() {
     if (const char* home = std::getenv("USERPROFILE")) return fs::path(home) / "Videos" / "Palantir";
@@ -547,6 +561,7 @@ int main(int argc, char** argv) {
     };
     for (auto& d : {opt.shaders, opt.effects, opt.graphs, opt.media, opt.plugins}) add(d);
     for (auto& s : app.spoutSenders) items.push_back({"spout", s, s});
+    for (auto& s : app.ndiSources) items.push_back({"ndi", s, s});
     return items;
   };
   apiCtx.openComposition = [&](const std::string& path, std::string& e) {
@@ -883,8 +898,16 @@ int main(int argc, char** argv) {
     app.recordDropped = recorder.framesDropped();
     if (app.spoutOut) spoutOut.send(app.spoutName, compositor.finalTexture(), compositor.width(), compositor.height());
     else if (spoutOut.active()) spoutOut.release();
+    if (app.ndiOut) {
+      ndiOut.send(app.ndiName, compositor.finalTexture(), compositor.width(), compositor.height());
+      const int n = ndiOut.connections();
+      app.ndiStatus = std::to_string(n) + (n == 1 ? " receiver" : " receivers");
+    } else if (ndiOut.active()) {
+      ndiOut.release();
+    }
     if (app.spoutRefresh || now - lastSpoutScan > 2.0) {
       app.spoutSenders = video::spoutSenders();
+      if (app.ndiAvailable) app.ndiSources = video::ndiSources();
       lastSpoutScan = now;
       app.spoutRefresh = false;
     }
@@ -918,6 +941,12 @@ int main(int argc, char** argv) {
                     l.opacity.value[0], compositor.playhead(l.id));
       }
       if (cs.link) std::printf("[state] link: %d peer(s)  bpm %.2f  beat %.3f\n", cs.linkPeers, engine.clock().bpm(), engine.beats());
+      if (app.ndiOut) std::printf("[state] ndi out \"%s\": %s\n", app.ndiName, app.ndiStatus.c_str());
+      if (app.ndiAvailable) {
+        std::printf("[state] ndi sources:");
+        for (auto& s : app.ndiSources) std::printf(" [%s]", s.c_str());
+        std::printf("\n");
+      }
       if (cs.readTimecode) std::printf("[state] timecode %s (%d fps)\n", cs.timecode.empty() ? "none" : cs.timecode.c_str(), cs.timecodeFps);
       core::Composition snapshot = engine.composition();
       core::forEachParam(snapshot, [&](core::Param& p) {
@@ -1020,6 +1049,7 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(recorder.framesWritten()), static_cast<unsigned long long>(recorder.framesDropped()));
   }
   spoutOut.release();
+  ndiOut.release();
   for (auto& w : screenWindows) {
     glfwMakeContextCurrent(w.window);
     gl::glDeleteVertexArrays(1, &w.vao);

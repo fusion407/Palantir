@@ -162,6 +162,7 @@ add_library(palantir_core STATIC
   src/core/ffgl_meta.cpp
   src/render/ffgl_host.cpp
   src/video/spout_io.cpp
+  src/video/ndi_io.cpp
   src/render/gl.cpp
   src/render/isf.cpp
   src/render/compositor.cpp
@@ -200,6 +201,25 @@ else()
   target_compile_definitions(palantir_core PRIVATE PALANTIR_HAS_ML=0)
   message(STATUS "Palantir: ML nodes disabled (run tools/fetch-ml.ps1 to enable)")
 endif()
+# --- NDI(R) in/out: on when the NDI SDK headers are found. The runtime is loaded at run time
+# from the user's NDI install (NDI_RUNTIME_DIR_V6) and is not copied or shipped. -------------
+set(PALANTIR_NDI_SDK "$ENV{NDI_SDK_DIR}" CACHE PATH "NDI SDK folder (contains Include/Processing.NDI.Lib.h)")
+if(NOT EXISTS "${PALANTIR_NDI_SDK}/Include/Processing.NDI.Lib.h")
+  foreach(cand "C:/Program Files/NDI/NDI 6 SDK" "A:/NDI 6 SDK")
+    if(EXISTS "${cand}/Include/Processing.NDI.Lib.h")
+      set(PALANTIR_NDI_SDK "${cand}" CACHE PATH "" FORCE)
+    endif()
+  endforeach()
+endif()
+if(WIN32 AND EXISTS "${PALANTIR_NDI_SDK}/Include/Processing.NDI.Lib.h")
+  target_include_directories(palantir_core PRIVATE "${PALANTIR_NDI_SDK}/Include")
+  target_compile_definitions(palantir_core PRIVATE PALANTIR_HAS_NDI=1)
+  message(STATUS "Palantir: NDI enabled (SDK in ${PALANTIR_NDI_SDK})")
+else()
+  target_compile_definitions(palantir_core PRIVATE PALANTIR_HAS_NDI=0)
+  message(STATUS "Palantir: NDI disabled (install the NDI SDK or set PALANTIR_NDI_SDK)")
+endif()
+
 # Copies the ONNX Runtime DLLs and the models next to a target's executable.
 function(palantir_ml_runtime target)
   if(PALANTIR_ML)
@@ -247,7 +267,7 @@ palantir_warnings(palantir_mcp)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp tests/ndi_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)

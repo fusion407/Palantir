@@ -253,14 +253,26 @@ Used under GPLv2+, as you decided: builds that are distributed must be GPL (READ
 - Measured on this machine (CPU): depth about 33 ms, segmentation about 200 ms per frame. **DirectML did not load:** Windows here has DirectML 1.0 (2020), which is too old for this ONNX Runtime. The DirectML redistributable is a separate 200 MB download under Microsoft's own licence, so it was left out.
 - Not verified: a real person in front of a camera (no camera input yet; U²-Net-p finds the main subject, not people specifically), and the frame-rate cost of the readback.
 
+### M11c — NDI® in/out — ✅ done 2026-12-01
+NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
+- ✅ Built against the NDI 6 SDK when it is found (`NDI_SDK_DIR`, the default install path, or `PALANTIR_NDI_SDK`). The runtime is loaded at run time from the user's NDI install (`NDI_RUNTIME_DIR_V6`) and not shipped, which keeps GPL builds clean; without it, NDI is disabled and nothing else changes.
+- ✅ Output sender (toolbar *NDI®*, `--ndi-out`, `--ndi-name`), with the receiver count in its tooltip.
+- ✅ NDI sources as clips: a new source kind (`ndi`, saved with the sender name), **[NDI]** items in the library to drag onto the grid, and `kind: "ndi"` in the REST API.
+- ✅ A link to https://ndi.video/ next to the NDI controls and the source list, and the trademark notice, as the NDI SDK licence requires.
+- ✅ Receiving asks NDI for BGRA and swaps red and blue: with this runtime, NDI's RGBA conversion returned the bytes rotated (B,A,R,G).
+- ✅ Verified:
+  - 98 unit tests. A loopback test sends a 320×180 gradient, finds it on the network (0.3 s) and receives it within 5 levels per channel.
+  - Live: instance A played `card-mirror` and sent it over NDI. Instance B found "BRADY-DESKTOP (Palantir A)" in its library, played it as a clip, and its 1920×1080 capture matches A's output.
+- Costs measured here: sending reads each output frame back from the GPU synchronously, which dropped A from about 165 to about 90 fps at 1080p. B stalled for about 0.4 s once when the receiver connected.
+- Not done: async readback (pixel buffer objects) for sending, NDI audio, and testing with NDI hardware or other NDI apps (Studio Monitor, Test Patterns).
+
 ### Still open
 | Item | Status |
 |---|---|
 | **ML on the GPU** | DirectML needs the DirectML redistributable (Microsoft licence, 200 MB) on this machine. Needs your OK. A person-specific segmentation model (U²-Net human-seg, Apache 2.0, 176 MB) is another option. |
-| **NDI** in/out | Decided 2026-12-01: you install the NDI SDK (accepting its licence); Palantir builds NDI against it when found. |
 | **Capture cards** (DeckLink) and **DJ-deck sync** (TCNet / StageLinQ) | Not started. Need vendor SDKs or protocol licences. |
 
 ## Immediate next steps
-1. Install the NDI SDK (from ndi.video) so NDI in/out can be built and tested.
+1. NDI: async readback for sending (pixel buffer objects); try it with NDI Studio Monitor and Test Patterns.
 2. Try MIDI control, MIDI clock and LTC on real hardware (APC mini-style template included).
 3. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.

@@ -290,6 +290,10 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
   std::string err;
   if (clip.source.kind == core::SourceKind::Spout) {
     r.spout = std::make_unique<video::SpoutReceiver>();
+  } else if (clip.source.kind == core::SourceKind::Ndi) {
+    r.ndi = std::make_unique<video::NdiReceiver>();
+    std::string why;
+    if (!video::ndiAvailable(&why)) r.error = why;
   } else if (clip.source.kind == core::SourceKind::Generator && core::isGraphFile(clip.source.path)) {
     r.graph = std::make_unique<GraphInstance>();
     if (!r.graph->load(clip.source.path, err)) { r.failed = true; r.error = err; }
@@ -456,16 +460,20 @@ bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position,
                 values.lookup(), 0, target.fbo, target.w, target.h, [this] { drawFullscreen(); });
     return true;
   }
-  if (r.spout) {
+  if (r.spout || r.ndi) {
+    // Live sources: both deliver a top-down RGBA texture.
     const auto u8 = clip.source.path.u8string();
-    if (!r.spout->receive(std::string(reinterpret_cast<const char*>(u8.c_str()), u8.size()))) return false;
+    const std::string name(reinterpret_cast<const char*>(u8.c_str()), u8.size());
+    if (r.spout ? !r.spout->receive(name) : !r.ndi->receive(name)) return false;
+    const GLuint tex = r.spout ? r.spout->texture() : r.ndi->texture();
+    const int tw = r.spout ? r.spout->width() : r.ndi->width(), th = r.spout ? r.spout->height() : r.ndi->height();
     bindTarget(target);
     gl::glUseProgram(movieProg_);
     gl::glActiveTexture(GL_TEXTURE0);
-    gl::glBindTexture(GL_TEXTURE_2D, r.spout->texture());
+    gl::glBindTexture(GL_TEXTURE_2D, tex);
     gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "tex"), 0);
     gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "kind"), 0);
-    setFit(gl::glGetUniformLocation(movieProg_, "fitScale"), r.spout->width(), r.spout->height(), target.w, target.h);
+    setFit(gl::glGetUniformLocation(movieProg_, "fitScale"), tw, th, target.w, target.h);
     gl::glUniform2f(gl::glGetUniformLocation(movieProg_, "texScale"), 1.f, 1.f);
     drawFullscreen();
     return true;

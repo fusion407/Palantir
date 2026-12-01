@@ -121,6 +121,7 @@ const char* kindName(SourceKind k) {
     case SourceKind::Generator: return "generator";
     case SourceKind::Movie: return "movie";
     case SourceKind::Spout: return "spout";
+    case SourceKind::Ndi: return "ndi";
   }
   return "generator";
 }
@@ -128,6 +129,7 @@ const char* kindName(SourceKind k) {
 SourceKind kindFrom(const std::string& s) {
   if (s == "movie") return SourceKind::Movie;
   if (s == "spout") return SourceKind::Spout;
+  if (s == "ndi") return SourceKind::Ndi;
   return SourceKind::Generator;
 }
 
@@ -149,7 +151,7 @@ json clipToJson(const Clip& cl, const fs::path& base) {
              {"chaseStart", formatTimecode(cl.chaseStart)},
              {"params", params},
              {"effects", effectsToJson(cl.effects, base)}};
-  if (cl.source.kind == SourceKind::Spout) jc["sender"] = utf8(cl.source.path.u8string());
+  if (isLiveSource(cl.source.kind)) jc["sender"] = utf8(cl.source.path.u8string());
   else jc["source"] = pathToJson(cl.source.path, base);
   return jc;
 }
@@ -159,7 +161,7 @@ Clip clipFromJson(const json& jc, Composition& c, const fs::path& base, std::vec
   cl.id = c.newId();
   cl.name = jc.value("name", "clip");
   cl.source.kind = kindFrom(jc.value("kind", "generator"));
-  if (cl.source.kind == SourceKind::Spout) {
+  if (isLiveSource(cl.source.kind)) {
     const std::string sender = jc.value("sender", "");
     cl.source.path = fs::path(reinterpret_cast<const char8_t*>(sender.c_str()));
   } else {

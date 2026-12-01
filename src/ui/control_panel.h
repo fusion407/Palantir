@@ -72,6 +72,11 @@ struct AppState {
   char spoutName[64] = "Palantir";
   std::vector<std::string> spoutSenders;
   bool spoutRefresh = true;
+  bool ndiOut = false;              // send the output over NDI
+  char ndiName[64] = "Palantir";
+  std::vector<std::string> ndiSources;
+  bool ndiAvailable = false;
+  std::string ndiStatus;            // why NDI is unavailable, or the connection count
   bool undoRequested = false, redoRequested = false;
   int monitor = 0;
   bool fullscreen = false;
@@ -128,6 +133,7 @@ class ControlPanel {
   std::vector<std::filesystem::path> dirs_;
   std::vector<BrowserEntry> entries_;
   std::vector<std::string> spoutSenders_;  // snapshot for drag payloads
+  std::vector<std::string> ndiSources_;
   int hoveredLayer_ = -1, hoveredColumn_ = -1;
   core::Target selection_ = core::Target::composition();
   control::Router* router_ = nullptr;

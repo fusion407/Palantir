@@ -54,6 +54,7 @@ const char* sourceKindName(SourceKind k) {
     case SourceKind::Generator: return "generator";
     case SourceKind::Movie: return "movie";
     case SourceKind::Spout: return "spout";
+    case SourceKind::Ndi: return "ndi";
   }
   return "generator";
 }
@@ -413,10 +414,11 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
           const json b = parseBody(req);
           const std::string kind = b.value("kind", "");
           const std::string path = b.value("path", b.value("sender", ""));
-          if (path.empty()) return bad("body needs \"path\" (or \"sender\" for spout)");
+          if (path.empty()) return bad("body needs \"path\" (or \"sender\" for spout / ndi)");
           SourceKind k = SourceKind::Generator;
           if (kind == "movie" || (kind.empty() && fromUtf8(path).extension() == ".mov")) k = SourceKind::Movie;
           else if (kind == "spout") k = SourceKind::Spout;
+          else if (kind == "ndi") k = SourceKind::Ndi;
           if (!ctx.apply(cmd::AssignClip{l, c, {k, fromUtf8(path)}, b.value("name", "")})) return bad("rejected");
           return HttpResponse::json(201, json{{"ok", true}}.dump());
         }
@@ -609,7 +611,7 @@ std::string openApiJson() {
       {"put", "/groups/{n}", "Bypass a group.", R"({"bypassed":true})"},
       {"delete", "/groups/{n}", "Ungroup.", nullptr},
       {"post", "/layers/{n}/clear", "Stop layer n.", nullptr},
-      {"put", "/layers/{n}/clips/{m}", "Put a clip in a cell.", R"({"path":"C:/media/loop.mov","kind":"movie|generator|spout","name":"optional"})"},
+      {"put", "/layers/{n}/clips/{m}", "Put a clip in a cell.", R"({"path":"C:/media/loop.mov","kind":"movie|generator|spout|ndi","name":"optional"})"},
       {"delete", "/layers/{n}/clips/{m}", "Remove a clip.", nullptr},
       {"post", "/layers/{n}/clips/{m}/trigger", "Play a clip.", nullptr},
       {"put", "/layers/{n}/clips/{m}/transport", "Play mode and direction.", R"({"playMode":"loop|bounce|once-hold|random-beat","reverse":false,"chaseTimecode":false,"chaseStart":"HH:MM:SS:FF"})"},
@@ -622,7 +624,7 @@ std::string openApiJson() {
       {"delete", "/effects/{id}", "Remove an effect.", nullptr},
       {"get", "/output", "Advanced output: screens, slices (input rect, warp grid, soft edges) and LED fixtures.", nullptr},
       {"put", "/output", "Replace the advanced output setup (same shape as GET).", R"({"screens":[{"name":"Left","width":1920,"height":1080,"slices":[{"input":[0,0,0.55,1],"grid":[1,1],"softEdge":{"right":0.1}}]}],"fixtures":[]})"},
-      {"get", "/library", "Available generators, effects, movies, FFGL plugins and Spout senders.", nullptr},
+      {"get", "/library", "Available generators, effects, movies, FFGL plugins, Spout senders and NDI sources.", nullptr},
       {"get", "/output.jpg", "Snapshot of the output (?width=640).", nullptr},
       {"get", "/status", "Frame rate and engine revision.", nullptr},
   };

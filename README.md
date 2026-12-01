@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M11**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M11**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout and NDI® in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -80,6 +80,8 @@ The demo grid shows off modulation:
 | Run a timecoded show | Control tab → *Read LTC from audio input*. Add cues (*+ Cue* takes the current timecode) that trigger columns as timecode passes them. If LTC is on one channel of a multi-channel interface, choose it under *LTC channel*. |
 | Lock a clip to timecode | Select the clip → *Chase timecode*, and set the timecode where the clip starts (*Set to current* takes the incoming one). The playhead then follows LTC, including jumps and rewinds; with no signal the clip holds its frame. |
 | Sync to a DJ mixer or DAW | Control tab → *Follow MIDI clock*. MIDI Start resyncs the bar. |
+| Send the output over the network | Toolbar → *NDI®* (or `--ndi-out`, `--ndi-name NAME`). Other NDI apps see it as "MACHINE (Palantir)". |
+| Use an NDI source as a clip | Live NDI sources appear in the library as **[NDI]**; drag one onto a grid cell. Over the API: `PUT /layers/{n}/clips/{m}` with `{"kind":"ndi","sender":"MACHINE (name)"}`. |
 | Sync with Link apps on the network | Control tab → *Ableton Link* → *Link* (or `--link`). Palantir joins the session's tempo and bar phase; changing the BPM here (typed, tapped or from MIDI clock) changes it for every peer. Nudge and resync have no lasting effect while Link is on, because the session sets the phase. |
 | Launch on the beat or bar | *Launch quantize*: Off, Beat, or Bar. Pending cells blink until they fire. |
 
@@ -216,6 +218,8 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 Palantir's own code has no licence chosen yet. It links **Ableton Link** (GPLv2 or later, [github.com/Ableton/link](https://github.com/Ableton/link)), so **any build you give to others must be distributed under the GPL** (version 2 or later), with its source. Using it yourself is not affected. Ableton also sells a proprietary Link licence, which would lift this.
 
 The optional ML files that `tools\fetch-ml.ps1` downloads into `deps/ml` (not in git) are: ONNX Runtime with DirectML (MIT), MiDaS v2.1 small (MIT, Intel ISL), and U²-Net-p (Apache 2.0, Xuebin Qin et al.; ONNX export from the rembg project, MIT). The script checks their SHA-256 hashes.
+
+**NDI®** support is built when the NDI SDK is installed (found through `NDI_SDK_DIR`, `C:/Program Files/NDI/NDI 6 SDK`, or the CMake variable `PALANTIR_NDI_SDK`). NDI® is a registered trademark of Vizrt NDI AB; see [ndi.video](https://ndi.video/). Palantir is not made or endorsed by Vizrt NDI AB. Palantir loads the NDI runtime that the user installed (NDI Tools or the NDI Runtime, via `NDI_RUNTIME_DIR_V6`) and does not ship it. Without it, the NDI controls are disabled and everything else works. Because Palantir builds are GPL (Ableton Link), keep it that way: don't bundle the proprietary NDI DLL with GPL builds you distribute.
 
 The other bundled libraries are permissive (MIT, BSD, zlib, public domain): GLFW, Dear ImGui, nlohmann/json, Snappy, the Vidvox Hap codec, stb, miniaudio, RtMidi and Spout2.
 

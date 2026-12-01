@@ -28,6 +28,7 @@ constexpr float kLayerPanelW = 210;
 constexpr const char* kCellPayload = "PLT_CELL";
 constexpr const char* kFilePayload = "PLT_FILE";
 constexpr const char* kSpoutPayload = "PLT_SPOUT";
+constexpr const char* kNdiPayload = "PLT_NDI";
 
 struct CellRef { int layer, column; };
 
@@ -392,6 +393,17 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   ImGui::Checkbox("Spout", &app.spoutOut);
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Share the output with other apps via Spout as \"%s\"", app.spoutName);
   ImGui::SameLine();
+  ImGui::BeginDisabled(!app.ndiAvailable);
+  ImGui::Checkbox("NDI\xC2\xAE", &app.ndiOut);
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    ImGui::SetTooltip("%s\nNDI\xC2\xAE is a registered trademark of Vizrt NDI AB. More at https://ndi.video/",
+                      app.ndiAvailable ? ("Send the output over NDI as \"" + std::string(app.ndiName) + "\"" +
+                                          (app.ndiStatus.empty() ? "" : "  (" + app.ndiStatus + ")")).c_str()
+                                       : app.ndiStatus.c_str());
+  ImGui::SameLine();
+  ImGui::TextLinkOpenURL("ndi.video", "https://ndi.video/");
+  ImGui::SameLine();
   if (app.recording) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.8f, 0.1f, 0.1f, 1));
   char rec[64];
   if (app.recording) std::snprintf(rec, sizeof rec, "REC %02d:%02d", static_cast<int>(app.recordSeconds) / 60, static_cast<int>(app.recordSeconds) % 60);
@@ -526,6 +538,19 @@ void ControlPanel::drawBrowser(AppState& app) {
     }
     ImGui::PopID();
   }
+  ndiSources_ = app.ndiSources;
+  for (size_t i = 0; i < ndiSources_.size(); ++i) {
+    ImGui::PushID(static_cast<int>(20000 + i));
+    ImGui::Selectable(("[NDI] " + ndiSources_[i]).c_str());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Live NDI\xC2\xAE source. Drag onto a grid cell.\nNDI\xC2\xAE is a registered trademark of Vizrt NDI AB (https://ndi.video/).");
+    if (ImGui::BeginDragDropSource()) {
+      ImGui::SetDragDropPayload(kNdiPayload, ndiSources_[i].c_str(), ndiSources_[i].size() + 1);
+      ImGui::Text("%s", ndiSources_[i].c_str());
+      ImGui::EndDragDropSource();
+    }
+    ImGui::PopID();
+  }
+  if (!ndiSources_.empty()) ImGui::TextLinkOpenURL("About NDI\xC2\xAE: ndi.video", "https://ndi.video/");
   if (entries_.empty()) ImGui::TextWrapped("No .fs or .mov files found. Drag files onto the grid, or run hapgen.");
   for (size_t i = 0; i < entries_.size(); ++i) {
     const auto& e = entries_[i];
@@ -743,6 +768,11 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
           const std::string name(static_cast<const char*>(p->Data));
           out.push_back(AssignClip{li, c, {SourceKind::Spout, std::filesystem::path(reinterpret_cast<const char8_t*>(name.c_str()))},
                                    "Spout: " + name});
+        }
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kNdiPayload)) {
+          const std::string name(static_cast<const char*>(p->Data));
+          out.push_back(AssignClip{li, c, {SourceKind::Ndi, std::filesystem::path(reinterpret_cast<const char8_t*>(name.c_str()))},
+                                   "NDI: " + name});
         }
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kCellPayload)) {
           CellRef ref;
