@@ -138,7 +138,95 @@ SourceKind kindFrom(const std::string& s) {
   return SourceKind::Generator;
 }
 
+json vec2Json(const Vec2& v) { return {v.x, v.y}; }
+Vec2 vec2From(const json& j, Vec2 def) {
+  return j.is_array() && j.size() == 2 ? Vec2{j[0].get<float>(), j[1].get<float>()} : def;
+}
+
 }  // namespace
+
+json outputToJson(const OutputSetup& o) {
+  json j = {{"screens", json::array()}, {"fixtures", json::array()}};
+  for (auto& sc : o.screens) {
+    json js = {{"id", sc.id}, {"name", sc.name}, {"enabled", sc.enabled}, {"width", sc.width}, {"height", sc.height},
+               {"monitor", sc.monitor}, {"slices", json::array()}};
+    for (auto& sl : sc.slices) {
+      json pts = json::array();
+      for (auto& p : sl.points) pts.push_back(vec2Json(p));
+      js["slices"].push_back({{"id", sl.id}, {"name", sl.name}, {"enabled", sl.enabled}, {"sourceLayer", sl.sourceLayer},
+                              {"input", {sl.inX, sl.inY, sl.inW, sl.inH}}, {"grid", {sl.gridCols, sl.gridRows}},
+                              {"points", pts}, {"smooth", sl.smooth}, {"brightness", sl.brightness},
+                              {"softEdge", {{"left", sl.edge.left}, {"right", sl.edge.right}, {"top", sl.edge.top},
+                                            {"bottom", sl.edge.bottom}, {"power", sl.edge.power}, {"gamma", sl.edge.gamma}}}});
+    }
+    j["screens"].push_back(js);
+  }
+  for (auto& f : o.fixtures)
+    j["fixtures"].push_back({{"id", f.id}, {"name", f.name}, {"enabled", f.enabled},
+                             {"protocol", f.protocol == DmxProtocol::Sacn ? "sacn" : "artnet"}, {"host", f.host},
+                             {"universe", f.universe}, {"startChannel", f.startChannel}, {"pixels", f.pixels},
+                             {"from", vec2Json(f.from)}, {"to", vec2Json(f.to)}, {"order", colorOrderName(f.order)},
+                             {"brightness", f.brightness}});
+  return j;
+}
+
+OutputSetup outputFromJson(const json& j) {
+  OutputSetup o;
+  for (auto& js : j.value("screens", json::array())) {
+    Screen sc;
+    sc.id = js.value("id", uint64_t{0});
+    sc.name = js.value("name", sc.name);
+    sc.enabled = js.value("enabled", true);
+    sc.width = js.value("width", 1920);
+    sc.height = js.value("height", 1080);
+    sc.monitor = js.value("monitor", -1);
+    for (auto& jl : js.value("slices", json::array())) {
+      Slice sl;
+      sl.id = jl.value("id", uint64_t{0});
+      sl.name = jl.value("name", sl.name);
+      sl.enabled = jl.value("enabled", true);
+      sl.sourceLayer = jl.value("sourceLayer", -1);
+      if (jl.contains("input") && jl["input"].size() == 4) {
+        sl.inX = jl["input"][0]; sl.inY = jl["input"][1]; sl.inW = jl["input"][2]; sl.inH = jl["input"][3];
+      }
+      int cols = 1, rows = 1;
+      if (jl.contains("grid") && jl["grid"].size() == 2) { cols = jl["grid"][0]; rows = jl["grid"][1]; }
+      resetWarp(sl, cols, rows);
+      const auto pts = jl.value("points", json::array());
+      if (pts.size() == sl.points.size())
+        for (size_t i = 0; i < pts.size(); ++i) sl.points[i] = vec2From(pts[i], sl.points[i]);
+      sl.smooth = jl.value("smooth", false);
+      sl.brightness = jl.value("brightness", 1.f);
+      if (jl.contains("softEdge")) {
+        const auto& e = jl["softEdge"];
+        sl.edge.left = e.value("left", 0.f); sl.edge.right = e.value("right", 0.f);
+        sl.edge.top = e.value("top", 0.f); sl.edge.bottom = e.value("bottom", 0.f);
+        sl.edge.power = e.value("power", 2.f); sl.edge.gamma = e.value("gamma", 2.2f);
+      }
+      sc.slices.push_back(std::move(sl));
+    }
+    o.screens.push_back(std::move(sc));
+  }
+  for (auto& jf : j.value("fixtures", json::array())) {
+    LedFixture f;
+    f.id = jf.value("id", uint64_t{0});
+    f.name = jf.value("name", f.name);
+    f.enabled = jf.value("enabled", true);
+    f.protocol = jf.value("protocol", "artnet") == "sacn" ? DmxProtocol::Sacn : DmxProtocol::ArtNet;
+    f.host = jf.value("host", f.host);
+    f.universe = jf.value("universe", 0);
+    f.startChannel = jf.value("startChannel", 1);
+    f.pixels = jf.value("pixels", 60);
+    f.from = vec2From(jf.value("from", json()), f.from);
+    f.to = vec2From(jf.value("to", json()), f.to);
+    const std::string order = jf.value("order", "RGB");
+    for (int i = 0; i < static_cast<int>(ColorOrder::Count); ++i)
+      if (order == colorOrderName(static_cast<ColorOrder>(i))) f.order = static_cast<ColorOrder>(i);
+    f.brightness = jf.value("brightness", 1.f);
+    o.fixtures.push_back(f);
+  }
+  return o;
+}
 
 bool saveComposition(const CompositionFile& f, const fs::path& path, std::string& error) {
   const Composition& c = f.comp;
@@ -153,6 +241,7 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
   j["quantize"] = static_cast<int>(c.quantize);
   j["master"] = paramToJson(c.master);
   j["effects"] = effectsToJson(c.effects, base);
+  if (!c.output.empty()) j["output"] = outputToJson(c.output);
   j["columns"] = json::array();
   for (auto& col : c.columns) j["columns"].push_back({{"name", col.name}});
   j["layers"] = json::array();
@@ -259,6 +348,11 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
         l.clips[m] = std::move(cl);
       }
       c.layers.push_back(std::move(l));
+    }
+    if (j.contains("output")) {
+      c.output = outputFromJson(j["output"]);
+      for (auto& sc : c.output.screens) { sc.id = c.newId(); for (auto& sl : sc.slices) sl.id = c.newId(); }
+      for (auto& f : c.output.fixtures) f.id = c.newId();
     }
     out.comp = std::move(c);
     out.bpm = std::clamp(j.value("bpm", 120.0), 20.0, 400.0);

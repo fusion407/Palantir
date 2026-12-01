@@ -119,11 +119,26 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - No authentication: only expose the API beyond localhost on a trusted network.
   - The WebSocket is push-only.
 
-## M6 — Advanced output (4–6 wks) · §9
-- Screens → slices (input crop → output quad/grid/bezier warp), masks, soft-edge blending.
-- Layer/group routing into slices.
-- LED fixtures → Art-Net and sACN pixel mapping.
-- **Done when:** content maps onto a 3-projector blended surface plus an LED strip.
+## M6 — Advanced output (4–6 wks) · §9 — ✅ done 2026-12-01 (masks pending)
+- ✅ Model (`core/output`):
+  - Screens hold slices. Each slice has an input rect, a warp grid (1–8 × 1–8, straight or Catmull-Rom smooth), soft edges on each side with curve and gamma, and brightness.
+  - LED fixtures: N pixels along a line, with universe, start channel, colour order and brightness.
+  - The output setup lives in the composition, so it's saved with the show and editable through undo and the API (`GET/PUT /api/v1/output`).
+- ✅ Rendering: warp meshes tessellated at 8 subdivisions per cell. Slices that overlap within one screen add up.
+- ✅ Routing: a slice can show a single layer (after its effects, scaled by its opacity) instead of the whole composition.
+- ✅ Windows: one output window per screen, each windowed or fullscreen on a chosen monitor. With no screens, the original single output is kept.
+- ✅ LED: Art-Net (ArtDmx) and sACN/E1.31 packet builders (`control/dmx`) and a sender at ~40 Hz. Pixels never straddle universes (170 per universe).
+- ✅ Editor (toolbar "Output setup"): lists and settings for screens, slices and fixtures, a 3-projector preset, drag handles for input rects and LED lines on the composition, and warp handles on the live screen preview.
+- ✅ **Done-when verified:**
+  - **3-projector blend:** capturing all three screens and summing them in linear light rebuilds the composition. The overlap zone comes out at 0.999 of the original light (unblended would be 2.0), with a mean error of 0.002.
+  - **LED strips:** Art-Net universe 3 and sACN universes 7–8 were captured from the running app. A 200-pixel GRB strip split correctly across universes, with pixels within 6/255 of the frame.
+  - 57 unit tests.
+- ⏳ Not done:
+  - Polygon masks per slice.
+  - Black-level compensation.
+  - Grouping layers for routing (single layers only).
+  - Matrix/2D LED fixtures (line strips only).
+  - Art-Net discovery (ArtPoll).
 
 ## M7+ — Pro features (ongoing) · §6, §14, §0
 - Ableton Link, LTC/SMPTE, MIDI clock.

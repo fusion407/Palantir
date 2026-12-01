@@ -43,6 +43,8 @@ class UdpSocket {
   // Receives one datagram if available (non-blocking). Returns its size, 0 if none.
   size_t receive(uint8_t* buf, size_t cap);
   bool sendTo(const std::string& host, uint16_t port, const std::vector<uint8_t>& data);
+  // Allows sending to broadcast addresses (creates an unbound sender socket if needed).
+  void enableBroadcast();
 
  private:
   uintptr_t sock_;

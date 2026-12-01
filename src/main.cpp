@@ -3,6 +3,7 @@
 //   palantir [composition.palantir] [--shaders DIR] [--effects DIR] [--media DIR] [--empty] [--no-audio] [--fake-audio]
 //            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
+//            [--capture-screens PREFIX] [--output-preset blend3]
 //            [--record out.mov] [--spout-out] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
@@ -33,6 +34,7 @@
 #include "api/rest_api.h"
 #include "audio/analyzer.h"
 #include "audio/audio_input.h"
+#include "control/dmx.h"
 #include "control/midi_io.h"
 #include "control/osc.h"
 #include "control/router.h"
@@ -57,6 +59,9 @@ struct Options {
   fs::path composition;  // open at startup
   fs::path record;       // start recording at startup (tests)
   bool spoutOut = false;
+  fs::path captureScreens;  // prefix for per-screen captures (tests)
+  std::string outputPreset; // "blend3": three soft-edged projectors (tests/demo)
+  bool outputEditor = false; // open the advanced output editor at startup
   int httpPort = 8080;
   std::string httpHost = "127.0.0.1";
   bool noHttp = false;
@@ -125,6 +130,9 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--http-port") o.httpPort = std::stoi(next());
     else if (s == "--http-host") o.httpHost = next();
     else if (s == "--no-http") o.noHttp = true;
+    else if (s == "--capture-screens") o.captureScreens = next();
+    else if (s == "--output-preset") o.outputPreset = next();
+    else if (s == "--output-editor") o.outputEditor = true;
     else if (!s.empty() && s[0] != '-') o.composition = s;
     else std::fprintf(stderr, "unknown argument: %s\n", s.c_str());
   }
@@ -231,6 +239,13 @@ struct Output {
   GLuint vao = 0;
   bool fullscreen = false;
   int wx = 120, wy = 120, ww = 960, wh = 540;
+};
+
+// Extra windows for screens 2..N (screen 1 uses the main output window).
+struct ScreenWindow {
+  GLFWwindow* window = nullptr;
+  GLuint vao = 0;
+  int monitor = -2;  // applied monitor; -2 = not applied yet
 };
 
 GLFWmonitor* monitorAt(int index) {
@@ -365,6 +380,13 @@ int main(int argc, char** argv) {
   };
   if (!opt.composition.empty()) openFile(opt.composition);
   if (opt.bpm > 0) engine.apply(core::cmd::SetBpm{opt.bpm});
+  if (opt.outputPreset == "blend3") {
+    core::OutputSetup preset = core::makeProjectorBlend(3, 0.2f, 1280, 720);
+    core::Composition c = engine.composition();
+    c.output = preset;
+    adopt(std::move(c), engine.clock().bpm());
+    engine.apply(core::cmd::SetOutput{preset});  // assigns ids
+  }
   if (opt.triggerColumn > 0) engine.apply(core::cmd::TriggerColumn{opt.triggerColumn - 1});
 
   // Audio.
@@ -414,6 +436,7 @@ int main(int argc, char** argv) {
 
   ui::ControlPanel panel;
   app.openControlTab = opt.controlTab;
+  app.showOutputEditor = opt.outputEditor;
   panel.setLibrary({opt.shaders, opt.effects, opt.media, opt.plugins});
 
   // Recording and Spout.
@@ -512,6 +535,10 @@ int main(int argc, char** argv) {
   };
   apiCtx.currentFile = [&]() { const auto u8 = currentFile.generic_u8string(); return std::string(reinterpret_cast<const char*>(u8.data()), u8.size()); };
   apiCtx.webRoot = findDir(fs::absolute(argv[0]).parent_path(), "web");
+  control::DmxSender dmx;
+  double lastDmx = 0;
+  std::vector<ScreenWindow> screenWindows;
+  int mainScreenMonitor = -2;
   uint64_t broadcastRevision = ~0ull;
   double lastBroadcast = 0;
   long long lastBeat = -1;
@@ -698,6 +725,20 @@ int main(int argc, char** argv) {
     // ---- render ------------------------------------------------------------
     app.mod.beats = engine.beats();  // tempo may have changed this frame
     compositor.render(engine.composition(), now, app.mod);
+    compositor.renderOutputs(engine.composition());
+
+    // LED fixtures: sample the composition and send DMX at ~40 Hz.
+    const auto& fixtures = engine.composition().output.fixtures;
+    if (!fixtures.empty() && now - lastDmx >= 1.0 / 40.0) {
+      lastDmx = now;
+      std::vector<uint8_t> rgb;
+      for (const auto& f : fixtures) {
+        if (!f.enabled || f.pixels <= 0) continue;
+        compositor.sampleFinal(core::fixturePoints(f), rgb);
+        dmx.send(f, core::fixtureDmx(f, rgb));
+      }
+      app.dmxPackets = dmx.packetsSent();
+    }
 
     if (startRecordingPending) { startRecording(opt.record); startRecordingPending = false; }
     if (recorder.wantsFrame(now)) {
@@ -723,6 +764,17 @@ int main(int argc, char** argv) {
       const bool ok = compositor.readFinalPixels(rgb) &&
                       writePPM(opt.capture, rgb, compositor.width(), compositor.height());
       std::printf("[capture] %s %s\n", opt.capture.string().c_str(), ok ? "ok" : "FAILED");
+    }
+    if (lastFrame && !opt.captureScreens.empty()) {
+      for (size_t i = 0; i < compositor.screenCount(); ++i) {
+        std::vector<unsigned char> rgba;
+        if (!compositor.readScreenRGBA(i, rgba)) continue;
+        const int w = compositor.screenWidth(i), h = compositor.screenHeight(i);
+        std::vector<unsigned char> rgb(static_cast<size_t>(w) * h * 3);
+        for (size_t p = 0; p < static_cast<size_t>(w) * h; ++p) std::memcpy(&rgb[p * 3], &rgba[p * 4], 3);
+        const fs::path file = opt.captureScreens.string() + "_" + std::to_string(i + 1) + ".ppm";
+        std::printf("[capture-screen] %s %s\n", file.string().c_str(), writePPM(file, rgb, w, h) ? "ok" : "FAILED");
+      }
     }
     if (lastFrame) {
       // Report every modulated parameter's live value: evidence for tests.
@@ -756,13 +808,64 @@ int main(int argc, char** argv) {
     }
     glfwSwapBuffers(control);
 
-    // ---- output window -------------------------------------------------------
-    glfwMakeContextCurrent(out.window);
-    int ow, oh;
-    glfwGetFramebufferSize(out.window, &ow, &oh);
-    if (ow > 0 && oh > 0)
-      compositor.drawTexture(compositor.finalTexture(), out.vao, ow, oh, true, compositor.width(), compositor.height());
-    glfwSwapBuffers(out.window);
+    // ---- output windows ------------------------------------------------------
+    // No screens: the output window shows the composition. With screens: window i shows screen i.
+    const auto& screens = engine.composition().output.screens;
+    const size_t extra = screens.size() > 1 ? screens.size() - 1 : 0;
+    while (screenWindows.size() > extra) {
+      glfwMakeContextCurrent(screenWindows.back().window);
+      gl::glDeleteVertexArrays(1, &screenWindows.back().vao);
+      glfwDestroyWindow(screenWindows.back().window);
+      screenWindows.pop_back();
+    }
+    while (screenWindows.size() < extra) {
+      ScreenWindow w;
+      w.window = glfwCreateWindow(960, 540, "Palantir — Output", nullptr, control);
+      if (!w.window) break;
+      glfwSetWindowPos(w.window, 160 + 40 * static_cast<int>(screenWindows.size() + 1), 160 + 40 * static_cast<int>(screenWindows.size() + 1));
+      glfwMakeContextCurrent(w.window);
+      glfwSwapInterval(0);  // only the main output window paces the loop
+      gl::glGenVertexArrays(1, &w.vao);
+      screenWindows.push_back(w);
+    }
+    auto applyMonitor = [&](GLFWwindow* win, int& applied, int monitor) {
+      if (applied == monitor) return;
+      if (monitor >= 0) {
+        GLFWmonitor* m = monitorAt(monitor);
+        const GLFWvidmode* mode = glfwGetVideoMode(m);
+        glfwSetWindowMonitor(win, m, 0, 0, mode->width, mode->height, mode->refreshRate);
+      } else if (applied >= 0) {
+        glfwSetWindowMonitor(win, nullptr, 200, 200, 960, 540, 0);
+      }
+      applied = monitor;
+    };
+    auto showOn = [&](GLFWwindow* win, GLuint vao, GLuint tex, int tw, int th) {
+      glfwMakeContextCurrent(win);
+      int ow, oh;
+      glfwGetFramebufferSize(win, &ow, &oh);
+      if (ow > 0 && oh > 0) {
+        gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl::glViewport(0, 0, ow, oh);
+        gl::glClearColor(0, 0, 0, 1);
+        gl::glClear(GL_COLOR_BUFFER_BIT);
+        if (tex) compositor.drawTexture(tex, vao, ow, oh, true, tw, th);
+      }
+      glfwSwapBuffers(win);
+    };
+    if (screens.empty()) {
+      showOn(out.window, out.vao, compositor.finalTexture(), compositor.width(), compositor.height());
+    } else {
+      if (!out.fullscreen) applyMonitor(out.window, mainScreenMonitor, screens[0].monitor);
+      glfwSetWindowTitle(out.window, ("Palantir — " + screens[0].name).c_str());
+      showOn(out.window, out.vao, compositor.screenTexture(0), compositor.screenWidth(0), compositor.screenHeight(0));
+      for (size_t i = 0; i < screenWindows.size(); ++i) {
+        applyMonitor(screenWindows[i].window, screenWindows[i].monitor, screens[i + 1].monitor);
+        glfwSetWindowTitle(screenWindows[i].window, ("Palantir — " + screens[i + 1].name).c_str());
+        showOn(screenWindows[i].window, screenWindows[i].vao, compositor.screenTexture(i + 1),
+               compositor.screenWidth(i + 1), compositor.screenHeight(i + 1));
+      }
+    }
+    glfwMakeContextCurrent(control);
 
     ++fpsFrames;
     if (now - fpsTimer >= 1.0) {
@@ -782,6 +885,11 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(recorder.framesWritten()), static_cast<unsigned long long>(recorder.framesDropped()));
   }
   spoutOut.release();
+  for (auto& w : screenWindows) {
+    glfwMakeContextCurrent(w.window);
+    gl::glDeleteVertexArrays(1, &w.vao);
+    glfwDestroyWindow(w.window);
+  }
   glfwMakeContextCurrent(out.window);
   gl::glDeleteVertexArrays(1, &out.vao);
   glfwMakeContextCurrent(control);

@@ -425,6 +425,25 @@ bool Engine::apply(const Command& command) {
             c.layers[static_cast<size_t>(t.layer)].transitionSeconds = std::clamp(t.seconds, 0.f, 30.f);
             return true;
           },
+          [&](const cmd::SetOutput& o) {
+            if (o.output == c.output) return true;
+            pushUndo("output");
+            c.output = o.output;
+            for (auto& sc : c.output.screens) {
+              if (!sc.id) sc.id = c.newId();
+              sc.width = std::clamp(sc.width, 16, 8192);
+              sc.height = std::clamp(sc.height, 16, 8192);
+              for (auto& sl : sc.slices) {
+                if (!sl.id) sl.id = c.newId();
+                if (sl.points.size() != static_cast<size_t>((sl.gridCols + 1) * (sl.gridRows + 1))) resetWarp(sl, sl.gridCols, sl.gridRows);
+              }
+            }
+            for (auto& f : c.output.fixtures) {
+              if (!f.id) f.id = c.newId();
+              f.pixels = std::clamp(f.pixels, 0, 170 * 64);
+            }
+            return true;
+          },
           [&](const cmd::SetAutopilot& a) {
             if (!validLayer(c, a.layer)) return false;
             pushUndo("autopilot:" + std::to_string(c.layers[static_cast<size_t>(a.layer)].id));

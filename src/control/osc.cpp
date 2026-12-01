@@ -183,6 +183,19 @@ size_t UdpSocket::receive(uint8_t* buf, size_t cap) {
   return r > 0 ? static_cast<size_t>(r) : 0;
 }
 
+void UdpSocket::enableBroadcast() {
+  if (sock_ == kInvalid) {
+    std::string err;
+    if (!bind(0, err)) return;
+  }
+  int yes = 1;
+#ifdef _WIN32
+  setsockopt(static_cast<SOCKET>(sock_), SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&yes), sizeof yes);
+#else
+  setsockopt(static_cast<int>(sock_), SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
+#endif
+}
+
 bool UdpSocket::sendTo(const std::string& host, uint16_t port, const std::vector<uint8_t>& data) {
   if (sock_ == kInvalid) {
     std::string err;

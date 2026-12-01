@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M5**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, and a REST / WebSocket API with a web remote and an MCP server. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M6**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, and advanced output (projector warping and blending, LED pixel mapping). See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 50 unit tests |
+| `palantir_tests` | 57 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -138,6 +138,19 @@ Palantir serves an API and a web remote on **http://127.0.0.1:8080/**. The Contr
 | Live updates | WebSocket `ws://127.0.0.1:8080/api/v1/ws`. It sends `{"type":"state",...}` on every change and `{"type":"beat",...}` on every beat. |
 | AI assistants (MCP) | Add `palantir_mcp.exe` as a stdio MCP server (`--port 8080` if you changed it). It offers 20 tools, such as `get_state`, `trigger_clip`, `modulate_param`, `add_effect`, and `get_snapshot`. |
 
+### Advanced output: projectors, warping, LEDs
+
+Click **Output setup** in the toolbar.
+
+| Task | How |
+|---|---|
+| Edge-blend several projectors | Start from *3-projector blend* (20% overlaps), then set each screen's *Output to* a monitor. Soft edges are corrected for the projector's gamma, so overlaps add up to even brightness. |
+| Map onto a surface | Add a screen and a slice. Drag the slice's input corners on the composition, then drag the warp points on the screen preview. Raise *Warp grid* for more points, and tick *Smooth warp* for curved surfaces. |
+| Send one layer somewhere else | Set a slice's *Source* to a layer. Its opacity still applies. |
+| Drive an LED strip | Click *+ LED strip*, pick Art-Net or sACN, then set host, universe, start channel, pixel count, and colour order. Drag the strip's ends on the composition. 170 pixels fit in a universe, and longer strips continue in the next one. |
+
+The setup is saved in the composition. Scripts can read and write it at `GET/PUT /api/v1/output`.
+
 ### Editing
 
 | Action | How |
@@ -167,6 +180,7 @@ Palantir serves an API and a web remote on **http://127.0.0.1:8080/**. The Contr
 | `file.palantir` | Open a composition at startup |
 | `--record out.mov` / `--spout-out` | Start recording / Spout output at startup |
 | `--http-port N` / `--http-host ADDR` / `--no-http` | API server settings |
+| `--output-preset blend3` / `--output-editor` / `--capture-screens PREFIX` | Test helpers for advanced output |
 | `--trigger-column-at N:FRAME` / `--control-tab` | Test helpers: trigger column N at frame FRAME / open the Control tab |
 
 ## Tests

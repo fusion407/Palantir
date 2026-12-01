@@ -8,6 +8,8 @@
 #pragma once
 
 #include <filesystem>
+
+#include <nlohmann/json_fwd.hpp>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,10 @@ struct CompositionFile {
   Composition comp;
   double bpm = 120;
 };
+
+// Advanced-output setup <-> JSON (also used by the REST API).
+nlohmann::json outputToJson(const OutputSetup& o);
+OutputSetup outputFromJson(const nlohmann::json& j);
 
 bool saveComposition(const CompositionFile& f, const std::filesystem::path& path, std::string& error);
 // `warnings` lists recoverable problems (missing media, unknown fields).

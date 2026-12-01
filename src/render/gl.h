@@ -50,6 +50,10 @@ constexpr GLenum GL_UNPACK_ALIGNMENT = 0x0CF5;
 constexpr GLenum GL_PACK_ALIGNMENT = 0x0D05;
 constexpr GLenum GL_BLEND = 0x0BE2;
 constexpr GLenum GL_SCISSOR_TEST = 0x0C11;
+constexpr GLenum GL_ARRAY_BUFFER = 0x8892;
+constexpr GLenum GL_DYNAMIC_DRAW = 0x88E8;
+constexpr GLenum GL_FLOAT = 0x1406;
+constexpr GLenum GL_ONE = 1;
 
 // name, return type, params
 #define PALANTIR_GL_FUNCS(X)                                                        \
@@ -96,7 +100,14 @@ constexpr GLenum GL_SCISSOR_TEST = 0x0C11;
   X(glDeleteFramebuffers, void, (GLsizei, const GLuint*))                          \
   X(glBindFramebuffer, void, (GLenum, GLuint))                                     \
   X(glFramebufferTexture2D, void, (GLenum, GLenum, GLenum, GLuint, GLint))         \
-  X(glCheckFramebufferStatus, GLenum, (GLenum))
+  X(glCheckFramebufferStatus, GLenum, (GLenum))                                   \
+  X(glGenBuffers, void, (GLsizei, GLuint*))                                        \
+  X(glDeleteBuffers, void, (GLsizei, const GLuint*))                               \
+  X(glBindBuffer, void, (GLenum, GLuint))                                          \
+  X(glBufferData, void, (GLenum, std::ptrdiff_t, const void*, GLenum))             \
+  X(glVertexAttribPointer, void, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void*)) \
+  X(glEnableVertexAttribArray, void, (GLuint))                                     \
+  X(glBlendFunc, void, (GLenum, GLenum))
 
 namespace gl {
 #define PALANTIR_GL_DECLARE(name, ret, params) extern ret(PALANTIR_GLAPI* name) params;

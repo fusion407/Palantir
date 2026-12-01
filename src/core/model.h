@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/isf_meta.h"
+#include "core/output.h"
 #include "core/param.h"
 
 namespace palantir::core {
@@ -101,6 +102,7 @@ struct Composition {
   std::vector<Layer> layers;  // index 0 = bottom layer
   std::vector<Column> columns;
   std::vector<Effect> effects;
+  OutputSetup output;  // advanced output: screens/slices and LED fixtures (empty = plain output window)
   uint64_t nextId = 1;
 
   uint64_t newId() { return nextId++; }

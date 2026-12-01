@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "core/paths.h"
+#include "core/serialize.h"
 
 namespace palantir::api {
 namespace {
@@ -432,6 +433,13 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
       }
     }
 
+    // --- advanced output ---
+    if (rest == "output" && m == "GET") return ok(outputToJson(comp.output));
+    if (rest == "output" && m == "PUT") {
+      ctx.apply(cmd::SetOutput{outputFromJson(parseBody(req))});
+      return ok(outputToJson(ctx.engine->composition().output));
+    }
+
     // --- library & output ---
     if (rest == "library" && m == "GET") {
       json arr = json::array();
@@ -489,6 +497,8 @@ std::string openApiJson() {
       {"put", "/effects/{id}", "Bypass an effect.", R"({"bypassed":true})"},
       {"post", "/effects/{id}/move", "Move an effect within its chain.", R"({"delta":-1})"},
       {"delete", "/effects/{id}", "Remove an effect.", nullptr},
+      {"get", "/output", "Advanced output: screens, slices (input rect, warp grid, soft edges) and LED fixtures.", nullptr},
+      {"put", "/output", "Replace the advanced output setup (same shape as GET).", R"({"screens":[{"name":"Left","width":1920,"height":1080,"slices":[{"input":[0,0,0.55,1],"grid":[1,1],"softEdge":{"right":0.1}}]}],"fixtures":[]})"},
       {"get", "/library", "Available generators, effects, movies, FFGL plugins and Spout senders.", nullptr},
       {"get", "/output.jpg", "Snapshot of the output (?width=640).", nullptr},
       {"get", "/status", "Frame rate and engine revision.", nullptr},

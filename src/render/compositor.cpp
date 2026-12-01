@@ -98,6 +98,40 @@ uniform sampler2D wet;
 uniform float amount;
 void main() { color = mix(texture(dry, uv), texture(wet, uv), amount); })";
 
+// Slice: warped mesh sampling an input rect of a source, with soft edges.
+constexpr const char* kSliceVS = R"(#version 410 core
+layout(location = 0) in vec2 pos;
+layout(location = 1) in vec2 uv;
+out vec2 vuv;
+void main() { vuv = uv; gl_Position = vec4(pos, 0.0, 1.0); })";
+
+constexpr const char* kSliceFS = R"(#version 410 core
+in vec2 vuv;
+out vec4 color;
+uniform sampler2D src;
+uniform vec4 inRect;   // x, y, w, h (top-left origin)
+uniform vec4 edge;     // left, right, top, bottom widths
+uniform vec2 curve;    // power, gamma
+uniform float gain;
+uniform int straight;  // layer images carry straight alpha
+float ramp(float x) {
+  x = clamp(x, 0.0, 1.0);
+  float a = pow(x, curve.x), b = pow(1.0 - x, curve.x);
+  return a + b > 0.0 ? a / (a + b) : 1.0;
+}
+void main() {
+  vec2 c = inRect.xy + vuv * inRect.zw;
+  vec4 s = texture(src, vec2(c.x, 1.0 - c.y));
+  vec3 rgb = straight == 1 ? s.rgb * s.a : s.rgb;
+  float f = 1.0;
+  if (edge.x > 0.0) f *= ramp(vuv.x / edge.x);
+  if (edge.y > 0.0) f *= ramp((1.0 - vuv.x) / edge.y);
+  if (edge.z > 0.0) f *= ramp(vuv.y / edge.z);
+  if (edge.w > 0.0) f *= ramp((1.0 - vuv.y) / edge.w);
+  f = pow(f, 1.0 / max(curve.y, 0.1));
+  color = vec4(rgb * f * gain, 1.0);
+})";
+
 GLuint compileStage(GLenum stage, const char* src, std::string& err) {
   GLuint s = gl::glCreateShader(stage);
   gl::glShaderSource(s, 1, &src, nullptr);
@@ -114,8 +148,8 @@ GLuint compileStage(GLenum stage, const char* src, std::string& err) {
   return s;
 }
 
-GLuint makeProgram(const char* fs, std::string& err) {
-  GLuint v = compileStage(GL_VERTEX_SHADER, kFullscreenVS, err);
+GLuint makeProgram(const char* fs, std::string& err, const char* vs = kFullscreenVS) {
+  GLuint v = compileStage(GL_VERTEX_SHADER, vs, err);
   if (!v) return 0;
   GLuint f = compileStage(GL_FRAGMENT_SHADER, fs, err);
   if (!f) { gl::glDeleteShader(v); return 0; }
@@ -189,6 +223,17 @@ bool Compositor::init(std::string& error) {
     if (!*p.prog) { error = std::string(p.name) + " shader: " + error; return false; }
   }
   gl::glGenVertexArrays(1, &vao_);
+  sliceProg_ = makeProgram(kSliceFS, error, kSliceVS);
+  if (!sliceProg_) { error = "slice shader: " + error; return false; }
+  gl::glGenVertexArrays(1, &sliceVao_);
+  gl::glGenBuffers(1, &sliceVbo_);
+  gl::glBindVertexArray(sliceVao_);
+  gl::glBindBuffer(GL_ARRAY_BUFFER, sliceVbo_);
+  gl::glVertexAttribPointer(0, 2, GL_FLOAT, 0, 4 * sizeof(float), nullptr);
+  gl::glVertexAttribPointer(1, 2, GL_FLOAT, 0, 4 * sizeof(float), reinterpret_cast<const void*>(2 * sizeof(float)));
+  gl::glEnableVertexAttribArray(0);
+  gl::glEnableVertexAttribArray(1);
+  gl::glBindVertexArray(0);
   return true;
 }
 
@@ -201,8 +246,12 @@ void Compositor::shutdown() {
   clips_.clear();
   for (auto& [id, e] : effects_) if (e.isf) isf::destroy(*e.isf);
   effects_.clear();
-  for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_}) t->destroy();
-  for (GLuint p : {movieProg_, blendProg_, masterProg_, blitProg_, mixProg_}) if (p) gl::glDeleteProgram(p);
+  for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_, &ledRT_}) t->destroy();
+  for (auto& t : screens_) t.destroy();
+  for (auto& [i, t] : layerOut_) t.destroy();
+  for (GLuint p : {movieProg_, blendProg_, masterProg_, blitProg_, mixProg_, sliceProg_}) if (p) gl::glDeleteProgram(p);
+  if (sliceVao_) gl::glDeleteVertexArrays(1, &sliceVao_);
+  if (sliceVbo_) gl::glDeleteBuffers(1, &sliceVbo_);
   if (vao_) gl::glDeleteVertexArrays(1, &vao_);
 }
 
@@ -417,8 +466,20 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
   clearTarget(compA_);
   RenderTarget* src = &compA_;
   RenderTarget* dst = &compB_;
+  routed_.assign(comp.layers.size(), false);
+  for (auto& sc : comp.output.screens)
+    for (auto& sl : sc.slices)
+      if (sc.enabled && sl.enabled && sl.sourceLayer >= 0 && sl.sourceLayer < static_cast<int>(routed_.size()))
+        routed_[static_cast<size_t>(sl.sourceLayer)] = true;
+  for (size_t i = 0; i < routed_.size(); ++i) {
+    if (!routed_[i]) continue;
+    RenderTarget& t = layerOut_[static_cast<int>(i)];
+    if (t.w != comp.width || t.h != comp.height) { t.destroy(); t.create(comp.width, comp.height); }
+    clearTarget(t);
+  }
 
-  for (const auto& layer : comp.layers) {
+  for (size_t layerIndex = 0; layerIndex < comp.layers.size(); ++layerIndex) {
+    const auto& layer = comp.layers[layerIndex];
     const float opacity = core::evaluate1(layer.opacity, mod_);
     if (layer.bypassed || layer.activeColumn < 0 || opacity <= 0.f) continue;
     const auto& slot = layer.clips[static_cast<size_t>(layer.activeColumn)];
@@ -448,6 +509,7 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
       cur = out;
     }
     cur = applyChain(layer.effects, pool, cur, now);
+    if (routed_[layerIndex]) mixInto(pool[cur]->tex, pool[cur]->tex, 0.f, layerOut_[static_cast<int>(layerIndex)]);
 
     bindTarget(*dst);
     gl::glUseProgram(blendProg_);
@@ -552,6 +614,107 @@ void Compositor::drawTexture(GLuint tex, GLuint vao, int vw, int vh, bool fit, i
   else gl::glUniform2f(gl::glGetUniformLocation(blitProg_, "fitScale"), 1.f, 1.f);
   gl::glBindVertexArray(vao);
   gl::glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+void Compositor::drawSlice(const core::Slice& sl, GLuint source, bool straightAlpha, float gain) {
+  // Tessellate the warp grid: 8 sub-quads per cell edge keeps bilinear/smooth warps curved.
+  const int sub = 8;
+  const int nu = sl.gridCols * sub, nv = sl.gridRows * sub;
+  sliceVerts_.clear();
+  sliceVerts_.reserve(static_cast<size_t>(nu) * nv * 6 * 4);
+  auto vert = [&](int i, int j) {
+    const float u = static_cast<float>(i) / nu, v = static_cast<float>(j) / nv;
+    const core::Vec2 p = core::warpPoint(sl, u, v);
+    sliceVerts_.insert(sliceVerts_.end(), {p.x * 2.f - 1.f, 1.f - p.y * 2.f, u, v});
+  };
+  for (int j = 0; j < nv; ++j)
+    for (int i = 0; i < nu; ++i) {
+      vert(i, j); vert(i + 1, j); vert(i + 1, j + 1);
+      vert(i, j); vert(i + 1, j + 1); vert(i, j + 1);
+    }
+  gl::glUseProgram(sliceProg_);
+  gl::glActiveTexture(GL_TEXTURE0);
+  gl::glBindTexture(GL_TEXTURE_2D, source);
+  gl::glUniform1i(gl::glGetUniformLocation(sliceProg_, "src"), 0);
+  gl::glUniform4f(gl::glGetUniformLocation(sliceProg_, "inRect"), sl.inX, sl.inY, sl.inW, sl.inH);
+  gl::glUniform4f(gl::glGetUniformLocation(sliceProg_, "edge"), sl.edge.left, sl.edge.right, sl.edge.top, sl.edge.bottom);
+  gl::glUniform2f(gl::glGetUniformLocation(sliceProg_, "curve"), sl.edge.power, sl.edge.gamma);
+  gl::glUniform1f(gl::glGetUniformLocation(sliceProg_, "gain"), gain);
+  gl::glUniform1i(gl::glGetUniformLocation(sliceProg_, "straight"), straightAlpha ? 1 : 0);
+  gl::glBindVertexArray(sliceVao_);
+  gl::glBindBuffer(GL_ARRAY_BUFFER, sliceVbo_);
+  gl::glBufferData(GL_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(sliceVerts_.size() * sizeof(float)), sliceVerts_.data(), GL_DYNAMIC_DRAW);
+  gl::glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(sliceVerts_.size() / 4));
+  gl::glBindVertexArray(0);
+}
+
+void Compositor::renderOutputs(const core::Composition& comp) {
+  const auto& screens = comp.output.screens;
+  while (screens_.size() > screens.size()) { screens_.back().destroy(); screens_.pop_back(); }
+  screens_.resize(screens.size());
+  for (size_t i = 0; i < screens.size(); ++i) {
+    const core::Screen& sc = screens[i];
+    RenderTarget& t = screens_[i];
+    if (t.w != sc.width || t.h != sc.height) { t.destroy(); t.create(sc.width, sc.height); }
+    clearTarget(t);  // transparent black; output windows show it on black
+    if (!sc.enabled) continue;
+    gl::glEnable(GL_BLEND);
+    gl::glBlendFunc(GL_ONE, GL_ONE);  // overlapping slices in one screen add up (soft edges sum to 1)
+    for (const auto& sl : sc.slices) {
+      if (!sl.enabled) continue;
+      if (sl.sourceLayer >= 0) {
+        auto it = layerOut_.find(sl.sourceLayer);
+        if (sl.sourceLayer >= static_cast<int>(comp.layers.size()) || it == layerOut_.end()) continue;
+        const float opacity = core::evaluate1(comp.layers[static_cast<size_t>(sl.sourceLayer)].opacity, mod_);
+        drawSlice(sl, it->second.tex, true, sl.brightness * opacity);
+      } else {
+        drawSlice(sl, final_.tex, false, sl.brightness);
+      }
+    }
+    gl::glDisable(GL_BLEND);
+  }
+  gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+bool Compositor::readScreenRGBA(size_t i, std::vector<unsigned char>& rgba) {
+  if (i >= screens_.size() || !screens_[i].fbo) return false;
+  const RenderTarget& t = screens_[i];
+  rgba.resize(static_cast<size_t>(t.w) * t.h * 4);
+  gl::glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+  gl::glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  gl::glReadPixels(0, 0, t.w, t.h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+  gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  return true;
+}
+
+void Compositor::sampleFinal(const std::vector<core::Vec2>& points, std::vector<uint8_t>& rgb) {
+  rgb.assign(points.size() * 3, 0);
+  if (!final_.tex) return;
+  // Read a small downscaled copy once per frame, then sample on the CPU.
+  constexpr int kW = 384, kH = 216;
+  if (ledReadAt_ != lastNow_) {
+    if (!ledRT_.tex) ledRT_.create(kW, kH);
+    bindTarget(ledRT_);
+    gl::glUseProgram(blitProg_);
+    gl::glActiveTexture(GL_TEXTURE0);
+    gl::glBindTexture(GL_TEXTURE_2D, final_.tex);
+    gl::glUniform1i(gl::glGetUniformLocation(blitProg_, "tex"), 0);
+    gl::glUniform2f(gl::glGetUniformLocation(blitProg_, "fitScale"), 1.f, 1.f);
+    drawFullscreen();
+    ledPixels_.resize(static_cast<size_t>(kW) * kH * 4);
+    gl::glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    gl::glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, ledPixels_.data());
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    ledReadAt_ = lastNow_;
+  }
+  for (size_t i = 0; i < points.size(); ++i) {
+    const int x = std::clamp(static_cast<int>(points[i].x * kW), 0, kW - 1);
+    const int y = std::clamp(static_cast<int>((1.f - points[i].y) * kH), 0, kH - 1);  // GL rows are bottom-up
+    const unsigned char* p = &ledPixels_[(static_cast<size_t>(y) * kW + x) * 4];
+    rgb[i * 3] = p[0];
+    rgb[i * 3 + 1] = p[1];
+    rgb[i * 3 + 2] = p[2];
+  }
 }
 
 bool Compositor::readFinalRGBA(std::vector<unsigned char>& rgba) {

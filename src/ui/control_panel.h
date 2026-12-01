@@ -74,6 +74,8 @@ struct AppState {
   std::array<float, 48> spectrum{};
   ControlState control;
   bool openControlTab = false;  // select the Control tab on the next frame
+  bool showOutputEditor = false;
+  uint64_t dmxPackets = 0;
 };
 
 class ControlPanel {
@@ -101,6 +103,7 @@ class ControlPanel {
   void drawEffects(const core::Engine& engine, render::Compositor& rc, const core::Target& target,
                    const core::ModContext& mod, std::vector<core::Command>& out);
   void dropEffectTarget(const core::Target& target, std::vector<core::Command>& out);
+  void drawOutputEditor(const core::Engine& engine, render::Compositor& rc, AppState& app, std::vector<core::Command>& out);
   void drawParamRow(const core::Param& p, const core::ModContext& mod, std::vector<core::Command>& out);
   // In learn mode, arms `a` and returns true (the click must not perform the action).
   bool learnClick(const control::Action& a);
@@ -114,6 +117,10 @@ class ControlPanel {
   control::Router* router_ = nullptr;
   std::map<uint64_t, std::string> paths_;  // param id -> address, refreshed each frame
   char presetName_[64] = "my-controller";
+  // Advanced output editor state.
+  core::OutputSetup edit_;
+  bool editing_ = false;
+  int selScreen_ = 0, selSlice_ = 0, selFixture_ = 0, dragIn_ = -1, dragOut_ = -1;
 };
 
 // Draws one parameter row (value + modulation source). Exposed for reuse.

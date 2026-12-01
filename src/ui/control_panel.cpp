@@ -301,6 +301,7 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
   ImGui::EndChild();
 
   ImGui::End();
+  drawOutputEditor(engine, rc, app, out);
 }
 
 void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, std::vector<Command>& out) {
@@ -336,6 +337,9 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Trigger the next column");
   ImGui::SameLine();
   if (ImGui::Button("Composition")) selection_ = Target::composition();
+  ImGui::SameLine();
+  if (ImGui::Button("Output setup")) app.showOutputEditor = !app.showOutputEditor;
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Screens, slices, warping, soft-edge blending and LED pixel mapping");
   if (router_) {
     ImGui::SameLine();
     const bool on = router_->learnMode;
@@ -899,6 +903,237 @@ void ControlPanel::drawControl(const Engine& engine, ControlState& cs) {
   }
   ImGui::TextDisabled("Folder: %s", cs.presetDir.string().c_str());
   ImGui::EndChild();
+}
+
+// ---- advanced output editor ---------------------------------------------------------------
+
+namespace {
+
+// Draws `tex` (GL bottom-up) in a w×h box and returns its top-left; handles drag of points.
+// Points are normalized, top-left origin. Returns the index of a point being dragged, or -1.
+int pointCanvas(const char* id, GLuint tex, ImVec2 size, std::vector<Vec2*> points, ImU32 color, int& active) {
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(0, 0, 0, 255));
+  if (tex) dl->AddImage(texId(tex), p0, ImVec2(p0.x + size.x, p0.y + size.y), ImVec2(0, 1), ImVec2(1, 0));
+  ImGui::InvisibleButton(id, size);
+  const bool hovered = ImGui::IsItemHovered();
+  const ImVec2 m = ImGui::GetIO().MousePos;
+  if (ImGui::IsItemActivated()) {
+    active = -1;
+    float best = 12.f * 12.f;
+    for (size_t i = 0; i < points.size(); ++i) {
+      const float dx = p0.x + points[i]->x * size.x - m.x, dy = p0.y + points[i]->y * size.y - m.y;
+      if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; active = static_cast<int>(i); }
+    }
+  }
+  int dragging = -1;
+  if (ImGui::IsItemActive() && active >= 0 && active < static_cast<int>(points.size())) {
+    points[static_cast<size_t>(active)]->x = std::clamp((m.x - p0.x) / size.x, -0.5f, 1.5f);
+    points[static_cast<size_t>(active)]->y = std::clamp((m.y - p0.y) / size.y, -0.5f, 1.5f);
+    dragging = active;
+  }
+  if (!ImGui::IsItemActive()) active = -1;
+  for (size_t i = 0; i < points.size(); ++i) {
+    const ImVec2 c(p0.x + points[i]->x * size.x, p0.y + points[i]->y * size.y);
+    dl->AddCircleFilled(c, static_cast<int>(i) == active ? 6.f : 4.5f, color);
+    dl->AddCircle(c, 6.f, IM_COL32(0, 0, 0, 200));
+  }
+  (void)hovered;
+  return dragging;
+}
+
+}  // namespace
+
+void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc, AppState& app, std::vector<Command>& out) {
+  if (!app.showOutputEditor) return;
+  const Composition& comp = engine.composition();
+  // Work on a copy; while nothing is being dragged it follows the engine (undo, API edits).
+  if (!editing_) edit_ = comp.output;
+  OutputSetup before = edit_;
+  editing_ = false;
+
+  ImGui::SetNextWindowSize(ImVec2(980, 640), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowBgAlpha(1.f);
+  if (!ImGui::Begin("Advanced output", &app.showOutputEditor)) { ImGui::End(); return; }
+
+  // Presets.
+  if (ImGui::Button("3-projector blend")) { edit_.screens = makeProjectorBlend(3, 0.2f, 1920, 1080).screens; selScreen_ = 0; selSlice_ = 0; }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Three projectors side by side with 20%% soft-edged overlaps (replaces the screens)");
+  ImGui::SameLine();
+  if (ImGui::Button("+ Screen")) {
+    Screen sc;
+    sc.name = "Screen " + std::to_string(edit_.screens.size() + 1);
+    Slice sl;
+    resetWarp(sl, 1, 1);
+    sc.slices.push_back(sl);
+    edit_.screens.push_back(sc);
+    selScreen_ = static_cast<int>(edit_.screens.size()) - 1;
+    selSlice_ = 0;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("+ LED strip")) { LedFixture f; f.name = "LED strip " + std::to_string(edit_.fixtures.size() + 1); edit_.fixtures.push_back(f); selFixture_ = static_cast<int>(edit_.fixtures.size()) - 1; }
+  ImGui::SameLine();
+  ImGui::BeginDisabled(edit_.empty());
+  if (ImGui::Button("Clear all")) { edit_ = {}; selScreen_ = selSlice_ = selFixture_ = 0; }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  ImGui::TextDisabled("  %s   DMX packets sent: %llu", edit_.screens.empty() ? "No screens: the output window shows the composition." : "",
+                      static_cast<unsigned long long>(app.dmxPackets));
+
+  selScreen_ = std::clamp(selScreen_, 0, std::max(0, static_cast<int>(edit_.screens.size()) - 1));
+  Screen* sc = edit_.screens.empty() ? nullptr : &edit_.screens[static_cast<size_t>(selScreen_)];
+  if (sc) selSlice_ = std::clamp(selSlice_, 0, std::max(0, static_cast<int>(sc->slices.size()) - 1));
+  Slice* sl = sc && !sc->slices.empty() ? &sc->slices[static_cast<size_t>(selSlice_)] : nullptr;
+  selFixture_ = std::clamp(selFixture_, 0, std::max(0, static_cast<int>(edit_.fixtures.size()) - 1));
+  LedFixture* fx = edit_.fixtures.empty() ? nullptr : &edit_.fixtures[static_cast<size_t>(selFixture_)];
+
+  // Left: lists and settings.
+  ImGui::BeginChild("outlist", ImVec2(300, 0), ImGuiChildFlags_Borders);
+  ImGui::SeparatorText("Screens");
+  for (int i = 0; i < static_cast<int>(edit_.screens.size()); ++i) {
+    ImGui::PushID(i);
+    if (ImGui::Selectable(edit_.screens[static_cast<size_t>(i)].name.c_str(), i == selScreen_)) { selScreen_ = i; selSlice_ = 0; }
+    ImGui::PopID();
+  }
+  if (sc) {
+    char name[64];
+    std::snprintf(name, sizeof name, "%s", sc->name.c_str());
+    if (ImGui::InputText("Name##sc", name, sizeof name)) sc->name = name;
+    ImGui::Checkbox("Enabled##sc", &sc->enabled);
+    int size[2] = {sc->width, sc->height};
+    if (ImGui::InputInt2("Size", size)) { sc->width = std::clamp(size[0], 16, 8192); sc->height = std::clamp(size[1], 16, 8192); }
+    const std::string mon = sc->monitor < 0 ? "Window" : (sc->monitor < static_cast<int>(app.monitorNames.size()) ? app.monitorNames[static_cast<size_t>(sc->monitor)] : "Monitor " + std::to_string(sc->monitor + 1));
+    if (ImGui::BeginCombo("Output to", mon.c_str())) {
+      if (ImGui::Selectable("Window", sc->monitor < 0)) sc->monitor = -1;
+      for (int m = 0; m < static_cast<int>(app.monitorNames.size()); ++m)
+        if (ImGui::Selectable(app.monitorNames[static_cast<size_t>(m)].c_str(), m == sc->monitor)) sc->monitor = m;
+      ImGui::EndCombo();
+    }
+    if (ImGui::SmallButton("Remove screen")) { edit_.screens.erase(edit_.screens.begin() + selScreen_); sc = nullptr; sl = nullptr; }
+  }
+  if (sc) {
+    ImGui::SeparatorText("Slices");
+    for (int i = 0; i < static_cast<int>(sc->slices.size()); ++i) {
+      ImGui::PushID(100 + i);
+      if (ImGui::Selectable(sc->slices[static_cast<size_t>(i)].name.c_str(), i == selSlice_)) selSlice_ = i;
+      ImGui::PopID();
+    }
+    if (ImGui::SmallButton("+ Slice")) {
+      Slice n;
+      n.name = "Slice " + std::to_string(sc->slices.size() + 1);
+      resetWarp(n, 1, 1, {0.25f, 0.25f}, {0.75f, 0.75f});
+      sc->slices.push_back(n);
+      selSlice_ = static_cast<int>(sc->slices.size()) - 1;
+      sl = &sc->slices.back();
+    }
+    if (sl) {
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Remove slice")) { sc->slices.erase(sc->slices.begin() + selSlice_); sl = nullptr; }
+    }
+  }
+  if (sl) {
+    ImGui::Checkbox("Enabled##sl", &sl->enabled);
+    const std::string src = sl->sourceLayer < 0 ? "Composition" : "Layer " + std::to_string(sl->sourceLayer + 1);
+    if (ImGui::BeginCombo("Source", src.c_str())) {
+      if (ImGui::Selectable("Composition", sl->sourceLayer < 0)) sl->sourceLayer = -1;
+      for (int l = 0; l < static_cast<int>(comp.layers.size()); ++l)
+        if (ImGui::Selectable(comp.layers[static_cast<size_t>(l)].name.c_str(), l == sl->sourceLayer)) sl->sourceLayer = l;
+      ImGui::EndCombo();
+    }
+    float in[4] = {sl->inX, sl->inY, sl->inW, sl->inH};
+    if (ImGui::DragFloat4("Input x y w h", in, 0.002f, 0.f, 1.f, "%.3f")) { sl->inX = in[0]; sl->inY = in[1]; sl->inW = std::max(0.01f, in[2]); sl->inH = std::max(0.01f, in[3]); }
+    int grid[2] = {sl->gridCols, sl->gridRows};
+    if (ImGui::SliderInt2("Warp grid", grid, 1, 8)) resetWarp(*sl, grid[0], grid[1]);
+    ImGui::Checkbox("Smooth warp", &sl->smooth);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Reset warp")) resetWarp(*sl, sl->gridCols, sl->gridRows);
+    ImGui::SliderFloat("Brightness", &sl->brightness, 0.f, 2.f, "%.2f");
+    float e4[4] = {sl->edge.left, sl->edge.right, sl->edge.top, sl->edge.bottom};
+    if (ImGui::SliderFloat4("Soft edge L R T B", e4, 0.f, 0.5f, "%.2f")) { sl->edge.left = e4[0]; sl->edge.right = e4[1]; sl->edge.top = e4[2]; sl->edge.bottom = e4[3]; }
+    ImGui::SliderFloat("Edge curve", &sl->edge.power, 1.f, 4.f, "%.2f");
+    ImGui::SliderFloat("Projector gamma", &sl->edge.gamma, 1.f, 3.f, "%.2f");
+  }
+  ImGui::SeparatorText("LED fixtures");
+  for (int i = 0; i < static_cast<int>(edit_.fixtures.size()); ++i) {
+    ImGui::PushID(200 + i);
+    if (ImGui::Selectable(edit_.fixtures[static_cast<size_t>(i)].name.c_str(), i == selFixture_)) selFixture_ = i;
+    ImGui::PopID();
+  }
+  if (fx) {
+    ImGui::Checkbox("Enabled##fx", &fx->enabled);
+    int proto = static_cast<int>(fx->protocol);
+    if (ImGui::Combo("Protocol", &proto, "Art-Net\0sACN (E1.31)\0")) fx->protocol = static_cast<DmxProtocol>(proto);
+    char host[64];
+    std::snprintf(host, sizeof host, "%s", fx->host.c_str());
+    if (ImGui::InputText("Host", host, sizeof host)) fx->host = host;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Node IP. Art-Net: 255.255.255.255 broadcasts. sACN: leave empty for multicast.");
+    ImGui::InputInt("Universe", &fx->universe);
+    ImGui::InputInt("Start channel", &fx->startChannel);
+    ImGui::InputInt("Pixels", &fx->pixels);
+    fx->universe = std::clamp(fx->universe, 0, 32767);
+    fx->startChannel = std::clamp(fx->startChannel, 1, 510);
+    fx->pixels = std::clamp(fx->pixels, 0, 170 * 64);
+    int order = static_cast<int>(fx->order);
+    if (ImGui::Combo("Colour order", &order, "RGB\0GRB\0BRG\0RBG\0GBR\0BGR\0")) fx->order = static_cast<ColorOrder>(order);
+    ImGui::SliderFloat("Brightness##fx", &fx->brightness, 0.f, 1.f, "%.2f");
+    if (ImGui::SmallButton("Remove fixture")) { edit_.fixtures.erase(edit_.fixtures.begin() + selFixture_); fx = nullptr; }
+  }
+  ImGui::EndChild();
+  ImGui::SameLine();
+
+  // Right: input canvas (composition + input rect + LED lines) over output canvas (screen + warp points).
+  ImGui::BeginChild("outcanvas", ImVec2(0, 0));
+  const float avail = ImGui::GetContentRegionAvail().x;
+  const float cw = std::min(avail, 560.f), chh = cw * comp.height / std::max(1, comp.width);
+  ImGui::TextDisabled("Input: the composition. Drag the slice's input corners and the LED strip ends.");
+  std::vector<Vec2*> inPts;
+  Vec2 inA, inB;
+  if (sl) { inA = {sl->inX, sl->inY}; inB = {sl->inX + sl->inW, sl->inY + sl->inH}; inPts = {&inA, &inB}; }
+  if (fx) { inPts.push_back(&fx->from); inPts.push_back(&fx->to); }
+  const ImVec2 inOrigin = ImGui::GetCursorScreenPos();
+  if (pointCanvas("##incanvas", rc.finalTexture(), ImVec2(cw, chh), inPts, IM_COL32(255, 179, 71, 255), dragIn_) >= 0) editing_ = true;
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  auto toIn = [&](Vec2 p) { return ImVec2(inOrigin.x + p.x * cw, inOrigin.y + p.y * chh); };
+  if (sl) {
+    inA.x = std::clamp(inA.x, 0.f, 1.f); inA.y = std::clamp(inA.y, 0.f, 1.f);
+    inB.x = std::clamp(inB.x, inA.x + 0.01f, 1.f); inB.y = std::clamp(inB.y, inA.y + 0.01f, 1.f);
+    sl->inX = inA.x; sl->inY = inA.y; sl->inW = inB.x - inA.x; sl->inH = inB.y - inA.y;
+    dl->AddRect(toIn(inA), toIn(inB), IM_COL32(255, 179, 71, 255), 0.f, 0, 2.f);
+  }
+  for (auto& f : edit_.fixtures) {
+    if (!f.enabled) continue;
+    dl->AddLine(toIn(f.from), toIn(f.to), IM_COL32(255, 95, 168, 255), 2.f);
+    for (auto& p : fixturePoints(f)) dl->AddCircleFilled(toIn(p), 1.5f, IM_COL32(255, 255, 255, 200));
+  }
+
+  if (sc && sl) {
+    const float ow = std::min(avail, 560.f), oh = ow * sc->height / std::max(1, sc->width);
+    ImGui::TextDisabled("Output: %s. Drag the warp points; grid lines show the mapped slice.", sc->name.c_str());
+    std::vector<Vec2*> warp;
+    for (auto& p : sl->points) warp.push_back(&p);
+    const ImVec2 outOrigin = ImGui::GetCursorScreenPos();
+    if (pointCanvas("##outcanvas", rc.screenTexture(static_cast<size_t>(selScreen_)), ImVec2(ow, oh), warp, IM_COL32(120, 200, 255, 255), dragOut_) >= 0)
+      editing_ = true;
+    auto toOut = [&](Vec2 p) { return ImVec2(outOrigin.x + p.x * ow, outOrigin.y + p.y * oh); };
+    const int steps = 16;
+    for (int i = 0; i <= sl->gridCols * 2; ++i) {  // a few iso-lines through the warp
+      const float u = static_cast<float>(i) / (sl->gridCols * 2);
+      for (int k = 0; k < steps; ++k)
+        dl->AddLine(toOut(warpPoint(*sl, u, static_cast<float>(k) / steps)), toOut(warpPoint(*sl, u, static_cast<float>(k + 1) / steps)), IM_COL32(120, 200, 255, 120));
+    }
+    for (int j = 0; j <= sl->gridRows * 2; ++j) {
+      const float v = static_cast<float>(j) / (sl->gridRows * 2);
+      for (int k = 0; k < steps; ++k)
+        dl->AddLine(toOut(warpPoint(*sl, static_cast<float>(k) / steps, v)), toOut(warpPoint(*sl, static_cast<float>(k + 1) / steps, v)), IM_COL32(120, 200, 255, 120));
+    }
+  } else if (edit_.screens.empty()) {
+    ImGui::TextWrapped("Add a screen (or use the 3-projector preset) to map the composition onto projectors or displays.");
+  }
+  ImGui::EndChild();
+  ImGui::End();
+
+  if (edit_ != before && edit_ != comp.output) out.push_back(SetOutput{edit_});
 }
 
 }  // namespace palantir::ui

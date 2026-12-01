@@ -61,6 +61,16 @@ class Compositor {
   // `vao` must belong to the current context (VAOs are not shared).
   void drawTexture(GLuint tex, GLuint vao, int viewportW, int viewportH, bool fit, int srcW, int srcH);
   bool readFinalPixels(std::vector<unsigned char>& rgb);
+
+  // Advanced output: renders each screen's slices (call after render()).
+  void renderOutputs(const core::Composition& comp);
+  size_t screenCount() const { return screens_.size(); }
+  GLuint screenTexture(size_t i) const { return i < screens_.size() ? screens_[i].tex : 0; }
+  int screenWidth(size_t i) const { return i < screens_.size() ? screens_[i].w : 0; }
+  int screenHeight(size_t i) const { return i < screens_.size() ? screens_[i].h : 0; }
+  bool readScreenRGBA(size_t i, std::vector<unsigned char>& rgba);
+  // Samples the final composition at normalized (top-left origin) points; 3 bytes each.
+  void sampleFinal(const std::vector<core::Vec2>& points, std::vector<uint8_t>& rgb);
   // Bottom-up RGBA readback of the final frame (for recording).
   bool readFinalRGBA(std::vector<unsigned char>& rgba);
 
@@ -95,13 +105,21 @@ class Compositor {
   // Runs `chain` on rts[cur]; returns the index of the target holding the result.
   int applyChain(const std::vector<core::Effect>& chain, RenderTarget* rts[3], int cur, double now);
   void drawFullscreen();
+  void drawSlice(const core::Slice& slice, GLuint source, bool straightAlpha, float gain);
 
   std::map<uint64_t, ClipRes> clips_;
   std::map<uint64_t, EffectRes> effects_;
   struct PlayState { double pos = 0, lastNow = 0; bool used = false; };
   std::map<std::pair<uint64_t, double>, PlayState> play_;
   std::map<uint64_t, double> layerPlayhead_;
-  RenderTarget compA_, compB_, scratch_, fxA_, fxB_, trans_, final_;
+  RenderTarget compA_, compB_, scratch_, fxA_, fxB_, trans_, final_, ledRT_;
+  std::vector<RenderTarget> screens_;
+  std::map<int, RenderTarget> layerOut_;  // per-layer images for slices that route a single layer
+  std::vector<bool> routed_;              // which layers some slice routes this frame
+  GLuint sliceProg_ = 0, sliceVao_ = 0, sliceVbo_ = 0;
+  std::vector<float> sliceVerts_;
+  std::vector<unsigned char> ledPixels_;
+  double ledReadAt_ = -1;
   GLuint vao_ = 0;
   GLuint movieProg_ = 0, blendProg_ = 0, masterProg_ = 0, blitProg_ = 0, mixProg_ = 0;
   int frameIndex_ = 0;
