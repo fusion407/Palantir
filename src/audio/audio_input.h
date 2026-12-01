@@ -19,16 +19,19 @@ class AudioInput {
 
   // Names of the capture devices (index order is what start() takes).
   static std::vector<std::string> devices();
-  // Opens a capture device (mono, 48 kHz); -1 = the system default. Returns false with `error` on failure.
+  // Opens a capture device (all its channels, 48 kHz); -1 = the system default. Returns false with `error` on failure.
   bool start(std::string& error, int device = -1);
   void stop();
   bool running() const;
   const std::string& deviceName() const;
   float sampleRate() const;
+  int channels() const;  // channels the open device delivers (0 when closed)
+  // Which channel readNew() streams: -1 = all channels mixed, else 0-based. Analysis always uses the mix.
+  void setStreamChannel(int channel);
 
-  // Copies the most recent `count` samples (oldest first) into `out`.
+  // Copies the most recent `count` samples of the mix (oldest first) into `out`.
   void latest(size_t count, std::vector<float>& out) const;
-  // Appends every sample received since the previous call (a gap-free stream for decoders).
+  // Appends every sample of the stream channel received since the previous call (gap-free, for decoders).
   void readNew(std::vector<float>& out);
 
  private:

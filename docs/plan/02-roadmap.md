@@ -210,6 +210,16 @@ Wire-equivalent, in an original design.
   - Live hot reload through the REST API: adding a Param node to a playing clip's file added the param and kept the edited value of the existing one.
 - Not done yet: graph-in-graph (sub-graphs), image file nodes, and zoom on the editor canvas.
 
+### M9 — Timecode chase — ✅ done 2026-12-01
+- ✅ Per clip: *Chase timecode* with a start timecode. The playhead is the incoming LTC minus the start, so the clip follows timecode through jumps and rewinds; before the start it shows its first frame, and without a signal it holds.
+- ✅ `TimecodeClock`: turns decoded frames into a smooth clock. It free-runs between frames, filters the jitter of audio buffers, relocks on jumps, and drops the lock after 0.5 s without a frame.
+- ✅ The audio input opens every channel of the device. Analysis uses the mix; LTC can be read from one chosen channel (*LTC channel*, `--ltc-channel N`).
+- ✅ Saved in composition files; REST `PUT /layers/{n}/clips/{m}/transport` takes `chaseTimecode` and `chaseStart`.
+- ✅ Verified:
+  - 87 unit tests, including the clock (free-run, filtering, dropout, relock) and chase through the engine, files and REST.
+  - Live with synthesized LTC from 01:00:20:00: after chase was turned on over REST with start 01:00:00:00, layer 1's playhead read 29.30 s at timecode 01:00:29:06, while free-running layers read 9.48 s.
+- Not verified: a real multi-channel interface carrying LTC on one channel (no such hardware here).
+
 ### Still open
 | Item | Status |
 |---|---|
@@ -220,7 +230,6 @@ Wire-equivalent, in an original design.
 
 ## Immediate next steps
 1. Decide on Ableton Link (GPL vs. commercial licence), ML model downloads, and the NDI SDK licence.
-2. Clip transport that chases LTC; a per-channel audio input selector for LTC on a dedicated channel.
-3. Try MIDI control and clock on a real controller (APC mini-style template included).
-4. Node graphs: sub-graphs, image file nodes, canvas zoom.
-5. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.
+2. Node graphs: sub-graphs, image file nodes, canvas zoom.
+3. Try MIDI control, MIDI clock and LTC on real hardware (APC mini-style template included).
+4. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.

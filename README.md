@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M8**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock sync, LTC timecode cues, and a node-graph editor for building your own generators and effects. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M9**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock sync, LTC timecode cues and clips that chase timecode, and a node-graph editor for building your own generators and effects. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -77,7 +77,8 @@ The demo grid shows off modulation:
 | Switch sets mid-show | Click the **deck tabs** above the grid. *+ Deck* adds an empty one. Clips keep playing across the switch, shown as `>` on the layer, until you trigger something else. |
 | Isolate a layer | **S** (solo). While any layer is solo, only solo layers show. |
 | Group layers | Layer properties → *Group* → *+ New group*, then add other layers to it. Group opacity and bypass apply to every member. |
-| Run a timecoded show | Control tab → *Read LTC from audio input*. Add cues (*+ Cue* takes the current timecode) that trigger columns as timecode passes them. |
+| Run a timecoded show | Control tab → *Read LTC from audio input*. Add cues (*+ Cue* takes the current timecode) that trigger columns as timecode passes them. If LTC is on one channel of a multi-channel interface, choose it under *LTC channel*. |
+| Lock a clip to timecode | Select the clip → *Chase timecode*, and set the timecode where the clip starts (*Set to current* takes the incoming one). The playhead then follows LTC, including jumps and rewinds; with no signal the clip holds its frame. |
 | Sync to a DJ mixer or DAW | Control tab → *Follow MIDI clock*. MIDI Start resyncs the bar. |
 | Launch on the beat or bar | *Launch quantize*: Off, Beat, or Bar. Pending cells blink until they fire. |
 
@@ -203,6 +204,7 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 | `--http-port N` / `--http-host ADDR` / `--no-http` | API server settings |
 | `--output-preset blend3` / `--output-editor` / `--capture-screens PREFIX` | Test helpers for advanced output |
 | `--fake-ltc HH:MM:SS:FF` | Test helper: decode a synthesized LTC signal starting at that time |
+| `--ltc-channel N` | Read LTC from audio input channel N (1-based; default: all channels mixed) |
 | `--trigger-column-at N:FRAME` / `--control-tab` | Test helpers: trigger column N at frame FRAME / open the Control tab |
 
 ## Tests

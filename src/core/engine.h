@@ -59,7 +59,8 @@ struct SetEffectBypass { uint64_t effect; bool bypassed; };
 struct SetQuantize { Quantize quantize; };
 struct SetClipPlayMode { int layer, column; PlayMode mode; };
 struct SetClipReverse { int layer, column; bool reverse; };
-struct SetCue { int layer, column, slot; double seconds; };  // seconds < 0 clears the cue
+struct SetCue { int layer, column, slot; double seconds; };
+struct SetClipChase { int layer, column; bool enabled; Timecode start; };  // follow LTC from `start`  // seconds < 0 clears the cue
 struct SetLayerTransition { int layer; float seconds; };
 struct SetAutopilot { int layer; Autopilot autopilot; };
 struct SetOutput { OutputSetup output; };
@@ -90,7 +91,7 @@ using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLay
                              cmd::SetLayerCrossfade, cmd::SetCrossfadeCurve, cmd::GroupLayers, cmd::SetLayerGroup,
                              cmd::SetGroupBypass, cmd::RemoveGroup, cmd::AddDeck, cmd::SelectDeck,
                              cmd::RenameDeck, cmd::RemoveDeck, cmd::SetTimecodeCues,
-                             cmd::RefreshSourceParams>;
+                             cmd::RefreshSourceParams, cmd::SetClipChase>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1

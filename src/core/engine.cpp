@@ -454,6 +454,14 @@ bool Engine::apply(const Command& command) {
             c.clipAt(r.layer, r.column)->reverse = r.reverse;
             return true;
           },
+          [&](const cmd::SetClipChase& s) {
+            Clip* clip = c.clipAt(s.layer, s.column);
+            if (!clip || (clip->chaseTimecode == s.enabled && clip->chaseStart == s.start)) return false;
+            pushUndo("");
+            clip->chaseTimecode = s.enabled;
+            clip->chaseStart = s.start;
+            return true;
+          },
           [&](const cmd::SetCue& q) {
             if (!c.clipAt(q.layer, q.column) || q.slot < 0 || q.slot >= kCueSlots) return false;
             pushUndo("");

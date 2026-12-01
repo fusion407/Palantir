@@ -30,6 +30,24 @@ std::vector<int> ltcFrameBits(const Timecode& t);
 // Audio for consecutive frames starting at `start`, at `fps` and `sampleRate` (amplitude ±0.5).
 std::vector<float> encodeLtc(const Timecode& start, int frames, int fps, float sampleRate);
 
+// A smooth clock built from decoded frames. LTC arrives 24-30 times a second
+// and in bursts (audio buffers), so between frames the clock free-runs, and
+// small arrival jitter is filtered out; a chasing playhead then moves evenly.
+class TimecodeClock {
+ public:
+  static constexpr double kDropout = 0.5;  // seconds without a frame before the lock is lost
+  // `t` finished decoding at time `now` (seconds on any steady clock); the frame began 1/fps earlier.
+  void frame(const Timecode& t, double fps, double now);
+  // Current timecode in seconds since 00:00:00:00, or nothing when not locked.
+  std::optional<double> seconds(double now) const;
+  void reset() { locked_ = false; }
+
+ private:
+  bool locked_ = false;
+  double offset_ = 0;  // timecode seconds minus clock seconds
+  double lastAt_ = 0;
+};
+
 class LtcDecoder {
  public:
   explicit LtcDecoder(float sampleRate = 48000.f) { reset(sampleRate); }

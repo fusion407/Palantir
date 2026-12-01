@@ -107,3 +107,71 @@ TEST(timecode_cues_engine_files_and_rest) {
   std::filesystem::remove(file);
   CHECK(e.undo() && e.composition().timecodeCues.empty());
 }
+
+// --- M9: clips that chase timecode ---
+
+TEST(timecode_clock_free_runs_filters_and_drops_out) {
+  TimecodeClock clk;
+  CHECK(!clk.seconds(0));
+  const Timecode t = *parseTimecode("01:00:00:00");
+  clk.frame(t, 25, 10.0);  // frame 01:00:00:00 finished at t=10: timecode is 3600.04 now
+  CHECK(std::abs(*clk.seconds(10.0) - 3600.04) < 1e-9);
+  CHECK(std::abs(*clk.seconds(10.2) - 3600.24) < 1e-9);  // free-runs between frames
+  // A frame arriving 20 ms late moves the clock only a little (jitter is filtered).
+  clk.frame(timecodeFromSeconds(3600.0 + 4 / 25.0, 25), 25, 10.18);
+  const double s = *clk.seconds(10.18);
+  CHECK(s > 3600.215 && s < 3600.22);  // free-run says .22, the late frame says .20
+  CHECK(!clk.seconds(10.18 + TimecodeClock::kDropout + 0.01));  // signal lost
+  // A jump (relocate) relocks at once.
+  clk.frame(*parseTimecode("02:00:00:00"), 25, 11.0);
+  CHECK(std::abs(*clk.seconds(11.0) - 7200.04) < 1e-9);
+}
+
+TEST(timecode_chase_position_engine_files_and_rest) {
+  const Timecode start = *parseTimecode("01:00:10:00");
+  CHECK(std::abs(chasePosition(start, 3600 + 12.5, 25) - 2.5) < 1e-9);
+  CHECK(chasePosition(start, 3600 + 5, 25) == 0);  // before the start: first frame
+
+  Composition comp = makeDefaultComposition(1, 2);
+  Clip cl;
+  cl.id = comp.newId();
+  cl.name = "show";
+  cl.source = {SourceKind::Spout, "sender"};
+  cl.speed = makeFloatParam(comp.newId(), "speed", "Speed", 1.f, 0.f, 4.f);
+  comp.layers[0].clips[1] = cl;
+  Engine e(std::move(comp));
+  CHECK(!e.apply(cmd::SetClipChase{0, 0, true, start}));  // empty cell
+  CHECK(e.apply(cmd::SetClipChase{0, 1, true, start}));
+  CHECK(!e.apply(cmd::SetClipChase{0, 1, true, start}));  // no change
+  CHECK(e.composition().clipAt(0, 1)->chaseTimecode && e.composition().clipAt(0, 1)->chaseStart == start);
+
+  const auto file = std::filesystem::temp_directory_path() / "palantir_test_chase.palantir";
+  std::string err;
+  CHECK(saveComposition({e.composition(), 120}, file, err));
+  CompositionFile f;
+  std::vector<std::string> warnings;
+  CHECK(loadComposition(file, f, warnings, err));
+  CHECK(f.comp.clipAt(0, 1)->chaseTimecode && formatTimecode(f.comp.clipAt(0, 1)->chaseStart) == "01:00:10:00");
+  std::filesystem::remove(file);
+
+  api::ApiContext ctx;
+  ctx.engine = &e;
+  ctx.apply = [&](const Command& c) { return e.apply(c); };
+  api::HttpRequest r;
+  r.method = "PUT";
+  r.path = "/api/v1/layers/1/clips/2/transport";
+  r.body = R"({"chaseStart":"bad"})";
+  CHECK(api::handleRequest(r, ctx).status == 400);
+  r.body = R"({"chaseStart":"00:00:30:00"})";
+  CHECK(api::handleRequest(r, ctx).status == 200);
+  CHECK(e.composition().clipAt(0, 1)->chaseTimecode && formatTimecode(e.composition().clipAt(0, 1)->chaseStart) == "00:00:30:00");
+  r.body = R"({"chaseTimecode":false})";
+  CHECK(api::handleRequest(r, ctx).status == 200);
+  CHECK(!e.composition().clipAt(0, 1)->chaseTimecode);
+  r.method = "GET";
+  r.path = "/api/v1/composition";
+  const auto j = nlohmann::json::parse(api::handleRequest(r, ctx).body);
+  const auto& jc = j["layers"][0]["clips"][1];
+  CHECK(jc["chaseTimecode"] == false && jc["chaseStart"] == "00:00:30:00");
+  CHECK(e.undo() && e.composition().clipAt(0, 1)->chaseTimecode);
+}

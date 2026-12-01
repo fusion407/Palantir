@@ -166,6 +166,8 @@ json stateObject(const Engine& engine, const std::string& file) {
                              {"active", l.activeColumn == static_cast<int>(m)},
                              {"playMode", kPlayModes[static_cast<int>(cl.playMode)]},
                              {"reverse", cl.reverse},
+                             {"chaseTimecode", cl.chaseTimecode},
+                             {"chaseStart", formatTimecode(cl.chaseStart)},
                              {"cues", cues},
                              {"speed", paramJson(cl.speed, idx)},
                              {"params", params},
@@ -426,6 +428,16 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
             ctx.apply(cmd::SetClipPlayMode{l, c, static_cast<PlayMode>(pm)});
           }
           if (b.contains("reverse")) ctx.apply(cmd::SetClipReverse{l, c, b["reverse"].get<bool>()});
+          if (b.contains("chaseTimecode") || b.contains("chaseStart")) {
+            const Clip& cl = *comp.clipAt(l, c);
+            Timecode start = cl.chaseStart;
+            if (b.contains("chaseStart")) {
+              const auto tc = parseTimecode(b["chaseStart"].get<std::string>());
+              if (!tc) return bad("chaseStart: HH:MM:SS:FF");
+              start = *tc;
+            }
+            ctx.apply(cmd::SetClipChase{l, c, b.value("chaseTimecode", cl.chaseTimecode), start});
+          }
           return ok();
         }
         if (p.size() == 6 && p[4] == "cues") {
@@ -592,7 +604,7 @@ std::string openApiJson() {
       {"put", "/layers/{n}/clips/{m}", "Put a clip in a cell.", R"({"path":"C:/media/loop.mov","kind":"movie|generator|spout","name":"optional"})"},
       {"delete", "/layers/{n}/clips/{m}", "Remove a clip.", nullptr},
       {"post", "/layers/{n}/clips/{m}/trigger", "Play a clip.", nullptr},
-      {"put", "/layers/{n}/clips/{m}/transport", "Play mode and direction.", R"({"playMode":"loop|bounce|once-hold|random-beat","reverse":false})"},
+      {"put", "/layers/{n}/clips/{m}/transport", "Play mode and direction.", R"({"playMode":"loop|bounce|once-hold|random-beat","reverse":false,"chaseTimecode":false,"chaseStart":"HH:MM:SS:FF"})"},
       {"put", "/layers/{n}/clips/{m}/cues/{q}", "Set cue q (1-4) to seconds; negative clears.", R"({"seconds":2.5})"},
       {"post", "/layers/{n}/clips/{m}/cues/{q}", "Play the clip from cue q.", nullptr},
       {"get", "/layers/{n}/clips/{m}/thumbnail.png", "Clip thumbnail (PNG).", nullptr},

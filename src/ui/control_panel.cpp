@@ -889,6 +889,33 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
       if (duration > 0) ImGui::TextDisabled("  %s %.2f / %.2f s", playing ? "playing" : "stopped", std::fmod(std::max(0.0, playhead), duration), duration);
       else ImGui::TextDisabled("  %s %.2f s", playing ? "playing" : "stopped", playhead);
       drawParamRow(c->speed, mod, out);
+      // Timecode chase: the playhead follows incoming LTC.
+      {
+        bool chase = c->chaseTimecode;
+        if (ImGui::Checkbox("Chase timecode", &chase)) out.push_back(SetClipChase{li, ci, chase, c->chaseStart});
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("The playhead follows incoming LTC (Composition > Timecode) instead of running freely.\nClip time 0 is at the start timecode; without a signal the clip holds its frame.");
+        if (chase) {
+          ImGui::SameLine();
+          ImGui::TextUnformatted("from");
+          ImGui::SameLine();
+          char tc[16];
+          std::snprintf(tc, sizeof tc, "%s", formatTimecode(c->chaseStart).c_str());
+          ImGui::SetNextItemWidth(110);
+          if (ImGui::InputText("##chasestart", tc, sizeof tc, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsNoBlank))
+            if (auto t = parseTimecode(tc)) out.push_back(SetClipChase{li, ci, true, *t});
+          const std::string tcNow = app_ ? app_->control.timecode : std::string();
+          ImGui::SameLine();
+          ImGui::BeginDisabled(tcNow.empty());
+          if (ImGui::SmallButton("Set to current"))
+            if (auto t = parseTimecode(tcNow)) out.push_back(SetClipChase{li, ci, true, *t});
+          ImGui::EndDisabled();
+          if (app_ && !app_->control.readTimecode) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(LTC input is off)");
+          }
+        }
+      }
       if (c->source.kind == SourceKind::Generator && core::isGraphFile(c->source.path)) {
         if (ImGui::SmallButton("Edit graph") && app_) app_->editGraph = c->source.path;
         const std::string err = rc.errorFor(c->id);
@@ -967,6 +994,20 @@ void ControlPanel::drawControl(const Engine& engine, ControlState& cs, std::vect
   ImGui::SeparatorText("Timecode (LTC)");
   ImGui::Checkbox("Read LTC from audio input", &cs.readTimecode);
   if (cs.readTimecode) {
+    char chLabel[32];
+    if (cs.ltcChannel < 0) std::snprintf(chLabel, sizeof chLabel, "All channels");
+    else std::snprintf(chLabel, sizeof chLabel, "Channel %d", cs.ltcChannel + 1);
+    ImGui::SetNextItemWidth(150);
+    if (ImGui::BeginCombo("LTC channel", chLabel)) {
+      if (ImGui::Selectable("All channels", cs.ltcChannel < 0)) cs.ltcChannel = -1;
+      for (int ch = 0; ch < std::max(cs.audioChannels, cs.ltcChannel + 1); ++ch) {
+        char l[32];
+        std::snprintf(l, sizeof l, "Channel %d", ch + 1);
+        if (ImGui::Selectable(l, cs.ltcChannel == ch)) cs.ltcChannel = ch;
+      }
+      ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Read LTC from one channel of the audio input, e.g. when the other channels carry music");
     ImGui::SameLine();
     if (cs.timecode.empty()) ImGui::TextDisabled("no signal");
     else ImGui::TextColored(ImVec4(1, 0.7f, 0.28f, 1), "%s  %d fps", cs.timecode.c_str(), cs.timecodeFps);

@@ -410,6 +410,13 @@ double Compositor::advance(const core::Clip& clip, double triggeredAt, double st
     if (clip.reverse && startOffset <= 0.0) ps.pos = std::max(0.0, clipDuration(clip) - 1e-6);
     ps.lastNow = triggeredAt;
   }
+  if (clip.chaseTimecode) {
+    // The playhead is the timecode; without a signal it holds where it is.
+    if (tcSeconds_) ps.pos = core::chasePosition(clip.chaseStart, *tcSeconds_, tcFps_);
+    ps.lastNow = now;
+    ps.used = true;
+    return ps.pos;
+  }
   const double speed = core::evaluate1(clip.speed, mod_) * (clip.reverse ? -1.0 : 1.0);
   ps.pos += (now - ps.lastNow) * speed;
   ps.lastNow = now;

@@ -1,6 +1,7 @@
 #include "audio/audio_input.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 #include "miniaudio.h"
@@ -13,17 +14,27 @@ struct AudioInput::Impl {
   std::string name;
   float rate = 48000.f;
   mutable std::mutex m;
-  std::vector<float> ring = std::vector<float>(16384, 0.f);
-  size_t write = 0;  // next write index
+  std::vector<float> ring = std::vector<float>(16384, 0.f);    // all channels mixed
+  std::vector<float> stream = std::vector<float>(16384, 0.f);  // the stream channel (e.g. LTC)
+  size_t write = 0;  // next write index (both rings)
+  int channels = 0;
+  std::atomic<int> streamChannel{-1};
   uint64_t total = 0;  // samples written since start
 
   static void callback(ma_device* dev, void*, const void* input, ma_uint32 frames) {
     auto* self = static_cast<Impl*>(dev->pUserData);
     const auto* in = static_cast<const float*>(input);
     if (!in) return;
+    const int ch = std::max(1, self->channels);
+    const int pick = self->streamChannel.load();
     std::lock_guard lk(self->m);
     for (ma_uint32 i = 0; i < frames; ++i) {
-      self->ring[self->write] = in[i];
+      const float* f = in + static_cast<size_t>(i) * ch;
+      float mix = 0.f;
+      for (int c = 0; c < ch; ++c) mix += f[c];
+      mix /= static_cast<float>(ch);
+      self->ring[self->write] = mix;
+      self->stream[self->write] = pick >= 0 && pick < ch ? f[pick] : mix;
       self->write = (self->write + 1) % self->ring.size();
     }
     self->total += frames;
@@ -65,7 +76,7 @@ bool AudioInput::start(std::string& error, int device) {
   ma_device_config cfg = ma_device_config_init(ma_device_type_capture);
   if (haveId) cfg.capture.pDeviceID = &id;
   cfg.capture.format = ma_format_f32;
-  cfg.capture.channels = 1;
+  cfg.capture.channels = 0;  // the device's own channel count, so one channel can carry LTC
   cfg.sampleRate = 48000;
   cfg.dataCallback = &Impl::callback;
   cfg.pUserData = impl_.get();
@@ -75,6 +86,7 @@ bool AudioInput::start(std::string& error, int device) {
     error = "audio input device failed to start";
     return false;
   }
+  impl_->channels = static_cast<int>(impl_->device.capture.channels);
   impl_->open = true;
   impl_->rate = static_cast<float>(impl_->device.sampleRate);
   char name[256] = {};
@@ -94,6 +106,8 @@ void AudioInput::stop() {
 bool AudioInput::running() const { return impl_->open; }
 const std::string& AudioInput::deviceName() const { return impl_->name; }
 float AudioInput::sampleRate() const { return impl_->rate; }
+int AudioInput::channels() const { return impl_->open ? impl_->channels : 0; }
+void AudioInput::setStreamChannel(int channel) { impl_->streamChannel.store(channel); }
 
 void AudioInput::latest(size_t count, std::vector<float>& out) const {
   std::lock_guard lk(impl_->m);
@@ -108,7 +122,7 @@ void AudioInput::readNew(std::vector<float>& out) {
   const uint64_t avail = impl_->total - readTotal_;
   const size_t n = static_cast<size_t>(std::min<uint64_t>(avail, impl_->ring.size()));
   const size_t start = (impl_->write + impl_->ring.size() - n) % impl_->ring.size();
-  for (size_t i = 0; i < n; ++i) out.push_back(impl_->ring[(start + i) % impl_->ring.size()]);
+  for (size_t i = 0; i < n; ++i) out.push_back(impl_->stream[(start + i) % impl_->stream.size()]);
   readTotal_ = impl_->total;
 }
 

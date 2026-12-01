@@ -75,6 +75,10 @@ struct Clip {
   bool reverse = false;
   PlayMode playMode = PlayMode::Loop;
   double cues[kCueSlots] = {-1, -1, -1, -1};  // seconds into the clip; -1 = unset
+  // Timecode chase: the playhead follows incoming LTC instead of running freely.
+  // Clip time 0 is at `chaseStart`; before it the clip holds its first frame.
+  bool chaseTimecode = false;
+  Timecode chaseStart;
   std::vector<Param> params;  // generator inputs (ISF); empty for movies
   std::vector<Effect> effects;
 };
@@ -123,6 +127,11 @@ struct TimecodeCue {
   std::string name;
   bool operator==(const TimecodeCue&) const = default;
 };
+// Playhead (seconds into the clip) of a clip chasing timecode, never negative.
+inline double chasePosition(const Timecode& start, double timecodeSeconds, double fps) {
+  const double p = timecodeSeconds - start.toSeconds(fps);
+  return p > 0 ? p : 0;
+}
 // Columns of the cues passed when timecode advances from prev to cur (seconds).
 // Jumps (backwards, or more than 2 s forwards) fire nothing.
 std::vector<int> cuesBetween(const std::vector<TimecodeCue>& cues, double prev, double cur, double fps);

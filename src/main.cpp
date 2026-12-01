@@ -5,7 +5,7 @@
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
 //            [--record out.mov] [--spout-out] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
-//            [--fake-ltc HH:MM:SS:FF] [--audio-device NAME]
+//            [--fake-ltc HH:MM:SS:FF] [--ltc-channel N] [--audio-device NAME]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
 // Two windows share one GL context group: the control window (ImGui) renders
@@ -68,6 +68,7 @@ struct Options {
   std::string outputPreset; // "blend3": three soft-edged projectors (tests/demo)
   bool outputEditor = false; // open the advanced output editor at startup
   std::string fakeLtc;       // synthesize LTC from this timecode (tests, no audio hardware)
+  int ltcChannel = 0;        // 1-based audio channel carrying LTC (0 = all mixed)
   std::string audioDevice;   // capture device whose name contains this
   int httpPort = 8080;
   std::string httpHost = "127.0.0.1";
@@ -143,6 +144,7 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--output-preset") o.outputPreset = next();
     else if (s == "--output-editor") o.outputEditor = true;
     else if (s == "--fake-ltc") o.fakeLtc = next();
+    else if (s == "--ltc-channel") o.ltcChannel = std::atoi(next().c_str());
     else if (s == "--audio-device") o.audioDevice = next();
     else if (!s.empty() && s[0] != '-') o.composition = s;
     else std::fprintf(stderr, "unknown argument: %s\n", s.c_str());
@@ -413,7 +415,7 @@ int main(int argc, char** argv) {
     app.audioStatus = "off (--no-audio)";
   } else if (std::string aerr; audioIn.start(aerr, app.audioDevice)) {
     app.audioStatus = audioIn.deviceName();
-    std::printf("[audio] input: %s @ %.0f Hz\n", audioIn.deviceName().c_str(), audioIn.sampleRate());
+    std::printf("[audio] input: %s @ %.0f Hz, %d channel(s)\n", audioIn.deviceName().c_str(), audioIn.sampleRate(), audioIn.channels());
   } else {
     app.audioStatus = "no input: " + aerr;
     std::fprintf(stderr, "[audio] %s\n", aerr.c_str());
@@ -562,6 +564,8 @@ int main(int argc, char** argv) {
   double fakeLtcStart = -1;  // engine time the fake LTC began
   std::optional<core::Timecode> fakeFrom = opt.fakeLtc.empty() ? std::nullopt : core::parseTimecode(opt.fakeLtc);
   if (fakeFrom) cs.readTimecode = true;
+  cs.ltcChannel = opt.ltcChannel - 1;
+  core::TimecodeClock tcClock;  // smooth timecode for clips that chase it
   core::MidiClockFollower midiClock;
   std::vector<std::pair<uint8_t, double>> midiRealtime;
   control::DmxSender dmx;
@@ -663,9 +667,13 @@ int main(int argc, char** argv) {
           }
         }
       } else if (audioIn.running()) {
+        audioIn.setStreamChannel(cs.ltcChannel);
         audioIn.readNew(ltcSamples);
       }
-      for (const auto& tc : ltc.feed(ltcSamples.data(), ltcSamples.size())) {
+      const auto decoded = ltc.feed(ltcSamples.data(), ltcSamples.size());
+      // Only the newest frame of a batch tells when "now" is; earlier ones arrived in the same buffer.
+      if (!decoded.empty()) tcClock.frame(decoded.back(), ltc.detectedFps() ? ltc.detectedFps() : 30, now);
+      for (const auto& tc : decoded) {
         lastTc = tc;
         lastTcAt = now;
         const int tcFps = ltc.detectedFps() ? ltc.detectedFps() : 30;
@@ -681,6 +689,8 @@ int main(int argc, char** argv) {
       cs.timecodeFps = ltc.detectedFps();
       if (cs.timecode.empty()) lastTcSeconds = -1;  // after a dropout, do not fire cues for the gap
     }
+    cs.audioChannels = audioIn.channels();
+    compositor.setTimecode(cs.readTimecode ? tcClock.seconds(now) : std::nullopt, ltc.detectedFps());
     if (cs.followMidiClock) {
       if (midiClock.consumeStart()) commands.push_back(core::cmd::Resync{});
       if (midiClock.hasTempo()) {

@@ -45,6 +45,8 @@ struct ControlState {
   bool readTimecode = false;        // decode LTC from the audio input
   std::string timecode;             // current LTC ("" when not locked)
   int timecodeFps = 0;
+  int ltcChannel = -1;              // audio input channel carrying LTC (-1 = all channels mixed)
+  int audioChannels = 0;            // channels of the open audio input
   std::string midiClockStatus;
 };
 

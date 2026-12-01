@@ -145,6 +145,8 @@ json clipToJson(const Clip& cl, const fs::path& base) {
              {"reverse", cl.reverse},
              {"playMode", static_cast<int>(cl.playMode)},
              {"cues", {cl.cues[0], cl.cues[1], cl.cues[2], cl.cues[3]}},
+             {"chaseTimecode", cl.chaseTimecode},
+             {"chaseStart", formatTimecode(cl.chaseStart)},
              {"params", params},
              {"effects", effectsToJson(cl.effects, base)}};
   if (cl.source.kind == SourceKind::Spout) jc["sender"] = utf8(cl.source.path.u8string());
@@ -171,6 +173,9 @@ Clip clipFromJson(const json& jc, Composition& c, const fs::path& base, std::vec
   cl.playMode = static_cast<PlayMode>(std::clamp(jc.value("playMode", 0), 0, static_cast<int>(PlayMode::Count) - 1));
   if (jc.contains("cues") && jc["cues"].is_array())
     for (size_t q = 0; q < static_cast<size_t>(kCueSlots) && q < jc["cues"].size(); ++q) cl.cues[q] = jc["cues"][q].get<double>();
+  cl.chaseTimecode = jc.value("chaseTimecode", false);
+  if (auto tc = parseTimecode(jc.value("chaseStart", "00:00:00:00"))) cl.chaseStart = *tc;
+  else warnings.push_back("bad chase timecode '" + jc.value("chaseStart", "") + "' on clip " + cl.name);
   if (cl.source.kind == SourceKind::Generator) {
     std::string err;
     sourceParams(cl.source.path, c, cl.params, false, err);

@@ -45,6 +45,8 @@ class Compositor {
 
   // Current playhead (seconds into the clip) of a layer's active clip; 0 if none.
   double playhead(uint64_t layerId) const;
+  // Incoming LTC for clips set to chase timecode (nothing = no signal: they hold their frame).
+  void setTimecode(std::optional<double> seconds, double fps) { tcSeconds_ = seconds; tcFps_ = fps > 0 ? fps : 30; }
   // Length of a movie clip in seconds (0 for generators or unknown).
   double clipDuration(const core::Clip& clip);
 
@@ -111,6 +113,8 @@ class Compositor {
   bool renderClip(const core::Clip& clip, ClipRes& r, double position, const RenderTarget& target);
   // Integrates a clip's playhead for one play-through (clip id + trigger time) by speed × dt.
   double advance(const core::Clip& clip, double triggeredAt, double startOffset, double now);
+  std::optional<double> tcSeconds_;  // incoming timecode (seconds), for clips that chase it
+  double tcFps_ = 30;
   void mixInto(GLuint dry, GLuint wet, float amount, const RenderTarget& target);
   void pumpMovie(ClipRes& r, size_t frame);
   // Runs `chain` on rts[cur]; returns the index of the target holding the result.

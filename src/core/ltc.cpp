@@ -36,6 +36,21 @@ std::optional<Timecode> parseTimecode(const std::string& s) {
   return t;
 }
 
+void TimecodeClock::frame(const Timecode& t, double fps, double now) {
+  // The frame's last bit just arrived, so the timecode now is the start of the next frame.
+  const double measured = t.toSeconds(fps) + 1.0 / fps - now;
+  // Relock on a jump (relocate, new show) or after a dropout; otherwise follow slowly.
+  if (!locked_ || now - lastAt_ > kDropout || std::abs(measured - offset_) > 0.1) offset_ = measured;
+  else offset_ += (measured - offset_) * 0.1;
+  locked_ = true;
+  lastAt_ = now;
+}
+
+std::optional<double> TimecodeClock::seconds(double now) const {
+  if (!locked_ || now - lastAt_ > kDropout) return std::nullopt;
+  return now + offset_;
+}
+
 Timecode timecodeFromSeconds(double sec, int fps) {
   Timecode t;
   long long frames = static_cast<long long>(std::floor(sec * fps + 1e-6));
