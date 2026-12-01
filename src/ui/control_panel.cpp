@@ -1409,6 +1409,43 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
     ImGui::SliderFloat("Brightness##fx", &fx->brightness, 0.f, 1.f, "%.2f");
     if (ImGui::SmallButton("Remove fixture")) { edit_.fixtures.erase(edit_.fixtures.begin() + selFixture_); fx = nullptr; }
   }
+
+  // Art-Net nodes on the network (ArtPoll). "Use" points the selected fixture at a node's port.
+  ImGui::SeparatorText("Art-Net nodes");
+  if (ImGui::Checkbox("Find nodes", &app.artnetDiscover) && app.artnetDiscover) app.artnetPollNow = true;
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Polls the network for Art-Net devices every 3 s (ArtPoll on UDP 6454).\nLeave off when another Art-Net program on this PC must receive replies.");
+  if (app.artnetDiscover) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Poll now")) app.artnetPollNow = true;
+  }
+  if (!app.artnetStatus.empty()) ImGui::TextDisabled("%s", app.artnetStatus.c_str());
+  if (app.artnetDiscover && app.artnetNodes.empty()) ImGui::TextDisabled("No nodes answered yet.");
+  for (size_t i = 0; i < app.artnetNodes.size(); ++i) {
+    const auto& n = app.artnetNodes[i];
+    ImGui::PushID(static_cast<int>(400 + i));
+    std::string ports;
+    for (int u : n.outputs) ports += (ports.empty() ? "" : ", ") + std::to_string(u);
+    ImGui::TextUnformatted((n.shortName.empty() ? n.ip : n.shortName).c_str());
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s\n%s  MAC %s\n%s", n.longName.c_str(), n.ip.c_str(), n.mac.c_str(), n.report.c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s  %s", n.ip.c_str(), ports.empty() ? (n.style == 1 ? "(controller)" : "(no outputs)") : ("universes " + ports).c_str());
+    if (fx && !n.outputs.empty()) {
+      for (int u : n.outputs) {
+        ImGui::SameLine();
+        ImGui::PushID(u);
+        if (ImGui::SmallButton(("Use " + std::to_string(u)).c_str())) {
+          fx->protocol = DmxProtocol::ArtNet;
+          fx->host = n.ip;
+          fx->universe = u;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Send the selected fixture to %s, universe %d", n.ip.c_str(), u);
+        ImGui::PopID();
+      }
+    }
+    ImGui::PopID();
+  }
   ImGui::EndChild();
   ImGui::SameLine();
 

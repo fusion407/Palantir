@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "api/http_server.h"
+#include "control/artnet.h"
 #include "core/engine.h"
 
 namespace palantir::api {
@@ -31,6 +32,9 @@ struct ApiContext {
   std::function<int()> timecodeFps;
   std::function<void(bool)> setLink;          // Ableton Link on/off
   std::function<int()> linkPeers;             // -1 when Link is off
+  std::function<void(bool)> setArtnetDiscovery;             // Art-Net discovery on/off (polls at once when turned on)
+  std::function<std::vector<control::ArtNode>()> artnetNodes;
+  std::function<bool()> artnetRunning;
   std::filesystem::path webRoot;  // static files for the web remote ("/")
   double fps = 0;
 };

@@ -5,7 +5,7 @@
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
 //            [--record out.mov] [--spout-out] [--ndi-out] [--ndi-name NAME] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
-//            [--fake-ltc HH:MM:SS:FF] [--ltc-channel N] [--audio-device NAME] [--link]
+//            [--fake-ltc HH:MM:SS:FF] [--ltc-channel N] [--audio-device NAME] [--link] [--artnet-discover]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
 // Two windows share one GL context group: the control window (ImGui) renders
@@ -35,6 +35,7 @@
 #include "api/rest_api.h"
 #include "audio/analyzer.h"
 #include "audio/audio_input.h"
+#include "control/artnet.h"
 #include "control/dmx.h"
 #include "control/midi_io.h"
 #include "control/osc.h"
@@ -76,6 +77,7 @@ struct Options {
   bool outputEditor = false; // open the advanced output editor at startup
   std::string fakeLtc;       // synthesize LTC from this timecode (tests, no audio hardware)
   bool link = false;         // join an Ableton Link session at startup
+  bool artnetDiscover = false;  // Art-Net discovery at startup
   int ltcChannel = 0;        // 1-based audio channel carrying LTC (0 = all mixed)
   std::string audioDevice;   // capture device whose name contains this
   int httpPort = 8080;
@@ -156,6 +158,7 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--output-editor") o.outputEditor = true;
     else if (s == "--fake-ltc") o.fakeLtc = next();
     else if (s == "--link") o.link = true;
+    else if (s == "--artnet-discover") o.artnetDiscover = true;
     else if (s == "--ltc-channel") o.ltcChannel = std::atoi(next().c_str());
     else if (s == "--audio-device") o.audioDevice = next();
     else if (!s.empty() && s[0] != '-') o.composition = s;
@@ -599,6 +602,11 @@ int main(int argc, char** argv) {
   std::vector<std::pair<uint8_t, double>> midiRealtime;
   control::DmxSender dmx;
   double lastDmx = 0;
+  control::ArtNetDiscovery artnet;
+  app.artnetDiscover = opt.artnetDiscover;
+  apiCtx.setArtnetDiscovery = [&](bool on) { app.artnetDiscover = on; if (on) app.artnetPollNow = true; };
+  apiCtx.artnetNodes = [&]() { return artnet.nodes(); };
+  apiCtx.artnetRunning = [&]() { return artnet.running(); };
   std::vector<ScreenWindow> screenWindows;
   int mainScreenMonitor = -2;
   uint64_t broadcastRevision = ~0ull;
@@ -879,6 +887,17 @@ int main(int argc, char** argv) {
 
     // LED fixtures: sample the composition and send DMX at ~40 Hz.
     const auto& fixtures = engine.composition().output.fixtures;
+    // Art-Net discovery: started and stopped from the output editor (or the API).
+    if (app.artnetDiscover && !artnet.running()) {
+      std::string anErr;
+      if (!artnet.start(anErr)) { app.artnetDiscover = false; app.artnetStatus = "Art-Net discovery: " + anErr; }
+      else app.artnetStatus.clear();
+    } else if (!app.artnetDiscover && artnet.running()) {
+      artnet.stop();
+    }
+    if (app.artnetPollNow) { artnet.pollNow(); app.artnetPollNow = false; }
+    artnet.update(now);
+    app.artnetNodes = artnet.nodes();
     if (!fixtures.empty() && now - lastDmx >= 1.0 / 40.0) {
       lastDmx = now;
       std::vector<uint8_t> rgb;

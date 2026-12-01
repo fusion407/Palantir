@@ -553,6 +553,22 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
 
     // --- advanced output ---
     if (rest == "output" && m == "GET") return ok(outputToJson(comp.output));
+    if (rest == "output/artnet") {
+      if (!ctx.artnetNodes) return notFound("Art-Net discovery is not available");
+      if (m == "PUT") {
+        const json b = parseBody(req);
+        if (!b.contains("discover")) return bad("body needs \"discover\": true|false");
+        ctx.setArtnetDiscovery(b["discover"].get<bool>());
+      } else if (m != "GET") {
+        return bad("GET or PUT");
+      }
+      json nodes = json::array();
+      for (const auto& n : ctx.artnetNodes())
+        nodes.push_back({{"ip", n.ip}, {"shortName", n.shortName}, {"longName", n.longName}, {"report", n.report},
+                         {"mac", n.mac}, {"bindIndex", n.bindIndex}, {"style", n.style}, {"outputs", n.outputs},
+                         {"inputs", n.inputs}});
+      return ok({{"discover", ctx.artnetRunning && ctx.artnetRunning()}, {"nodes", nodes}});
+    }
     if (rest == "output" && m == "PUT") {
       ctx.apply(cmd::SetOutput{outputFromJson(parseBody(req))});
       return ok(outputToJson(ctx.engine->composition().output));
@@ -625,6 +641,8 @@ std::string openApiJson() {
       {"post", "/effects/{id}/move", "Move an effect within its chain.", R"({"delta":-1})"},
       {"delete", "/effects/{id}", "Remove an effect.", nullptr},
       {"get", "/output", "Advanced output: screens, slices (input rect, warp grid, soft edges) and LED fixtures.", nullptr},
+      {"get", "/output/artnet", "Art-Net nodes found by discovery (ArtPoll), with their output universes.", nullptr},
+      {"put", "/output/artnet", "Turn Art-Net discovery on or off.", R"({"discover":true})"},
       {"put", "/output", "Replace the advanced output setup (same shape as GET).", R"({"screens":[{"name":"Left","width":1920,"height":1080,"slices":[{"input":[0,0,0.55,1],"grid":[1,1],"softEdge":{"right":0.1}}]}],"fixtures":[]})"},
       {"get", "/library", "Available generators, effects, movies, FFGL plugins, Spout senders, NDI sources and cameras.", nullptr},
       {"get", "/output.jpg", "Snapshot of the output (?width=640).", nullptr},

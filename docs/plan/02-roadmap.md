@@ -138,7 +138,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - ~~Black-level compensation~~ (M13).
   - Grouping layers for routing (single layers only).
   - ~~Matrix/2D LED fixtures~~ (M13).
-  - Art-Net discovery (ArtPoll).
+  - ~~Art-Net discovery (ArtPoll)~~ (M14).
 
 ## M7+ — Pro features (ongoing) · §6, §14, §0
 ### M7a — ✅ done 2026-12-01
@@ -286,6 +286,18 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - 103 unit tests, covering feather profile, inversion, aspect, the black-level zones, matrix wiring for four layouts, a 16×16 matrix over two universes, and the file round trip.
   - Rendered screens, measured from the output: a mask with feather 0.05 on an 800×400 screen ramps 0→255 over 20 px, the same horizontally and vertically. A black layer with black level 0.1 reads 25/255 outside the blend zone and 0 inside it.
 - Not verified: a matrix on real LED hardware (packets are covered by the unit tests), and black-level matching by eye on real overlapping projectors.
+
+### M14 — Art-Net discovery — ✅ done 2026-12-01
+- ✅ ArtPoll / ArtPollReply (Art-Net 4 layout): encode and parse, including Net/Sub-Net/port universes, input and output ports, names, node report, MAC and bind index. Older, shorter replies are accepted.
+- ✅ `control::ArtNetDiscovery` listens on UDP 6454 (shared with other Art-Net programs), polls every 3 s, and forgets nodes after 10 s. Nodes are keyed by IP, bind index and MAC, so several programs on one IP stay separate. It also answers polls as a controller with no ports, as the spec requires.
+- ✅ Replies are broadcast, not unicast: every Art-Net program shares port 6454, and Windows hands a unicast datagram to only one socket per machine, so a unicast reply can miss a poller on the same PC.
+- ✅ Off until asked: output editor → *Art-Net nodes* → *Find nodes* (or `--artnet-discover`, or REST `PUT /output/artnet {"discover":true}`). Each node lists its output universes with *Use N* buttons, which point the selected fixture at that node and universe. `GET /output/artnet` lists the nodes.
+- ✅ `localIPv4()` asks for the default route (via a documentation-only address; nothing is sent), so the right adapter is chosen on machines with several.
+- ✅ Verified:
+  - 107 unit tests: packet layout, round trip with a Net 1 / Sub-Net 2 node, truncated and foreign packets, loopback discovery between two discoverers (0.02 s), timeout, and REST.
+  - Live: two Palantir instances on this PC (five IPv4 adapters) listed each other, with the right IP (192.168.40.201) and distinct MACs. The output editor shows the node.
+- Not verified: real Art-Net hardware (no LED controller here); ArtPoll targeted mode and ArtAddress (remote configuration of nodes) are not implemented.
+- Noticed: the main toolbar is now wide enough that the *ndi.video* link is cut off at 1500 px window width.
 
 ### Still open
 | Item | Status |

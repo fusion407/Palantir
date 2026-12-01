@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "control/artnet.h"
 #include "control/router.h"
 #include "core/engine.h"
 #include "render/compositor.h"
@@ -98,6 +99,11 @@ struct AppState {
   std::filesystem::path graphDir;    // where new graphs are created
   bool graphEditorFocused = false;   // the editor has the keyboard: skip global shortcuts
   uint64_t dmxPackets = 0;
+  // Art-Net discovery (off until asked: it listens on the shared port 6454).
+  bool artnetDiscover = false;
+  bool artnetPollNow = false;
+  std::vector<control::ArtNode> artnetNodes;
+  std::string artnetStatus;
 };
 
 class ControlPanel {

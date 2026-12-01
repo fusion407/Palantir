@@ -37,11 +37,14 @@ class UdpSocket {
   UdpSocket(const UdpSocket&) = delete;
   UdpSocket& operator=(const UdpSocket&) = delete;
 
-  bool bind(uint16_t port, std::string& error);  // listen on 0.0.0.0:port
+  // Listen on 0.0.0.0:port. `shared` lets other programs bind the same port (Art-Net's fixed 6454).
+  bool bind(uint16_t port, std::string& error, bool shared = false);
   void close();
   bool isBound() const { return bound_; }
   // Receives one datagram if available (non-blocking). Returns its size, 0 if none.
   size_t receive(uint8_t* buf, size_t cap);
+  // Same, also giving the sender's IPv4 address.
+  size_t receiveFrom(uint8_t* buf, size_t cap, std::string& fromIp);
   bool sendTo(const std::string& host, uint16_t port, const std::vector<uint8_t>& data);
   // Allows sending to broadcast addresses (creates an unbound sender socket if needed).
   void enableBroadcast();
@@ -50,5 +53,8 @@ class UdpSocket {
   uintptr_t sock_;
   bool bound_ = false;
 };
+
+// This machine's IPv4 address on the default route ("" if none). Sends nothing.
+std::string localIPv4();
 
 }  // namespace palantir::control

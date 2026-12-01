@@ -132,7 +132,7 @@ UdpSocket::~UdpSocket() {
 #endif
 }
 
-bool UdpSocket::bind(uint16_t port, std::string& error) {
+bool UdpSocket::bind(uint16_t port, std::string& error, bool shared) {
   close();
   const auto s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 #ifdef _WIN32
@@ -143,6 +143,14 @@ bool UdpSocket::bind(uint16_t port, std::string& error) {
   if (s < 0) { error = "socket() failed"; return false; }
   fcntl(s, F_SETFL, O_NONBLOCK);
 #endif
+  if (shared) {
+    int yes = 1;
+#ifdef _WIN32
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof yes);
+#else
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+#endif
+  }
   sock_ = static_cast<uintptr_t>(s);
   if (port != 0) {
     sockaddr_in addr{};
@@ -181,6 +189,54 @@ size_t UdpSocket::receive(uint8_t* buf, size_t cap) {
   const auto r = ::recvfrom(static_cast<int>(sock_), buf, cap, 0, reinterpret_cast<sockaddr*>(&from), &len);
 #endif
   return r > 0 ? static_cast<size_t>(r) : 0;
+}
+
+size_t UdpSocket::receiveFrom(uint8_t* buf, size_t cap, std::string& fromIp) {
+  if (!bound_) return 0;
+  sockaddr_in from{};
+  socklen_t len = sizeof from;
+#ifdef _WIN32
+  const int r = ::recvfrom(static_cast<SOCKET>(sock_), reinterpret_cast<char*>(buf), static_cast<int>(cap), 0,
+                           reinterpret_cast<sockaddr*>(&from), &len);
+#else
+  const auto r = ::recvfrom(static_cast<int>(sock_), buf, cap, 0, reinterpret_cast<sockaddr*>(&from), &len);
+#endif
+  if (r <= 0) return 0;
+  char ip[INET_ADDRSTRLEN] = {};
+  inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
+  fromIp = ip;
+  return static_cast<size_t>(r);
+}
+
+std::string localIPv4() {
+  // "Connecting" a UDP socket picks the outgoing interface without sending anything.
+  UdpSocket probe;  // initializes Winsock for the duration
+  const auto s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#ifdef _WIN32
+  if (s == INVALID_SOCKET) return "";
+#else
+  if (s < 0) return "";
+#endif
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(6454);
+  inet_pton(AF_INET, "192.0.2.1", &addr.sin_addr);  // TEST-NET-1: never a real host, goes via the default route
+  std::string out;
+  if (::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0) {
+    sockaddr_in local{};
+    socklen_t len = sizeof local;
+    if (::getsockname(s, reinterpret_cast<sockaddr*>(&local), &len) == 0) {
+      char ip[INET_ADDRSTRLEN] = {};
+      inet_ntop(AF_INET, &local.sin_addr, ip, sizeof ip);
+      out = ip;
+    }
+  }
+#ifdef _WIN32
+  closesocket(s);
+#else
+  ::close(s);
+#endif
+  return out == "0.0.0.0" ? "" : out;
 }
 
 void UdpSocket::enableBroadcast() {
