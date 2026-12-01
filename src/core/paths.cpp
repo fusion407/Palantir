@@ -16,6 +16,8 @@ void addEffects(std::vector<ParamRef>& out, const std::string& prefix, const std
 std::vector<ParamRef> listParams(const Composition& c) {
   std::vector<ParamRef> out;
   out.push_back({"composition/master", &c.master});
+  out.push_back({"composition/crossfader", &c.crossfader});
+  for (size_t g = 0; g < c.groups.size(); ++g) out.push_back({"groups/" + std::to_string(g + 1) + "/opacity", &c.groups[g].opacity});
   addEffects(out, "composition/", c.effects);
   for (size_t n = 0; n < c.layers.size(); ++n) {
     const Layer& l = c.layers[n];

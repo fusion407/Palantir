@@ -39,6 +39,7 @@
 #include "control/osc.h"
 #include "control/router.h"
 #include "core/engine.h"
+#include "core/midi_clock.h"
 #include "core/serialize.h"
 #include "media/recorder.h"
 #include "ui/file_dialog.h"
@@ -535,6 +536,8 @@ int main(int argc, char** argv) {
   };
   apiCtx.currentFile = [&]() { const auto u8 = currentFile.generic_u8string(); return std::string(reinterpret_cast<const char*>(u8.data()), u8.size()); };
   apiCtx.webRoot = findDir(fs::absolute(argv[0]).parent_path(), "web");
+  core::MidiClockFollower midiClock;
+  std::vector<std::pair<uint8_t, double>> midiRealtime;
   control::DmxSender dmx;
   double lastDmx = 0;
   std::vector<ScreenWindow> screenWindows;
@@ -602,7 +605,26 @@ int main(int argc, char** argv) {
     }
     if (cs.oscRequested) { applyOsc(osc, cs); router.resetFeedback(); cs.oscRequested = false; }
     events.clear();
-    midi.poll(events);
+    midiRealtime.clear();
+    midi.poll(events, &midiRealtime);
+    for (auto& [b, t] : midiRealtime) {
+      if (b == 0xF8) midiClock.pulse(t);
+      else if (b == 0xFA) midiClock.start(t);
+      else if (b == 0xFB) midiClock.cont(t);
+      else if (b == 0xFC) midiClock.stop();
+    }
+    if (cs.followMidiClock) {
+      if (midiClock.consumeStart()) commands.push_back(core::cmd::Resync{});
+      if (midiClock.hasTempo()) {
+        const double b = std::round(midiClock.bpm() * 10.0) / 10.0;  // 0.1 BPM steps avoid jitter churn
+        if (std::abs(b - engine.clock().bpm()) >= 0.1) commands.push_back(core::cmd::SetBpm{b});
+        char st[64];
+        std::snprintf(st, sizeof st, "%.1f BPM %s", midiClock.bpm(), midiClock.running() ? "(running)" : "(stopped)");
+        cs.midiClockStatus = st;
+      } else {
+        cs.midiClockStatus = "waiting for clock…";
+      }
+    }
     while (const size_t n = osc.receive(packet.data(), packet.size())) {
       oscIn.clear();
       if (!control::decodeOsc(packet.data(), n, oscIn)) continue;

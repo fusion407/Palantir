@@ -41,6 +41,8 @@ struct ControlState {
   std::filesystem::path presetDir;  // controller mapping presets (*.json)
   std::string lastInput;            // most recent controller input, for display
   std::string apiStatus;            // REST/WebSocket server status
+  bool followMidiClock = false;     // take tempo and Start from the MIDI input's clock
+  std::string midiClockStatus;
 };
 
 enum class FileAction { None, New, Open, Save, SaveAs };

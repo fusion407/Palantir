@@ -480,8 +480,8 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
 
   for (size_t layerIndex = 0; layerIndex < comp.layers.size(); ++layerIndex) {
     const auto& layer = comp.layers[layerIndex];
-    const float opacity = core::evaluate1(layer.opacity, mod_);
-    if (layer.bypassed || layer.activeColumn < 0 || opacity <= 0.f) continue;
+    const float opacity = core::evaluate1(layer.opacity, mod_) * core::layerVisibility(comp, layer, mod_);
+    if (layer.activeColumn < 0 || opacity <= 0.f) continue;
     const auto& slot = layer.clips[static_cast<size_t>(layer.activeColumn)];
     if (!slot) continue;
     const double pos = advance(*slot, layer.triggeredAt, layer.startOffset, now);

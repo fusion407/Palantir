@@ -25,13 +25,16 @@ class MidiIO {
   int outputIndex() const { return outIndex_; }
 
   // Drains received note on/off and CC messages as Events.
-  void poll(std::vector<Event>& out);
+  // Clock/realtime bytes (0xF8 clock, 0xFA start, 0xFB continue, 0xFC stop) go to `realtime`
+  // with timestamps (seconds, from the MIDI driver's own timing).
+  void poll(std::vector<Event>& out, std::vector<std::pair<uint8_t, double>>* realtime = nullptr);
   void send(const MidiMessage& m);
 
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
   int inIndex_ = -1, outIndex_ = -1;
+  double midiTime_ = 0;
 };
 
 }  // namespace palantir::control

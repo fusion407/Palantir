@@ -13,7 +13,7 @@ struct MidiIO::Impl {
 MidiIO::MidiIO() : impl_(std::make_unique<Impl>()) {
   try {
     impl_->in = std::make_unique<RtMidiIn>();
-    impl_->in->ignoreTypes(true, true, true);  // drop sysex, timing, active sensing
+    impl_->in->ignoreTypes(true, false, true);  // drop sysex and active sensing; keep timing (MIDI clock)
     impl_->out = std::make_unique<RtMidiOut>();
   } catch (const RtMidiError& e) {
     impl_->lastError = e.getMessage();
@@ -68,16 +68,22 @@ bool MidiIO::openOutput(int index, std::string& error) {
   }
 }
 
-void MidiIO::poll(std::vector<Event>& out) {
+void MidiIO::poll(std::vector<Event>& out, std::vector<std::pair<uint8_t, double>>* realtime) {
   if (!impl_->in || !impl_->in->isPortOpen()) return;
   std::vector<unsigned char> msg;
   for (int guard = 0; guard < 1024; ++guard) {
+    double delta = 0;
     try {
-      impl_->in->getMessage(&msg);
+      delta = impl_->in->getMessage(&msg);
     } catch (const RtMidiError&) {
       return;
     }
     if (msg.empty()) return;
+    midiTime_ += delta;
+    if (msg.size() == 1 && msg[0] >= 0xF8) {
+      if (realtime) realtime->emplace_back(msg[0], midiTime_);
+      continue;
+    }
     if (msg.size() < 3) continue;
     const int type = msg[0] & 0xF0, ch = msg[0] & 0x0F;
     Event e;

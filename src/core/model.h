@@ -20,6 +20,13 @@ enum class BlendMode : int {
 const char* blendModeName(BlendMode m);
 
 enum class Quantize : int { Off, Beat, Bar, Count };
+
+// A/B crossfader: layers on side A fade out as the fader moves to B.
+enum class CrossfadeSide : int { None, A, B, Count };
+enum class CrossfadeCurve : int { Linear, ConstantPower, Count };
+const char* crossfadeSideName(CrossfadeSide s);
+// Gain for a layer on `side` at fader position x (0 = all A, 1 = all B).
+float crossfadeGain(CrossfadeSide side, CrossfadeCurve curve, float x);
 const char* quantizeName(Quantize q);
 double quantizeBeats(Quantize q);  // grid size in beats (0 = off)
 
@@ -76,6 +83,9 @@ struct Layer {
   Param opacity;
   BlendMode blend = BlendMode::Normal;
   bool bypassed = false;
+  bool solo = false;                       // when any layer is solo, only solo layers show
+  CrossfadeSide crossfade = CrossfadeSide::None;
+  uint64_t group = 0;                      // LayerGroup id, 0 = none
   std::vector<std::optional<Clip>> clips;  // one slot per column
   std::vector<Effect> effects;
   float transitionSeconds = 0.f;           // crossfade when switching clips (0 = cut)
@@ -89,6 +99,14 @@ struct Layer {
   double transitionStart = -1;             // engine time the crossfade began
 };
 
+// Layers can be grouped: the group's opacity and bypass apply to all members.
+struct LayerGroup {
+  uint64_t id = 0;
+  std::string name;
+  Param opacity;
+  bool bypassed = false;
+};
+
 struct Column {
   uint64_t id = 0;
   std::string name;
@@ -98,6 +116,9 @@ struct Composition {
   std::string name = "Untitled";
   int width = 1920, height = 1080;
   Param master;
+  Param crossfader;  // 0 = side A, 1 = side B
+  CrossfadeCurve crossfadeCurve = CrossfadeCurve::ConstantPower;
+  std::vector<LayerGroup> groups;
   Quantize quantize = Quantize::Off;
   std::vector<Layer> layers;  // index 0 = bottom layer
   std::vector<Column> columns;
@@ -106,6 +127,8 @@ struct Composition {
   uint64_t nextId = 1;
 
   uint64_t newId() { return nextId++; }
+  const LayerGroup* groupById(uint64_t id) const;
+  bool anySolo() const;
   const Clip* clipAt(int layer, int column) const;
   Clip* clipAt(int layer, int column);
 };
@@ -113,6 +136,9 @@ struct Composition {
 // Builds Params for an ISF file's non-image inputs, allocating ids from `c`.
 std::vector<Param> paramsFromIsf(const IsfMeta& meta, Composition& c);
 Layer makeLayer(Composition& c, std::string name, size_t columns);
+LayerGroup makeGroup(Composition& c, std::string name);
+// Opacity multiplier from groups, solo, bypass and the crossfader (0 = hidden), given evaluated params.
+float layerVisibility(const Composition& c, const Layer& l, const ModContext& mod);
 Composition makeDefaultComposition(int layers, int columns);
 
 // Visits every Param in the composition (layer opacity, master, clip, effect params).
@@ -122,6 +148,8 @@ void forEachParam(Composition& c, Fn&& fn) {
     for (auto& e : fx) { fn(e.mix); for (auto& p : e.params) fn(p); }
   };
   fn(c.master);
+  fn(c.crossfader);
+  for (auto& g : c.groups) fn(g.opacity);
   effects(c.effects);
   for (auto& l : c.layers) {
     fn(l.opacity);

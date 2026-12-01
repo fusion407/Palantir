@@ -52,6 +52,51 @@ const char* autopilotModeName(AutopilotMode m) {
   }
 }
 
+const char* crossfadeSideName(CrossfadeSide s) {
+  switch (s) {
+    case CrossfadeSide::A: return "A";
+    case CrossfadeSide::B: return "B";
+    default: return "-";
+  }
+}
+
+float crossfadeGain(CrossfadeSide side, CrossfadeCurve curve, float x) {
+  x = std::clamp(x, 0.f, 1.f);
+  if (side == CrossfadeSide::None) return 1.f;
+  const float t = side == CrossfadeSide::A ? x : 1.f - x;  // how far the fader is away from this side
+  if (curve == CrossfadeCurve::Linear) return 1.f - t;
+  return std::cos(t * 1.57079632679f);  // constant power: equal loudness across the middle
+}
+
+const LayerGroup* Composition::groupById(uint64_t id) const {
+  for (auto& g : groups) if (g.id == id) return &g;
+  return nullptr;
+}
+
+bool Composition::anySolo() const {
+  for (auto& l : layers) if (l.solo) return true;
+  return false;
+}
+
+LayerGroup makeGroup(Composition& c, std::string name) {
+  LayerGroup g;
+  g.id = c.newId();
+  g.name = std::move(name);
+  g.opacity = makeFloatParam(c.newId(), "opacity", "Group opacity", 1.f, 0.f, 1.f);
+  return g;
+}
+
+float layerVisibility(const Composition& c, const Layer& l, const ModContext& mod) {
+  if (l.bypassed) return 0.f;
+  if (c.anySolo() && !l.solo) return 0.f;
+  float v = 1.f;
+  if (const LayerGroup* g = c.groupById(l.group)) {
+    if (g->bypassed) return 0.f;
+    v *= evaluate1(g->opacity, mod);
+  }
+  return v * crossfadeGain(l.crossfade, c.crossfadeCurve, evaluate1(c.crossfader, mod));
+}
+
 const char* quantizeName(Quantize q) {
   switch (q) {
     case Quantize::Off: return "Off";
@@ -118,6 +163,7 @@ Layer makeLayer(Composition& c, std::string name, size_t columns) {
 Composition makeDefaultComposition(int layers, int columns) {
   Composition c;
   c.master = makeFloatParam(c.newId(), "master", "Master", 1.f, 0.f, 1.f);
+  c.crossfader = makeFloatParam(c.newId(), "crossfader", "Crossfader", 0.5f, 0.f, 1.f);
   for (int i = 0; i < columns; ++i) c.columns.push_back({c.newId(), "Column " + std::to_string(i + 1)});
   for (int i = 0; i < layers; ++i)
     c.layers.push_back(makeLayer(c, "Layer " + std::to_string(i + 1), static_cast<size_t>(columns)));

@@ -444,6 +444,51 @@ bool Engine::apply(const Command& command) {
             }
             return true;
           },
+          [&](const cmd::SetLayerSolo& s) {
+            if (!validLayer(c, s.layer)) return false;
+            pushUndo("");
+            c.layers[static_cast<size_t>(s.layer)].solo = s.solo;
+            return true;
+          },
+          [&](const cmd::SetLayerCrossfade& s) {
+            if (!validLayer(c, s.layer)) return false;
+            pushUndo("");
+            c.layers[static_cast<size_t>(s.layer)].crossfade = s.side;
+            return true;
+          },
+          [&](const cmd::SetCrossfadeCurve& s) {
+            pushUndo("");
+            c.crossfadeCurve = s.curve;
+            return true;
+          },
+          [&](const cmd::GroupLayers& g) {
+            if (g.layers.empty()) return false;
+            for (int l : g.layers) if (!validLayer(c, l)) return false;
+            pushUndo("");
+            LayerGroup grp = makeGroup(c, g.name.empty() ? "Group " + std::to_string(c.groups.size() + 1) : g.name);
+            for (int l : g.layers) c.layers[static_cast<size_t>(l)].group = grp.id;
+            c.groups.push_back(std::move(grp));
+            return true;
+          },
+          [&](const cmd::SetLayerGroup& s) {
+            if (!validLayer(c, s.layer) || (s.group && !c.groupById(s.group))) return false;
+            pushUndo("");
+            c.layers[static_cast<size_t>(s.layer)].group = s.group;
+            return true;
+          },
+          [&](const cmd::SetGroupBypass& s) {
+            for (auto& g : c.groups)
+              if (g.id == s.group) { pushUndo(""); g.bypassed = s.bypassed; return true; }
+            return false;
+          },
+          [&](const cmd::RemoveGroup& r) {
+            auto it = std::find_if(c.groups.begin(), c.groups.end(), [&](const LayerGroup& g) { return g.id == r.group; });
+            if (it == c.groups.end()) return false;
+            pushUndo("");
+            for (auto& l : c.layers) if (l.group == r.group) l.group = 0;
+            c.groups.erase(it);
+            return true;
+          },
           [&](const cmd::SetAutopilot& a) {
             if (!validLayer(c, a.layer)) return false;
             pushUndo("autopilot:" + std::to_string(c.layers[static_cast<size_t>(a.layer)].id));

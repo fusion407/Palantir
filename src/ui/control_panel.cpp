@@ -338,6 +338,21 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   ImGui::SameLine();
   if (ImGui::Button("Composition")) selection_ = Target::composition();
   ImGui::SameLine();
+  ImGui::TextUnformatted("A");
+  ImGui::SameLine();
+  {
+    const Param& xf = engine.composition().crossfader;
+    float x = xf.value[0];
+    ImGui::SetNextItemWidth(110);
+    if (xf.phase.kind != PhaseKind::Manual) ImGui::BeginDisabled();
+    if (ImGui::SliderFloat("##xfade", &x, 0.f, 1.f, "")) out.push_back(SetParam{xf.id, {x, 0, 0, 0}});
+    if (xf.phase.kind != PhaseKind::Manual) ImGui::EndDisabled();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Crossfader: layers set to A fade out towards B (double-click a layer's A/B button to assign)");
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) selection_ = Target::composition();
+  }
+  ImGui::SameLine();
+  ImGui::TextUnformatted("B");
+  ImGui::SameLine();
   if (ImGui::Button("Output setup")) app.showOutputEditor = !app.showOutputEditor;
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Screens, slices, warping, soft-edge blending and LED pixel mapping");
   if (router_) {
@@ -567,12 +582,26 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
       float op = layer.opacity.value[0];
       if (ImGui::SliderFloat("##op", &op, 0.f, 1.f, "Opacity %.2f")) out.push_back(SetLayerOpacity{li, op});
     }
-    ImGui::SetNextItemWidth(kLayerPanelW - 16);
+    ImGui::SetNextItemWidth(kLayerPanelW - 76);
     if (ImGui::BeginCombo("##blend", blendModeName(layer.blend))) {
       for (int m = 0; m < static_cast<int>(BlendMode::Count); ++m)
         if (ImGui::Selectable(blendModeName(static_cast<BlendMode>(m)), m == static_cast<int>(layer.blend)))
           out.push_back(SetLayerBlend{li, static_cast<BlendMode>(m)});
       ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (layer.solo) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.9f, 0.75f, 0.1f, 1));
+    if (ImGui::SmallButton("S")) out.push_back(SetLayerSolo{li, !layer.solo});
+    if (layer.solo) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Solo: while any layer is solo, only solo layers show");
+    ImGui::SameLine();
+    const char* side = layer.crossfade == CrossfadeSide::A ? "A" : layer.crossfade == CrossfadeSide::B ? "B" : "-";
+    if (ImGui::SmallButton((std::string(side) + "##xf").c_str()))
+      out.push_back(SetLayerCrossfade{li, static_cast<CrossfadeSide>((static_cast<int>(layer.crossfade) + 1) % 3)});
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Crossfader side: - (unaffected) / A / B. Click to cycle.");
+    if (const LayerGroup* g = comp.groupById(layer.group)) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", g->name.c_str());
     }
     ImGui::EndChild();
     if (layerSelected) ImGui::PopStyleColor();
@@ -706,12 +735,38 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
     case Target::Kind::Composition:
       ImGui::TextDisabled("COMPOSITION");
       drawParamRow(comp.master, mod, out);
+      drawParamRow(comp.crossfader, mod, out);
+      {
+        int curve = static_cast<int>(comp.crossfadeCurve);
+        ImGui::SetNextItemWidth(200);
+        if (ImGui::Combo("Crossfade curve", &curve, "Linear\0Constant power\0")) out.push_back(SetCrossfadeCurve{static_cast<CrossfadeCurve>(curve)});
+      }
       break;
     case Target::Kind::Layer: {
       const int li = selection_.layer;
       const auto& l = comp.layers[static_cast<size_t>(li)];
       ImGui::TextDisabled("LAYER  %s", l.name.c_str());
       drawParamRow(l.opacity, mod, out);
+      ImGui::SeparatorText("Group");
+      {
+        const LayerGroup* g = comp.groupById(l.group);
+        ImGui::SetNextItemWidth(200);
+        if (ImGui::BeginCombo("##group", g ? g->name.c_str() : "No group")) {
+          if (ImGui::Selectable("No group", !g)) out.push_back(SetLayerGroup{li, 0});
+          for (auto& grp : comp.groups)
+            if (ImGui::Selectable(grp.name.c_str(), g && g->id == grp.id)) out.push_back(SetLayerGroup{li, grp.id});
+          if (ImGui::Selectable("+ New group")) out.push_back(GroupLayers{{li}, ""});
+          ImGui::EndCombo();
+        }
+        if (g) {
+          ImGui::SameLine();
+          bool gb = g->bypassed;
+          if (ImGui::Checkbox("Bypass group", &gb)) out.push_back(SetGroupBypass{g->id, gb});
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Ungroup all")) out.push_back(RemoveGroup{g->id});
+          drawParamRow(g->opacity, mod, out);
+        }
+      }
       ImGui::SeparatorText("Transition & autopilot");
       float tr = l.transitionSeconds;
       ImGui::SetNextItemWidth(220);
@@ -814,6 +869,9 @@ void ControlPanel::drawControl(const Engine& engine, ControlState& cs) {
   cs.midiRequested |= portCombo("In", cs.midiIns, cs.midiIn);
   cs.midiRequested |= portCombo("Out", cs.midiOuts, cs.midiOut);
   if (cs.midiIns.empty()) ImGui::TextDisabled("No MIDI inputs found. Connect a controller and restart.");
+  ImGui::Checkbox("Follow MIDI clock", &cs.followMidiClock);
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Take the tempo from the MIDI input's clock (24 ppq); MIDI Start resyncs the bar.");
+  if (cs.followMidiClock) { ImGui::SameLine(); ImGui::TextDisabled("%s", cs.midiClockStatus.c_str()); }
   if (!cs.midiStatus.empty()) ImGui::TextDisabled("%s", cs.midiStatus.c_str());
 
   // --- OSC ---

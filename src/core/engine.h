@@ -62,7 +62,14 @@ struct SetClipReverse { int layer, column; bool reverse; };
 struct SetCue { int layer, column, slot; double seconds; };  // seconds < 0 clears the cue
 struct SetLayerTransition { int layer; float seconds; };
 struct SetAutopilot { int layer; Autopilot autopilot; };
-struct SetOutput { OutputSetup output; };  // replaces the whole advanced-output setup; ids of 0 are assigned
+struct SetOutput { OutputSetup output; };
+struct SetLayerSolo { int layer; bool solo; };
+struct SetLayerCrossfade { int layer; CrossfadeSide side; };
+struct SetCrossfadeCurve { CrossfadeCurve curve; };
+struct GroupLayers { std::vector<int> layers; std::string name; };  // new group from layers
+struct SetLayerGroup { int layer; uint64_t group; };                // 0 = ungroup
+struct SetGroupBypass { uint64_t group; bool bypassed; };
+struct RemoveGroup { uint64_t group; };  // replaces the whole advanced-output setup; ids of 0 are assigned
 }  // namespace cmd
 
 using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLayer, cmd::ClearAll, cmd::SetBpm,
@@ -72,7 +79,9 @@ using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLay
                              cmd::SetMasterOpacity, cmd::AddLayer, cmd::AddColumn, cmd::SetParam, cmd::SetPhase,
                              cmd::AddEffect, cmd::RemoveEffect, cmd::MoveEffect, cmd::SetEffectBypass,
                              cmd::SetQuantize, cmd::SetClipPlayMode, cmd::SetClipReverse, cmd::SetCue,
-                             cmd::SetLayerTransition, cmd::SetAutopilot, cmd::SetOutput>;
+                             cmd::SetLayerTransition, cmd::SetAutopilot, cmd::SetOutput, cmd::SetLayerSolo,
+                             cmd::SetLayerCrossfade, cmd::SetCrossfadeCurve, cmd::GroupLayers, cmd::SetLayerGroup,
+                             cmd::SetGroupBypass, cmd::RemoveGroup>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1

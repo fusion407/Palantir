@@ -118,6 +118,12 @@ json stateObject(const Engine& engine, const std::string& file) {
   j["tempo"] = {{"bpm", engine.clock().bpm()}, {"beat", engine.beats()}};
   j["quantize"] = kQuantize[static_cast<int>(c.quantize)];
   j["master"] = paramJson(c.master, idx);
+  j["crossfader"] = paramJson(c.crossfader, idx);
+  j["crossfadeCurve"] = c.crossfadeCurve == CrossfadeCurve::Linear ? "linear" : "power";
+  j["groups"] = json::array();
+  for (size_t g = 0; g < c.groups.size(); ++g)
+    j["groups"].push_back({{"index", g + 1}, {"id", c.groups[g].id}, {"name", c.groups[g].name},
+                           {"opacity", paramJson(c.groups[g].opacity, idx)}, {"bypassed", c.groups[g].bypassed}});
   j["effects"] = effectsJson(c.effects, idx);
   j["canUndo"] = engine.canUndo();
   j["canRedo"] = engine.canRedo();
@@ -132,6 +138,9 @@ json stateObject(const Engine& engine, const std::string& file) {
                {"opacity", paramJson(l.opacity, idx)},
                {"blend", kBlends[static_cast<int>(l.blend)]},
                {"bypassed", l.bypassed},
+               {"solo", l.solo},
+               {"crossfade", l.crossfade == CrossfadeSide::A ? "a" : l.crossfade == CrossfadeSide::B ? "b" : "none"},
+               {"group", [&]() -> json { for (size_t g = 0; g < c.groups.size(); ++g) if (c.groups[g].id == l.group) return g + 1; return nullptr; }()},
                {"transition", l.transitionSeconds},
                {"autopilot", {{"mode", kAutopilot[static_cast<int>(l.autopilot.mode)]}, {"amount", l.autopilot.amount},
                               {"unit", l.autopilot.inBeats ? "beats" : "seconds"}}},
@@ -286,6 +295,7 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
       if (m == "GET") return HttpResponse::json(200, stateJson(*ctx.engine, ctx.currentFile ? ctx.currentFile() : ""));
       if (m == "PUT") {
         const json b = parseBody(req);
+        if (b.contains("crossfadeCurve")) ctx.apply(cmd::SetCrossfadeCurve{b["crossfadeCurve"].get<std::string>() == "linear" ? CrossfadeCurve::Linear : CrossfadeCurve::ConstantPower});
         if (b.contains("quantize")) {
           const int q = indexOf(kQuantize, b["quantize"].get<std::string>());
           if (q < 0) return bad("quantize: off|beat|bar");
@@ -355,6 +365,21 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
           ctx.apply(cmd::SetLayerBlend{l, static_cast<BlendMode>(bl)});
         }
         if (b.contains("bypassed")) ctx.apply(cmd::SetLayerBypass{l, b["bypassed"].get<bool>()});
+        if (b.contains("solo")) ctx.apply(cmd::SetLayerSolo{l, b["solo"].get<bool>()});
+        if (b.contains("crossfade")) {
+          const std::string side = b["crossfade"].get<std::string>();
+          ctx.apply(cmd::SetLayerCrossfade{l, side == "a" || side == "A" ? CrossfadeSide::A : side == "b" || side == "B" ? CrossfadeSide::B : CrossfadeSide::None});
+        }
+        if (b.contains("group")) {
+          const json& g = b["group"];
+          uint64_t gid = 0;
+          if (g.is_number_integer()) {
+            const int gi = g.get<int>() - 1;
+            if (gi < 0 || gi >= static_cast<int>(comp.groups.size())) return bad("no such group");
+            gid = comp.groups[static_cast<size_t>(gi)].id;
+          }
+          ctx.apply(cmd::SetLayerGroup{l, gid});
+        }
         if (b.contains("transition")) ctx.apply(cmd::SetLayerTransition{l, b["transition"].get<float>()});
         if (b.contains("autopilot")) {
           const json& a = b["autopilot"];
@@ -433,6 +458,26 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
       }
     }
 
+    // --- layer groups ---
+    if (p[0] == "groups") {
+      if (p.size() == 1 && m == "POST") {
+        const json b = parseBody(req);
+        std::vector<int> layers;
+        for (auto& v : b.value("layers", json::array())) layers.push_back(v.get<int>() - 1);
+        if (!ctx.apply(cmd::GroupLayers{layers, b.value("name", "")})) return bad("body needs \"layers\": [1-based layer numbers]");
+        return HttpResponse::json(201, json{{"group", ctx.engine->composition().groups.size()}}.dump());
+      }
+      const int g = p.size() >= 2 ? toIndex(p[1]) : -1;
+      if (g < 0 || g >= static_cast<int>(comp.groups.size())) return notFound("no such group");
+      const uint64_t gid = comp.groups[static_cast<size_t>(g)].id;
+      if (p.size() == 2 && m == "PUT") {
+        const json b = parseBody(req);
+        if (b.contains("bypassed")) ctx.apply(cmd::SetGroupBypass{gid, b["bypassed"].get<bool>()});
+        return ok();
+      }
+      if (p.size() == 2 && m == "DELETE") { ctx.apply(cmd::RemoveGroup{gid}); return ok(); }
+    }
+
     // --- advanced output ---
     if (rest == "output" && m == "GET") return ok(outputToJson(comp.output));
     if (rest == "output" && m == "PUT") {
@@ -484,7 +529,10 @@ std::string openApiJson() {
       {"post", "/columns", "Add a column.", nullptr},
       {"post", "/columns/{m}/trigger", "Trigger every clip in column m (respects launch quantize).", nullptr},
       {"post", "/layers", "Add a layer.", nullptr},
-      {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"transition":0.5,"autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
+      {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"solo":false,"crossfade":"a|b|none","group":1,"transition":0.5,"autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
+      {"post", "/groups", "Group layers; group opacity is the parameter groups/N/opacity.", R"({"layers":[1,2],"name":"Backgrounds"})"},
+      {"put", "/groups/{n}", "Bypass a group.", R"({"bypassed":true})"},
+      {"delete", "/groups/{n}", "Ungroup.", nullptr},
       {"post", "/layers/{n}/clear", "Stop layer n.", nullptr},
       {"put", "/layers/{n}/clips/{m}", "Put a clip in a cell.", R"({"path":"C:/media/loop.mov","kind":"movie|generator|spout","name":"optional"})"},
       {"delete", "/layers/{n}/clips/{m}", "Remove a clip.", nullptr},

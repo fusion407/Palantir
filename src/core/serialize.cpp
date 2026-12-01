@@ -240,6 +240,10 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
   j["bpm"] = f.bpm;
   j["quantize"] = static_cast<int>(c.quantize);
   j["master"] = paramToJson(c.master);
+  j["crossfader"] = paramToJson(c.crossfader);
+  j["crossfadeCurve"] = static_cast<int>(c.crossfadeCurve);
+  j["groups"] = json::array();
+  for (auto& g : c.groups) j["groups"].push_back({{"name", g.name}, {"opacity", paramToJson(g.opacity)}, {"bypassed", g.bypassed}});
   j["effects"] = effectsToJson(c.effects, base);
   if (!c.output.empty()) j["output"] = outputToJson(c.output);
   j["columns"] = json::array();
@@ -250,6 +254,9 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
                {"opacity", paramToJson(l.opacity)},
                {"blend", static_cast<int>(l.blend)},
                {"bypassed", l.bypassed},
+               {"solo", l.solo},
+               {"crossfade", static_cast<int>(l.crossfade)},
+               {"group", [&] { for (size_t g = 0; g < c.groups.size(); ++g) if (c.groups[g].id == l.group) return static_cast<int>(g); return -1; }()},
                {"transition", l.transitionSeconds},
                {"autopilot", {{"mode", static_cast<int>(l.autopilot.mode)}, {"inBeats", l.autopilot.inBeats},
                               {"amount", l.autopilot.amount}}},
@@ -299,6 +306,15 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
     c.quantize = static_cast<Quantize>(std::clamp(j.value("quantize", 0), 0, static_cast<int>(Quantize::Count) - 1));
     c.master = makeFloatParam(c.newId(), "master", "Master", 1.f, 0.f, 1.f);
     if (j.contains("master")) applyParam(j["master"], c.master);
+    c.crossfader = makeFloatParam(c.newId(), "crossfader", "Crossfader", 0.5f, 0.f, 1.f);
+    if (j.contains("crossfader")) applyParam(j["crossfader"], c.crossfader);
+    c.crossfadeCurve = static_cast<CrossfadeCurve>(std::clamp(j.value("crossfadeCurve", 1), 0, static_cast<int>(CrossfadeCurve::Count) - 1));
+    for (auto& jg : j.value("groups", json::array())) {
+      LayerGroup g = makeGroup(c, jg.value("name", "Group"));
+      if (jg.contains("opacity")) applyParam(jg["opacity"], g.opacity);
+      g.bypassed = jg.value("bypassed", false);
+      c.groups.push_back(std::move(g));
+    }
     effectsFromJson(j.value("effects", json::array()), c.effects, c, base, warnings);
     for (auto& jc : j.value("columns", json::array()))
       c.columns.push_back({c.newId(), jc.value("name", "Column " + std::to_string(c.columns.size() + 1))});
@@ -308,6 +324,9 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
       if (jl.contains("opacity")) applyParam(jl["opacity"], l.opacity);
       l.blend = static_cast<BlendMode>(std::clamp(jl.value("blend", 0), 0, static_cast<int>(BlendMode::Count) - 1));
       l.bypassed = jl.value("bypassed", false);
+      l.solo = jl.value("solo", false);
+      l.crossfade = static_cast<CrossfadeSide>(std::clamp(jl.value("crossfade", 0), 0, static_cast<int>(CrossfadeSide::Count) - 1));
+      if (const int gi = jl.value("group", -1); gi >= 0 && gi < static_cast<int>(c.groups.size())) l.group = c.groups[static_cast<size_t>(gi)].id;
       l.transitionSeconds = jl.value("transition", 0.f);
       if (jl.contains("autopilot")) {
         const auto& ja = jl["autopilot"];

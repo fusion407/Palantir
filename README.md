@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M6**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, and advanced output (projector warping and blending, LED pixel mapping). See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M7a**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), and an A/B crossfader, solo, layer groups, and MIDI clock sync. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 57 unit tests |
+| `palantir_tests` | 62 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -72,6 +72,10 @@ The demo grid shows off modulation:
 | Trigger a whole column | Column header button, or keys **1–9** |
 | Clear all layers | **Space** or *Clear All* |
 | Tap tempo | **T** or *TAP*. Use ◀ ▶ to nudge and *Resync* to set the bar start. |
+| Crossfade between two sets of layers | Each layer's **-/A/B** button picks its side. The **A–B** slider in the toolbar fades between them. The curve is linear or constant power (Composition properties). |
+| Isolate a layer | **S** (solo). While any layer is solo, only solo layers show. |
+| Group layers | Layer properties → *Group* → *+ New group*, then add other layers to it. Group opacity and bypass apply to every member. |
+| Sync to a DJ mixer or DAW | Control tab → *Follow MIDI clock*. MIDI Start resyncs the bar. |
 | Launch on the beat or bar | *Launch quantize*: Off, Beat, or Bar. Pending cells blink until they fire. |
 
 ### Live control (MIDI, OSC, keyboard)
