@@ -267,11 +267,20 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
 - Costs: the sent picture trails the output by about 2–3 frames. B stalled for about 0.4 s once when its receiver connected.
 - Not done: NDI audio, a setting for the send rate (fixed at 60 fps), and testing with NDI hardware or other NDI apps (Studio Monitor, Test Patterns).
 
+### M12 — Camera and capture-device input — ✅ done 2026-12-01
+- ✅ `video::CameraReceiver` (Windows Media Foundation, part of Windows: no extra licence). Each device is captured on its own detached thread, so closing never waits on a camera that stopped sending, and clips using the same device share one capture. The source reader converts YUV/MJPG to RGB. It picks the largest native mode up to 1920×1080, then the highest frame rate. A device that fails (busy, unplugged) is retried every few seconds.
+- ✅ New clip source kind `camera` (device name), saved in compositions. **[CAM]** items in the library to drag onto the grid; REST `kind: "camera"`; the device list refreshes in the background.
+- ✅ Verified:
+  - 100 unit tests: the camera kind through the engine, files and REST, device listing, and an unknown device reporting an error.
+  - Opt-in capture test (`PALANTIR_TEST_CAMERA`), numbers only, no images kept: the USB "SD webcam 5160" delivered 1280×720 at about 20 fps, and "Iriun Webcam" 1920×1080 at 27 fps (black: no phone connected).
+  - In the app: the webcam as a clip rendered at 165 fps, and the output's average brightness matched the camera's (157 vs 161/255). The capture was deleted without being looked at.
+- Not done: picking a resolution or frame rate per clip; DeckLink, AJA and Datapath SDK capture; audio from capture devices. The NDI Webcam virtual camera delivers no frames until it is pointed at an NDI source in NDI Tools.
+
 ### Still open
 | Item | Status |
 |---|---|
 | **ML on the GPU** | DirectML needs the DirectML redistributable (Microsoft licence, 200 MB) on this machine. Needs your OK. A person-specific segmentation model (U²-Net human-seg, Apache 2.0, 176 MB) is another option. |
-| **Capture cards** (DeckLink) and **DJ-deck sync** (TCNet / StageLinQ) | Not started. Need vendor SDKs or protocol licences. |
+| **Pro capture cards** (DeckLink, AJA, Datapath SDKs) and **DJ-deck sync** (TCNet / StageLinQ) | Not started. Need vendor SDKs or protocol licences. USB and UVC capture devices work through M12. |
 
 ## Immediate next steps
 1. Try NDI with NDI Studio Monitor and Test Patterns, and MIDI control, MIDI clock and LTC on real hardware.

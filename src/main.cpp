@@ -45,6 +45,7 @@
 #include "core/serialize.h"
 #include "media/recorder.h"
 #include "ui/file_dialog.h"
+#include "video/camera_io.h"
 #include "video/ndi_io.h"
 #include "video/spout_io.h"
 #include "stb_image_write.h"
@@ -562,6 +563,7 @@ int main(int argc, char** argv) {
     for (auto& d : {opt.shaders, opt.effects, opt.graphs, opt.media, opt.plugins}) add(d);
     for (auto& s : app.spoutSenders) items.push_back({"spout", s, s});
     for (auto& s : app.ndiSources) items.push_back({"ndi", s, s});
+    for (auto& s : app.cameras) items.push_back({"camera", s, s});
     return items;
   };
   apiCtx.openComposition = [&](const std::string& path, std::string& e) {
@@ -908,6 +910,9 @@ int main(int argc, char** argv) {
     if (app.spoutRefresh || now - lastSpoutScan > 2.0) {
       app.spoutSenders = video::spoutSenders();
       if (app.ndiAvailable) app.ndiSources = video::ndiSources();
+      // Cameras: rescanned in the background (plugging one in shows up within a few seconds).
+      app.cameras = video::cameraDevices();
+      video::refreshCameraDevices();
       lastSpoutScan = now;
       app.spoutRefresh = false;
     }

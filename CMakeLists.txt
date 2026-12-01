@@ -163,6 +163,7 @@ add_library(palantir_core STATIC
   src/render/ffgl_host.cpp
   src/video/spout_io.cpp
   src/video/ndi_io.cpp
+  src/video/camera_io.cpp
   src/render/gl.cpp
   src/render/isf.cpp
   src/render/compositor.cpp
@@ -175,7 +176,7 @@ if(WIN32)
 endif()
 target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec miniaudio_impl rtmidi Ableton::Link)
 if(WIN32)
-  target_link_libraries(palantir_core PUBLIC ws2_32)
+  target_link_libraries(palantir_core PUBLIC ws2_32 mf mfplat mfreadwrite mfuuid ole32)
 endif()
 
 function(palantir_warnings target)
@@ -267,7 +268,7 @@ palantir_warnings(palantir_mcp)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp tests/ndi_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp tests/ndi_test.cpp tests/camera_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)

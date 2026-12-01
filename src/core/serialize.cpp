@@ -122,6 +122,7 @@ const char* kindName(SourceKind k) {
     case SourceKind::Movie: return "movie";
     case SourceKind::Spout: return "spout";
     case SourceKind::Ndi: return "ndi";
+    case SourceKind::Camera: return "camera";
   }
   return "generator";
 }
@@ -130,6 +131,7 @@ SourceKind kindFrom(const std::string& s) {
   if (s == "movie") return SourceKind::Movie;
   if (s == "spout") return SourceKind::Spout;
   if (s == "ndi") return SourceKind::Ndi;
+  if (s == "camera") return SourceKind::Camera;
   return SourceKind::Generator;
 }
 

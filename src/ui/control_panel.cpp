@@ -29,6 +29,7 @@ constexpr const char* kCellPayload = "PLT_CELL";
 constexpr const char* kFilePayload = "PLT_FILE";
 constexpr const char* kSpoutPayload = "PLT_SPOUT";
 constexpr const char* kNdiPayload = "PLT_NDI";
+constexpr const char* kCameraPayload = "PLT_CAM";
 
 struct CellRef { int layer, column; };
 
@@ -538,6 +539,18 @@ void ControlPanel::drawBrowser(AppState& app) {
     }
     ImGui::PopID();
   }
+  cameras_ = app.cameras;
+  for (size_t i = 0; i < cameras_.size(); ++i) {
+    ImGui::PushID(static_cast<int>(30000 + i));
+    ImGui::Selectable(("[CAM] " + cameras_[i]).c_str());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Camera or capture device. Drag onto a grid cell.");
+    if (ImGui::BeginDragDropSource()) {
+      ImGui::SetDragDropPayload(kCameraPayload, cameras_[i].c_str(), cameras_[i].size() + 1);
+      ImGui::Text("%s", cameras_[i].c_str());
+      ImGui::EndDragDropSource();
+    }
+    ImGui::PopID();
+  }
   ndiSources_ = app.ndiSources;
   for (size_t i = 0; i < ndiSources_.size(); ++i) {
     ImGui::PushID(static_cast<int>(20000 + i));
@@ -768,6 +781,11 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
           const std::string name(static_cast<const char*>(p->Data));
           out.push_back(AssignClip{li, c, {SourceKind::Spout, std::filesystem::path(reinterpret_cast<const char8_t*>(name.c_str()))},
                                    "Spout: " + name});
+        }
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kCameraPayload)) {
+          const std::string name(static_cast<const char*>(p->Data));
+          out.push_back(AssignClip{li, c, {SourceKind::Camera, std::filesystem::path(reinterpret_cast<const char8_t*>(name.c_str()))},
+                                   "Camera: " + name});
         }
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kNdiPayload)) {
           const std::string name(static_cast<const char*>(p->Data));

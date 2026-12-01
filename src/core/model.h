@@ -32,8 +32,9 @@ float crossfadeGain(CrossfadeSide side, CrossfadeCurve curve, float x);
 const char* quantizeName(Quantize q);
 double quantizeBeats(Quantize q);  // grid size in beats (0 = off)
 
-enum class SourceKind { Generator, Movie, Spout, Ndi };  // Spout / Ndi: path holds the sender / source name
-inline bool isLiveSource(SourceKind k) { return k == SourceKind::Spout || k == SourceKind::Ndi; }
+// Spout / Ndi / Camera: path holds the sender, source or capture device name.
+enum class SourceKind { Generator, Movie, Spout, Ndi, Camera };
+inline bool isLiveSource(SourceKind k) { return k == SourceKind::Spout || k == SourceKind::Ndi || k == SourceKind::Camera; }
 
 // How a clip's playhead maps to movie frames.
 enum class PlayMode : int { Loop, Bounce, OnceHold, RandomBeat, Count };

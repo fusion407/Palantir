@@ -76,7 +76,8 @@ struct AppState {
   char ndiName[64] = "Palantir";
   std::vector<std::string> ndiSources;
   bool ndiAvailable = false;
-  std::string ndiStatus;            // why NDI is unavailable, or the connection count
+  std::string ndiStatus;
+  std::vector<std::string> cameras;  // capture devices            // why NDI is unavailable, or the connection count
   bool undoRequested = false, redoRequested = false;
   int monitor = 0;
   bool fullscreen = false;
@@ -134,6 +135,7 @@ class ControlPanel {
   std::vector<BrowserEntry> entries_;
   std::vector<std::string> spoutSenders_;  // snapshot for drag payloads
   std::vector<std::string> ndiSources_;
+  std::vector<std::string> cameras_;
   int hoveredLayer_ = -1, hoveredColumn_ = -1;
   core::Target selection_ = core::Target::composition();
   control::Router* router_ = nullptr;

@@ -21,6 +21,7 @@
 #include "render/ffgl_host.h"
 #include "render/graph_renderer.h"
 #include "render/isf.h"
+#include "video/camera_io.h"
 #include "video/ndi_io.h"
 #include "video/spout_io.h"
 
@@ -91,6 +92,7 @@ class Compositor {
     std::unique_ptr<media::HapPlayer> hap;
     std::unique_ptr<video::SpoutReceiver> spout;
     std::unique_ptr<video::NdiReceiver> ndi;
+    std::unique_ptr<video::CameraReceiver> camera;
     std::unique_ptr<GraphInstance> graph;
     GLuint hapTex = 0, hapAlphaTex = 0;  // alpha: Hap Q Alpha's second (RGTC1) plane
     int texW = 0, texH = 0;  // padded to multiples of 4

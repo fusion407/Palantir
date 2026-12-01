@@ -290,6 +290,8 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
   std::string err;
   if (clip.source.kind == core::SourceKind::Spout) {
     r.spout = std::make_unique<video::SpoutReceiver>();
+  } else if (clip.source.kind == core::SourceKind::Camera) {
+    r.camera = std::make_unique<video::CameraReceiver>();
   } else if (clip.source.kind == core::SourceKind::Ndi) {
     r.ndi = std::make_unique<video::NdiReceiver>();
     std::string why;
@@ -460,13 +462,24 @@ bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position,
                 values.lookup(), 0, target.fbo, target.w, target.h, [this] { drawFullscreen(); });
     return true;
   }
-  if (r.spout || r.ndi) {
-    // Live sources: both deliver a top-down RGBA texture.
+  if (r.spout || r.ndi || r.camera) {
+    // Live sources: all deliver a top-down RGBA texture.
     const auto u8 = clip.source.path.u8string();
     const std::string name(reinterpret_cast<const char*>(u8.c_str()), u8.size());
-    if (r.spout ? !r.spout->receive(name) : !r.ndi->receive(name)) return false;
-    const GLuint tex = r.spout ? r.spout->texture() : r.ndi->texture();
-    const int tw = r.spout ? r.spout->width() : r.ndi->width(), th = r.spout ? r.spout->height() : r.ndi->height();
+    GLuint tex = 0;
+    int tw = 0, th = 0;
+    if (r.spout) {
+      if (!r.spout->receive(name)) return false;
+      tex = r.spout->texture(); tw = r.spout->width(); th = r.spout->height();
+    } else if (r.ndi) {
+      if (!r.ndi->receive(name)) return false;
+      tex = r.ndi->texture(); tw = r.ndi->width(); th = r.ndi->height();
+    } else {
+      const bool ok = r.camera->receive(name);
+      r.error = r.camera->status().error;
+      if (!ok) return false;
+      tex = r.camera->texture(); tw = r.camera->width(); th = r.camera->height();
+    }
     bindTarget(target);
     gl::glUseProgram(movieProg_);
     gl::glActiveTexture(GL_TEXTURE0);
