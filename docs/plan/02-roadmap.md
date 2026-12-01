@@ -220,6 +220,18 @@ Wire-equivalent, in an original design.
   - Live with synthesized LTC from 01:00:20:00: after chase was turned on over REST with start 01:00:00:00, layer 1's playhead read 29.30 s at timecode 01:00:29:06, while free-running layers read 9.48 s.
 - Not verified: a real multi-channel interface carrying LTC on one channel (no such hardware here).
 
+### M10 — Graph follow-ups — ✅ done 2026-12-01
+- ✅ **Image file** node: PNG, JPEG, BMP, TGA and GIF (first frame) through stb_image, with fit, fill and stretch. It reloads when the file changes.
+- ✅ **Sub-graph** node: runs another `.pgraph` inside a graph. Its params become slots p1..p6, labelled, ranged and defaulted by the inner params; an effect sub-graph receives the node's image input. Loops (a graph containing itself, directly or further down) and nesting deeper than 8 are refused with an error on the node. Editing an inner graph reloads every graph that uses it.
+- ✅ Node files are stored relative to the graph file.
+- ✅ Editor: mouse-wheel zoom (30–200%) around the cursor, a file button on image and sub-graph nodes (red with a tooltip when the file can't be used), *Open sub-graph*, and a *Graphs* menu.
+- ✅ Bundled example: `graphs/card-mirror.pgraph` (a test card through the `graphs/parts/mirror-tint.pgraph` sub-graph, hue swept by an LFO), plus `graphs/images/test-card.png`.
+- ✅ Verified:
+  - 90 unit tests, including slot names, path resolution, the sub-graph info and connection rules, file round trip, and PNG decoding.
+  - Editor captures at 100% and 60% zoom, and of a graph that contains itself, whose node shows the error.
+  - The example played as a clip through the REST API, captured at 1920×1080.
+- Not verified: editing by mouse (picking files, zooming with the wheel), and hot reload of an edited inner graph while it plays.
+
 ### Still open
 | Item | Status |
 |---|---|
@@ -230,6 +242,5 @@ Wire-equivalent, in an original design.
 
 ## Immediate next steps
 1. Decide on Ableton Link (GPL vs. commercial licence), ML model downloads, and the NDI SDK licence.
-2. Node graphs: sub-graphs, image file nodes, canvas zoom.
-3. Try MIDI control, MIDI clock and LTC on real hardware (APC mini-style template included).
-4. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.
+2. Try MIDI control, MIDI clock and LTC on real hardware (APC mini-style template included).
+3. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.

@@ -5,7 +5,9 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/graph.h"
@@ -34,6 +36,7 @@ class GraphEditor {
   bool readPreviewRGBA(std::vector<unsigned char>& rgba, int& w, int& h);
   core::graph::Graph& graph() { return graph_; }
   void edited();  // call after changing graph() directly
+  void setZoom(float z) { zoom_ = z < 0.3f ? 0.3f : z > 2.f ? 2.f : z; }
 
  private:
   struct PinRef {
@@ -46,6 +49,8 @@ class GraphEditor {
   void save();
   void drawCanvas();
   void drawSide(GLuint input);
+  const core::graph::SubgraphInfo& subInfo(const core::graph::Node& n);
+  std::vector<const core::graph::PortDef*> visibleInputs(const core::graph::Node& n, const core::graph::NodeDef& d);
 
   bool open_ = false, focused_ = false;
   std::filesystem::path file_;
@@ -55,6 +60,9 @@ class GraphEditor {
   std::string status_, error_;
   // Canvas.
   float scrollX_ = 0, scrollY_ = 0;
+  float zoom_ = 1;
+  std::map<std::filesystem::path, std::pair<double, core::graph::SubgraphInfo>> subInfo_;  // checked at, info
+  double depCheckAt_ = 0;
   uint64_t selected_ = 0;
   bool draggingNode_ = false;
   bool linking_ = false;

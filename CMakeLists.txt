@@ -145,6 +145,8 @@ add_library(palantir_core STATIC
   src/media/recorder.cpp
   src/media/stb_dxt_impl.c
   src/media/stb_image_write_impl.c
+  src/media/stb_image_impl.c
+  src/media/image.cpp
   src/api/http_server.cpp
   src/api/rest_api.cpp
   src/core/serialize.cpp
@@ -205,7 +207,7 @@ palantir_warnings(palantir_mcp)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)

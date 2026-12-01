@@ -61,6 +61,7 @@ namespace {
 struct Options {
   fs::path shaders, effects, media, plugins, graphs;
   fs::path editGraph;  // open this graph in the editor at startup
+  float graphZoom = 1;  // editor canvas zoom at startup (tests / captures)
   fs::path composition;  // open at startup
   fs::path record;       // start recording at startup (tests)
   bool spoutOut = false;
@@ -110,6 +111,7 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--media") o.media = next();
     else if (s == "--graphs") o.graphs = next();
     else if (s == "--edit-graph") o.editGraph = next();
+    else if (s == "--graph-zoom") o.graphZoom = std::stof(next());
     else if (s == "--empty") o.empty = true;
     else if (s == "--no-audio") o.noAudio = true;
     else if (s == "--fake-audio") o.fakeAudio = true;
@@ -458,6 +460,7 @@ int main(int argc, char** argv) {
   auto graphEditor = std::make_unique<ui::GraphEditor>();
   app.graphDir = opt.graphs;
   if (!opt.editGraph.empty()) app.editGraph = opt.editGraph;
+  graphEditor->setZoom(opt.graphZoom);
 
   // Recording and Spout.
   media::Recorder recorder;

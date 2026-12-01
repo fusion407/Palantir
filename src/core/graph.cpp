@@ -63,6 +63,11 @@ std::vector<NodeDef> buildDefs() {
   d.push_back({"kaleido", "Kaleidoscope", "Textures", {tex("image"), f("segments", 6, 2, 24), f("rotate", 0, -1, 1)}, {tex("image")}, true});
   d.push_back({"displace", "Displace", "Textures", {tex("image"), tex("map"), f("amount", 0.05f, -0.5f, 0.5f)}, {tex("image")}, true});
   d.push_back({"threshold", "Threshold", "Textures", {tex("image"), f("level", 0.5f, 0, 1), f("softness", 0.05f, 0, 0.5f)}, {tex("image")}, true});
+  d.push_back({"image", "Image file", "Textures", {choice("fit", {"Fit", "Fill", "Stretch"})}, {tex("image")}, true});
+  d.push_back({"subgraph", "Sub-graph", "Graphs",
+               {tex("image"), f("p1", 0.5f, 0, 1), f("p2", 0.5f, 0, 1), f("p3", 0.5f, 0, 1), f("p4", 0.5f, 0, 1),
+                f("p5", 0.5f, 0, 1), f("p6", 0.5f, 0, 1)},
+               {tex("image")}, true});
   d.push_back({"feedback", "Feedback", "Textures",
                {tex("image"), f("decay", 0.9f, 0, 1), f("zoom", 1.01f, 0.9f, 1.1f), f("rotate", 0, -0.05f, 0.05f)},
                {tex("image")}, true});
@@ -214,11 +219,48 @@ std::vector<ExposedParam> exposedParams(const Graph& g) {
   return out;
 }
 
+std::string subgraphPort(int slot) { return "p" + std::to_string(slot + 1); }
+
+int subgraphSlot(const std::string& port) {
+  if (port.size() != 2 || port[0] != 'p' || port[1] < '1' || port[1] > '0' + kSubgraphSlots) return -1;
+  return port[1] - '1';
+}
+
+std::filesystem::path resolveNodeFile(const std::filesystem::path& graphFile, const std::string& file) {
+  if (file.empty()) return {};
+  const std::filesystem::path p(reinterpret_cast<const char8_t*>(file.c_str()));
+  if (p.is_absolute() || graphFile.empty()) return p.lexically_normal();
+  return (graphFile.parent_path() / p).lexically_normal();
+}
+
+std::string relativeNodeFile(const std::filesystem::path& graphFile, const std::filesystem::path& chosen) {
+  std::filesystem::path out = chosen;
+  if (!graphFile.empty()) {
+    const auto rel = chosen.lexically_normal().lexically_relative(graphFile.parent_path().lexically_normal());
+    if (!rel.empty()) out = rel;
+  }
+  const auto u8 = out.generic_u8string();
+  return std::string(reinterpret_cast<const char*>(u8.c_str()), u8.size());
+}
+
+SubgraphInfo subgraphInfo(const std::filesystem::path& file) {
+  SubgraphInfo info;
+  Graph g;
+  if (file.empty()) { info.error = "choose a .pgraph file"; return info; }
+  if (!loadGraph(file, g, info.error)) return info;
+  info.ok = true;
+  info.effect = g.isEffect();
+  info.params = exposedParams(g);
+  if (info.params.size() > static_cast<size_t>(kSubgraphSlots)) info.params.resize(kSubgraphSlots);
+  return info;
+}
+
 bool saveGraph(const Graph& g, const std::filesystem::path& file, std::string& error) {
   json j = {{"format", "palantir-graph"}, {"version", 1}, {"nodes", json::array()}, {"links", json::array()}};
   for (auto& n : g.nodes) {
     json jn = {{"id", n.id}, {"type", n.type}, {"x", n.x}, {"y", n.y}, {"values", n.values}};
     if (!n.name.empty()) jn["name"] = n.name;
+    if (!n.file.empty()) jn["file"] = n.file;
     j["nodes"].push_back(jn);
   }
   for (auto& l : g.links) j["links"].push_back({{"from", {l.fromNode, l.fromPort}}, {"to", {l.toNode, l.toPort}}});
@@ -244,6 +286,7 @@ bool loadGraph(const std::filesystem::path& file, Graph& g, std::string& error) 
       n.y = jn.value("y", 0.f);
       if (jn.contains("values")) n.values = jn["values"].get<std::map<std::string, float>>();
       n.name = jn.value("name", "");
+      n.file = jn.value("file", "");
       out.nextId = std::max(out.nextId, n.id + 1);
       out.nodes.push_back(std::move(n));
     }

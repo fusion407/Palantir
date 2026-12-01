@@ -1,0 +1,77 @@
+{
+  "format": "palantir-graph",
+  "version": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "output",
+      "x": 820,
+      "y": 120,
+      "values": {}
+    },
+    {
+      "id": 2,
+      "type": "image",
+      "x": 40,
+      "y": 40,
+      "file": "images/test-card.png",
+      "values": {
+        "fit": 1.0
+      }
+    },
+    {
+      "id": 3,
+      "type": "subgraph",
+      "x": 300,
+      "y": 60,
+      "file": "parts/mirror-tint.pgraph",
+      "values": {
+        "p1": 8.0
+      }
+    },
+    {
+      "id": 4,
+      "type": "lfo",
+      "x": 40,
+      "y": 360,
+      "values": {
+        "shape": 2.0,
+        "beats": 8.0,
+        "min": -0.5,
+        "max": 0.5
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": [
+        2,
+        "image"
+      ],
+      "to": [
+        3,
+        "image"
+      ]
+    },
+    {
+      "from": [
+        4,
+        "out"
+      ],
+      "to": [
+        3,
+        "p2"
+      ]
+    },
+    {
+      "from": [
+        3,
+        "image"
+      ],
+      "to": [
+        1,
+        "image"
+      ]
+    }
+  ]
+}

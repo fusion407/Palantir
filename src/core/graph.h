@@ -7,6 +7,11 @@
 // applied to); without one it is a generator. "Param" nodes become ordinary
 // Palantir parameters on the clip or effect that uses the graph, so they can
 // be modulated, mapped to MIDI and set over OSC / the API.
+//
+// Two node types refer to files (stored relative to the graph file): "image"
+// shows a picture, and "subgraph" runs another .pgraph as one node — its
+// Param nodes become the inputs p1..p6 (in file order) and, if it is an
+// effect, its Input node receives the sub-graph node's "image" input.
 #pragma once
 
 #include <cstdint>
@@ -46,6 +51,7 @@ struct Node {
   float x = 0, y = 0;                    // editor position
   std::map<std::string, float> values;   // constants for unconnected inputs and options
   std::string name;                      // Param nodes: the parameter name
+  std::string file;                      // Image / Sub-graph nodes: file, relative to the graph file
   float input(const std::string& port) const;  // stored value or the port default
   bool operator==(const Node&) const = default;
 };
@@ -86,6 +92,24 @@ struct ExposedParam {
   float def = 0, min = 0, max = 1;
 };
 std::vector<ExposedParam> exposedParams(const Graph& g);
+
+// Sub-graph nodes expose at most this many of the inner graph's params, as ports p1..p6.
+constexpr int kSubgraphSlots = 6;
+std::string subgraphPort(int slot);  // "p1".."p6"
+int subgraphSlot(const std::string& port);  // 0-based, -1 if not a slot port
+// Absolute path of a node's file (relative paths are next to `graphFile`).
+std::filesystem::path resolveNodeFile(const std::filesystem::path& graphFile, const std::string& file);
+// How a node stores `chosen`: relative to the graph's folder when possible, '/'-separated.
+std::string relativeNodeFile(const std::filesystem::path& graphFile, const std::filesystem::path& chosen);
+
+// What a sub-graph node shows of the graph it uses.
+struct SubgraphInfo {
+  bool ok = false;
+  std::string error;
+  bool effect = false;
+  std::vector<ExposedParam> params;  // at most kSubgraphSlots
+};
+SubgraphInfo subgraphInfo(const std::filesystem::path& file);
 
 bool loadGraph(const std::filesystem::path& file, Graph& g, std::string& error);
 bool saveGraph(const Graph& g, const std::filesystem::path& file, std::string& error);

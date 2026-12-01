@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M9**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock sync, LTC timecode cues and clips that chase timecode, and a node-graph editor for building your own generators and effects. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M10**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock sync, LTC timecode cues and clips that chase timecode, and a node-graph editor for building your own generators and effects. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -165,12 +165,14 @@ The setup is saved in the composition. Scripts can read and write it at `GET/PUT
 Build generators and effects by wiring nodes instead of writing shaders. *+ Graph* or *+ Effect graph* in the library creates a starter graph in `graphs/` and opens it. Double-click a [GRAPH] item, or press *Edit graph* in Properties, to edit an existing one.
 
 - **Value nodes** (yellow pins) are computed on the CPU every frame: Constant, Param, Time, Beat, LFO, Audio, Math, Map range, Smooth.
-- **Texture nodes** (blue pins) render on the GPU: Input, Output, Solid color, Gradient, Noise, Shape, Transform, Blur, Blend, Color adjust, Kaleidoscope, Displace, Threshold, Feedback.
+- **Texture nodes** (blue pins) render on the GPU: Input, Output, Solid color, Gradient, Noise, Shape, Transform, Blur, Blend, Color adjust, Kaleidoscope, Displace, Threshold, Feedback, and **Image file** (PNG, JPEG, BMP, TGA or GIF; fit, fill or stretch).
+- **Sub-graph** (green) runs another `.pgraph` as one node. Its Param nodes appear as the node's inputs (up to six, named after the params), and if it is an effect, its *image* input feeds the inner Input node. Right-click it → *Open sub-graph* to edit the inner graph. A graph cannot contain itself.
+- Image and sub-graph files are stored relative to the graph file, so a folder of graphs can be moved as a whole. Editing them reloads every graph that uses them.
 - Any unconnected value input can be typed into on the node; connect a value output to drive it instead.
 - **Param** nodes become ordinary parameters on the clip or effect, so they can be modulated, MIDI-mapped, and set over OSC or the API.
 - Loops are only allowed through a **Feedback** node's input, which reads the previous frame.
 
-In the editor: right-click the canvas to add a node, drag from a pin to connect, drag a connected input away to disconnect, middle-drag to pan, Del to delete, and Ctrl+Z / Ctrl+Y to undo and redo. The preview shows the graph live (an effect graph previews on the current output). Edits save automatically. Every clip and effect using the file reloads within half a second, and keeps the values of params that still exist.
+In the editor: right-click the canvas to add a node, drag from a pin to connect, drag a connected input away to disconnect, middle-drag to pan, the mouse wheel to zoom (click the % readout to reset), Del to delete, and Ctrl+Z / Ctrl+Y to undo and redo. The preview shows the graph live (an effect graph previews on the current output). Edits save automatically. Every clip and effect using the file reloads within half a second, and keeps the values of params that still exist.
 
 ### Editing
 
@@ -199,7 +201,7 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 | `--midi-in NAME` / `--midi-out NAME` | Open MIDI ports whose names contain NAME |
 | `--frames N --capture out.ppm [--capture-ui ui.ppm]` | Render N frames, save images, print live modulated values and layer state, then exit (for tests) |
 | `file.palantir` | Open a composition at startup |
-| `--edit-graph FILE.pgraph` | Open a node graph in the editor at startup |
+| `--edit-graph FILE.pgraph` | Open a node graph in the editor at startup (`--graph-zoom F` sets the canvas zoom) |
 | `--record out.mov` / `--spout-out` | Start recording / Spout output at startup |
 | `--http-port N` / `--http-host ADDR` / `--no-http` | API server settings |
 | `--output-preset blend3` / `--output-editor` / `--capture-screens PREFIX` | Test helpers for advanced output |

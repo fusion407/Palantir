@@ -7,6 +7,8 @@
 
 #include <imgui.h>
 
+#include "ui/file_dialog.h"
+
 namespace palantir::ui {
 namespace {
 
@@ -21,13 +23,6 @@ ImTextureID texId(GLuint t) { return static_cast<ImTextureID>(static_cast<intptr
 ImU32 pinColor(PortType t) { return t == PortType::Texture ? IM_COL32(110, 170, 255, 255) : IM_COL32(240, 196, 80, 255); }
 
 bool connectable(const PortDef& p) { return p.choices.empty(); }
-
-float nodeHeight(const Node& n, const NodeDef& d) {
-  float h = kHeader + kRow * static_cast<float>(d.outputs.size() + d.inputs.size()) + 6;
-  if (n.type == "param") h += kRow;
-  if (d.gpu && n.type != "output") h += kThumbH + 6;
-  return h;
-}
 
 }  // namespace
 
@@ -61,10 +56,13 @@ bool GraphEditor::open(const std::filesystem::path& file, std::string& error) {
   redo_.clear();
   selected_ = 0;
   scrollX_ = scrollY_ = 0;
+  subInfo_.clear();
   dirtyAt_ = -1;
   status_ = "Opened " + file.filename().string();
   open_ = true;
   std::string err;
+  preview_.setBaseFile(file_);
+  preview_.reloadDependencies();
   previewValid_ = preview_.set(graph_, err);
   error_ = previewValid_ ? "" : err;
   return true;
@@ -122,6 +120,11 @@ void GraphEditor::draw(const core::ModContext& mod, GLuint input) {
   focused_ = false;
   if (!open_) return;
   mod_ = mod;
+  // Images and sub-graphs edited elsewhere: reload them in the preview.
+  if (ImGui::GetTime() - depCheckAt_ > 0.5) {
+    depCheckAt_ = ImGui::GetTime();
+    if (preview_.dependenciesChanged()) preview_.reloadDependencies();
+  }
   renderPreview(mod, input);
 
   ImGui::SetNextWindowSize(ImVec2(1100, 640), ImGuiCond_FirstUseEver);
@@ -153,9 +156,14 @@ void GraphEditor::draw(const core::ModContext& mod, GLuint input) {
 
   ImGui::TextDisabled("%s", graph_.isEffect() ? "Effect graph" : "Generator graph");
   ImGui::SameLine();
-  ImGui::TextDisabled("|  right-click: add node   drag pins: connect   middle-drag: pan   Del: delete   Ctrl+Z: undo");
-  ImGui::SameLine(ImGui::GetWindowWidth() - 260);
-  ImGui::TextDisabled("%s", dirtyAt_ >= 0 ? "Unsaved edits" : status_.c_str());
+  ImGui::TextDisabled("|  right-click: add node   drag pins: connect   middle-drag: pan   wheel: zoom   Del: delete   Ctrl+Z: undo");
+  // Save status at the right, or on its own line when the window is narrow.
+  const char* st = dirtyAt_ >= 0 ? "Unsaved edits" : status_.c_str();
+  const float sw = ImGui::CalcTextSize(st).x;
+  ImGui::SameLine();
+  if (ImGui::GetContentRegionAvail().x > sw + 24) ImGui::SameLine(ImGui::GetWindowWidth() - sw - 16);
+  else ImGui::NewLine();
+  ImGui::TextDisabled("%s", st);
   if (!error_.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", error_.c_str());
 
   const float sideW = 300;
@@ -185,17 +193,60 @@ void GraphEditor::drawSide(GLuint) {
   ImGui::TextWrapped("%s", file_.string().c_str());
 }
 
+const SubgraphInfo& GraphEditor::subInfo(const Node& n) {
+  const auto file = resolveNodeFile(file_, n.file);
+  auto& [checkedAt, info] = subInfo_[file];
+  const double now = ImGui::GetTime();
+  if (checkedAt <= 0 || now - checkedAt > 0.5) {  // re-read now and then: the file may be edited elsewhere
+    info = subgraphInfo(file);
+    checkedAt = now;
+  }
+  return info;
+}
+
+std::vector<const PortDef*> GraphEditor::visibleInputs(const Node& n, const NodeDef& d) {
+  std::vector<const PortDef*> out;
+  if (n.type != "subgraph") {
+    for (auto& p : d.inputs) out.push_back(&p);
+    return out;
+  }
+  // A sub-graph shows its image input only for an effect, and one slot per inner param.
+  const SubgraphInfo& info = subInfo(n);
+  for (auto& p : d.inputs) {
+    const int slot = subgraphSlot(p.name);
+    if (slot < 0 ? info.effect : slot < static_cast<int>(info.params.size())) out.push_back(&p);
+  }
+  return out;
+}
+
 void GraphEditor::drawCanvas() {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const ImGuiIO& io = ImGui::GetIO();
   const ImVec2 origin0 = ImGui::GetCursorScreenPos();
   const ImVec2 size = ImGui::GetContentRegionAvail();
-  const ImVec2 origin(origin0.x + scrollX_, origin0.y + scrollY_);
   const bool canvasHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+
+  // Zoom with the wheel, keeping the point under the mouse in place.
+  if (canvasHovered && io.MouseWheel != 0 && !ImGui::IsAnyItemActive()) {
+    const float z = std::clamp(zoom_ * std::pow(1.12f, io.MouseWheel), 0.3f, 2.0f);
+    const float wx = (io.MousePos.x - origin0.x - scrollX_) / zoom_, wy = (io.MousePos.y - origin0.y - scrollY_) / zoom_;
+    scrollX_ = io.MousePos.x - origin0.x - wx * z;
+    scrollY_ = io.MousePos.y - origin0.y - wy * z;
+    zoom_ = z;
+  }
+  const float z = zoom_;
+  const ImVec2 origin(origin0.x + scrollX_, origin0.y + scrollY_);
+  auto S = [z](float v) { return v * z; };
+  ImGui::SetWindowFontScale(z);
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4 * z, 3 * z));
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * z, 4 * z));
+  const float fontSize = ImGui::GetFontSize();
+  ImFont* font = ImGui::GetFont();
+  auto text = [&](ImVec2 p, ImU32 col, const char* s) { dl->AddText(font, fontSize, p, col, s); };
 
   // Grid.
   dl->AddRectFilled(origin0, ImVec2(origin0.x + size.x, origin0.y + size.y), IM_COL32(24, 25, 30, 255));
-  const float step = 32;
+  const float step = S(32);
   for (float x = std::fmod(scrollX_, step); x < size.x; x += step)
     dl->AddLine(ImVec2(origin0.x + x, origin0.y), ImVec2(origin0.x + x, origin0.y + size.y), IM_COL32(40, 42, 50, 255));
   for (float y = std::fmod(scrollY_, step); y < size.y; y += step)
@@ -211,6 +262,7 @@ void GraphEditor::drawCanvas() {
   PinRef hoveredPin;
   bool nodeHovered = false;
   bool changed = false;  // value edits this frame
+  const float nodeW = S(kNodeW), header = S(kHeader), row = S(kRow), pin = S(kPin), thumbH = S(kThumbH);
 
   dl->ChannelsSplit(2);
   dl->ChannelsSetCurrent(1);
@@ -222,25 +274,34 @@ void GraphEditor::drawCanvas() {
     const NodeDef* d = findDef(n->type);
     if (!d) continue;
     ImGui::PushID(static_cast<int>(id));
-    const ImVec2 p0(origin.x + n->x, origin.y + n->y);
-    const float h = nodeHeight(*n, *d);
-    const ImVec2 p1(p0.x + kNodeW, p0.y + h);
+    const bool hasFile = n->type == "image" || n->type == "subgraph";
+    const std::vector<const PortDef*> inputs = visibleInputs(*n, *d);
+    const SubgraphInfo* sub = n->type == "subgraph" ? &subInfo(*n) : nullptr;
+    float rows = static_cast<float>(d->outputs.size() + inputs.size()) + (n->type == "param" || hasFile ? 1.f : 0.f);
+    float h = header + row * rows + S(6);
+    if (d->gpu && n->type != "output") h += thumbH + S(6);
+    const ImVec2 p0(origin.x + S(n->x), origin.y + S(n->y));
+    const ImVec2 p1(p0.x + nodeW, p0.y + h);
     const bool sel = selected_ == id;
-    dl->AddRectFilled(p0, p1, IM_COL32(44, 46, 56, 245), 6);
-    const ImU32 head = d->gpu ? IM_COL32(52, 84, 140, 255) : IM_COL32(120, 92, 36, 255);
-    dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + kHeader), head, 6, ImDrawFlags_RoundCornersTop);
-    dl->AddRect(p0, p1, sel ? IM_COL32(255, 255, 255, 220) : IM_COL32(80, 84, 98, 255), 6, 0, sel ? 2.f : 1.f);
-    dl->AddText(ImVec2(p0.x + 8, p0.y + 4), IM_COL32(240, 240, 245, 255),
-                n->type == "param" && !n->name.empty() ? ("Param: " + n->name).c_str() : d->label.c_str());
+    dl->AddRectFilled(p0, p1, IM_COL32(44, 46, 56, 245), S(6));
+    const ImU32 head = n->type == "subgraph" ? IM_COL32(70, 110, 80, 255) : d->gpu ? IM_COL32(52, 84, 140, 255) : IM_COL32(120, 92, 36, 255);
+    dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + header), head, S(6), ImDrawFlags_RoundCornersTop);
+    dl->AddRect(p0, p1, sel ? IM_COL32(255, 255, 255, 220) : IM_COL32(80, 84, 98, 255), S(6), 0, sel ? 2.f : 1.f);
+    std::string title = d->label;
+    if (n->type == "param" && !n->name.empty()) title = "Param: " + n->name;
+    else if (hasFile && !n->file.empty()) title = d->label + ": " + std::filesystem::path(reinterpret_cast<const char8_t*>(n->file.c_str())).stem().string();
+    dl->PushClipRect(p0, ImVec2(p1.x - S(4), p0.y + header), true);
+    text(ImVec2(p0.x + S(8), p0.y + S(4)), IM_COL32(240, 240, 245, 255), title.c_str());
+    dl->PopClipRect();
     if (ImGui::IsMouseHoveringRect(p0, p1)) nodeHovered = true;
 
     // Title bar: select + drag.
     ImGui::SetCursorScreenPos(p0);
-    ImGui::InvisibleButton("title", ImVec2(kNodeW, kHeader));
+    ImGui::InvisibleButton("title", ImVec2(nodeW, header));
     if (ImGui::IsItemActivated()) { selected_ = id; pushUndo(); draggingNode_ = false; }
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 1)) {
-      n->x += io.MouseDelta.x;
-      n->y += io.MouseDelta.y;
+      n->x += io.MouseDelta.x / z;
+      n->y += io.MouseDelta.y / z;
       draggingNode_ = true;
     }
     if (ImGui::IsItemDeactivated()) {
@@ -250,12 +311,12 @@ void GraphEditor::drawCanvas() {
     }
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) { menuNode_ = id; selected_ = id; ImGui::OpenPopup("##nodemenu"); }
 
-    float y = p0.y + kHeader + 2;
+    float y = p0.y + header + S(2);
     auto pinButton = [&](const char* tag, const PortDef& port, bool isInput, ImVec2 c) {
-      ImGui::SetCursorScreenPos(ImVec2(c.x - kPin - 3, c.y - kPin - 3));
+      ImGui::SetCursorScreenPos(ImVec2(c.x - pin - S(3), c.y - pin - S(3)));
       ImGui::PushID(tag);
       ImGui::PushID(port.name.c_str());
-      ImGui::InvisibleButton("pin", ImVec2(2 * kPin + 6, 2 * kPin + 6));
+      ImGui::InvisibleButton("pin", ImVec2(2 * pin + S(6), 2 * pin + S(6)));
       const bool hov = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
       if (hov) { hoveredPinValid = true; hoveredPin = {id, port.name, isInput, port.type}; }
       if (ImGui::IsItemActivated()) {
@@ -281,13 +342,13 @@ void GraphEditor::drawCanvas() {
                                   : std::any_of(graph_.links.begin(), graph_.links.end(), [&](const Link& l) {
                                       return l.fromNode == id && l.fromPort == port.name;
                                     });
-      dl->AddCircleFilled(c, hov ? kPin + 1.5f : kPin, linked ? pinColor(port.type) : IM_COL32(30, 32, 38, 255));
-      dl->AddCircle(c, hov ? kPin + 1.5f : kPin, pinColor(port.type), 0, 1.5f);
+      dl->AddCircleFilled(c, hov ? pin + S(1.5f) : pin, linked ? pinColor(port.type) : IM_COL32(30, 32, 38, 255));
+      dl->AddCircle(c, hov ? pin + S(1.5f) : pin, pinColor(port.type), 0, 1.5f);
     };
 
     // Outputs (right side), with the live value of Float outputs.
     for (auto& port : d->outputs) {
-      const ImVec2 c(p1.x, y + kRow * 0.5f);
+      const ImVec2 c(p1.x, y + row * 0.5f);
       outPins[{id, port.name}] = c;
       char label[96];
       if (port.type == PortType::Float && previewValid_)
@@ -295,14 +356,14 @@ void GraphEditor::drawCanvas() {
       else
         std::snprintf(label, sizeof label, "%s", port.name.c_str());
       const float tw = ImGui::CalcTextSize(label).x;
-      dl->AddText(ImVec2(p1.x - 14 - tw, y + 3), IM_COL32(200, 202, 210, 255), label);
+      text(ImVec2(p1.x - S(14) - tw, y + S(3)), IM_COL32(200, 202, 210, 255), label);
       pinButton("out", port, false, c);
-      y += kRow;
+      y += row;
     }
     // Param node: its name.
     if (n->type == "param") {
-      ImGui::SetCursorScreenPos(ImVec2(p0.x + 10, y + 1));
-      ImGui::SetNextItemWidth(kNodeW - 20);
+      ImGui::SetCursorScreenPos(ImVec2(p0.x + S(10), y + S(1)));
+      ImGui::SetNextItemWidth(nodeW - S(20));
       char buf[64];
       std::snprintf(buf, sizeof buf, "%s", n->name.c_str());
       if (ImGui::InputText("##name", buf, sizeof buf, ImGuiInputTextFlags_CharsNoBlank)) {
@@ -315,20 +376,60 @@ void GraphEditor::drawCanvas() {
         }
       }
       if (ImGui::IsItemActivated()) pushUndo();
-      y += kRow;
+      y += row;
+    }
+    // Image / Sub-graph: the file (click to choose) and why it shows nothing, if it doesn't.
+    if (hasFile) {
+      ImGui::SetCursorScreenPos(ImVec2(p0.x + S(10), y + S(1)));
+      const std::string err = previewValid_ ? preview_.nodeError(id) : std::string();
+      const std::string shown = n->file.empty() ? "Choose file..." : std::filesystem::path(reinterpret_cast<const char8_t*>(n->file.c_str())).filename().string();
+      if (!err.empty()) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 120, 110, 255));
+      if (ImGui::Button((shown + "##file").c_str(), ImVec2(nodeW - S(20), 0))) {
+        const bool img = n->type == "image";
+        if (auto f = openFileDialog(img ? "Images" : "Palantir graph", img ? "png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif" : "pgraph")) {
+          if (!img && resolveNodeFile(file_, relativeNodeFile(file_, *f)) == file_.lexically_normal()) {
+            status_ = "A graph cannot contain itself";
+          } else {
+            pushUndo();
+            graph_.node(id)->file = relativeNodeFile(file_, *f);
+            changed = true;
+          }
+        }
+        n = graph_.node(id);
+      }
+      if (!err.empty()) ImGui::PopStyleColor();
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", !err.empty() ? err.c_str() : n->file.empty() ? "Choose the file this node uses" : n->file.c_str());
+      y += row;
     }
     // Inputs (left side): pin + label + inline value when unconnected.
-    for (auto& port : d->inputs) {
-      const ImVec2 c(p0.x, y + kRow * 0.5f);
+    for (const PortDef* pp : inputs) {
+      const PortDef& port = *pp;
+      const ImVec2 c(p0.x, y + row * 0.5f);
       const bool linked = graph_.linkInto(id, port.name) != nullptr;
       if (connectable(port)) {
         inPins[{id, port.name}] = c;
         pinButton("in", port, true, c);
       }
-      dl->AddText(ImVec2(p0.x + 12, y + 3), IM_COL32(200, 202, 210, 255), port.name.c_str());
+      // A sub-graph slot is labelled, ranged and defaulted by the inner graph's param.
+      std::string label = port.name;
+      float lo = port.min, hi = port.max, def = port.def;
+      if (sub) {
+        const int slot = subgraphSlot(port.name);
+        if (slot >= 0 && slot < static_cast<int>(sub->params.size())) {
+          const auto& ip = sub->params[static_cast<size_t>(slot)];
+          label = ip.name;
+          lo = std::min(ip.min, ip.max);
+          hi = std::max(ip.min, ip.max);
+          def = ip.def;
+        }
+      }
+      dl->PushClipRect(ImVec2(p0.x, y), ImVec2(p0.x + S(84), y + row), true);
+      text(ImVec2(p0.x + S(12), y + S(3)), IM_COL32(200, 202, 210, 255), label.c_str());
+      dl->PopClipRect();
       if (port.type == PortType::Float && !linked) {
-        ImGui::SetCursorScreenPos(ImVec2(p0.x + 86, y + 1));
-        ImGui::SetNextItemWidth(kNodeW - 96);
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + S(86), y + S(1)));
+        ImGui::SetNextItemWidth(nodeW - S(96));
         if (!port.choices.empty()) {
           const int cur = std::clamp(static_cast<int>(n->input(port.name)), 0, static_cast<int>(port.choices.size()) - 1);
           if (ImGui::BeginCombo(("##" + port.name).c_str(), port.choices[static_cast<size_t>(cur)].c_str())) {
@@ -341,31 +442,30 @@ void GraphEditor::drawCanvas() {
             ImGui::EndCombo();
           }
         } else {
-          float v = n->input(port.name);
-          const float speed = std::max(0.001f, (port.max - port.min) / 300.f);
-          if (ImGui::DragFloat(("##" + port.name).c_str(), &v, speed, port.min, port.max, "%.3f")) {
+          float v = sub && !n->values.count(port.name) ? def : n->input(port.name);
+          const float speed = std::max(0.001f, (hi - lo) / 300.f);
+          if (ImGui::DragFloat(("##" + port.name).c_str(), &v, speed, lo, hi, "%.3f")) {
             n->values[port.name] = v;
             changed = true;
           }
           if (ImGui::IsItemActivated()) pushUndo();
         }
       }
-      y += kRow;
+      y += row;
     }
     if (d->gpu && n->type != "output") {
       const GLuint t = previewValid_ ? preview_.nodeTexture(id) : 0;
-      const ImVec2 a(p0.x + 8, y + 2), b(p1.x - 8, y + 2 + kThumbH);
+      const ImVec2 a(p0.x + S(8), y + S(2)), b(p1.x - S(8), y + S(2) + thumbH);
       dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 255));
       if (t) dl->AddImage(texId(t), a, b, ImVec2(0, 1), ImVec2(1, 0));
     }
     ImGui::PopID();
-    n = graph_.node(id);  // (vector may not reallocate here, but stay safe)
   }
 
   // Links (under the nodes).
   dl->ChannelsSetCurrent(0);
   auto bezier = [&](ImVec2 a, ImVec2 b, ImU32 col, float thick) {
-    const float dx = std::max(40.f, std::abs(b.x - a.x) * 0.5f);
+    const float dx = std::max(S(40), std::abs(b.x - a.x) * 0.5f);
     dl->AddBezierCubic(a, ImVec2(a.x + dx, a.y), ImVec2(b.x - dx, b.y), b, col, thick);
   };
   for (auto& l : graph_.links) {
@@ -375,7 +475,7 @@ void GraphEditor::drawCanvas() {
     const Node* from = graph_.node(l.fromNode);
     const PortDef* fp = from ? findDef(from->type)->output(l.fromPort) : nullptr;
     const bool fb = graph_.node(l.toNode) && graph_.node(l.toNode)->type == "feedback";
-    bezier(a->second, b->second, fp ? pinColor(fp->type) : IM_COL32_WHITE, fb ? 1.5f : 2.5f);
+    bezier(a->second, b->second, fp ? pinColor(fp->type) : IM_COL32_WHITE, std::max(1.f, (fb ? 1.5f : 2.5f) * z));
   }
   if (linking_) {
     const auto& pins = linkFrom_.input ? inPins : outPins;
@@ -403,17 +503,30 @@ void GraphEditor::drawCanvas() {
     }
   }
   dl->ChannelsMerge();
+  ImGui::PopStyleVar(2);
+  ImGui::SetWindowFontScale(1.f);
+
+  // Zoom readout and reset.
+  {
+    char zl[32];
+    std::snprintf(zl, sizeof zl, "%d%%", static_cast<int>(std::lround(z * 100)));
+    ImGui::SetCursorScreenPos(ImVec2(origin0.x + 8, origin0.y + size.y - ImGui::GetFrameHeight() - 6));
+    if (ImGui::SmallButton(zl)) {
+      zoom_ = 1;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mouse wheel zooms; click to reset to 100%%");
+  }
 
   // Menus.
   if (canvasHovered && !nodeHovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
       !ImGui::IsMouseDragging(ImGuiMouseButton_Right, 4)) {
-    addX_ = io.MousePos.x - origin.x;
-    addY_ = io.MousePos.y - origin.y;
+    addX_ = (io.MousePos.x - origin.x) / z;
+    addY_ = (io.MousePos.y - origin.y) / z;
     ImGui::OpenPopup("##addmenu");
   }
   if (canvasHovered && !nodeHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) selected_ = 0;
   if (ImGui::BeginPopup("##addmenu")) {
-    for (const char* cat : {"Values", "Textures"}) {
+    for (const char* cat : {"Values", "Textures", "Graphs"}) {
       if (!ImGui::BeginMenu(cat)) continue;
       for (auto& d : nodeDefs()) {
         if (d.category != cat) continue;
@@ -436,8 +549,19 @@ void GraphEditor::drawCanvas() {
       Node copy = *n;
       Node& added = graph_.add(copy.type, copy.x + 30, copy.y + 30);
       added.values = copy.values;
+      added.file = copy.file;
       selected_ = added.id;
       edited();
+    }
+    n = graph_.node(menuNode_);
+    if (n && n->type == "subgraph" && !n->file.empty() && ImGui::MenuItem("Open sub-graph")) {
+      const auto f = resolveNodeFile(file_, n->file);
+      std::string err;
+      if (!open(f, err)) status_ = "Can't open: " + err;
+      ImGui::EndPopup();
+      ImGui::SetCursorScreenPos(origin0);
+      ImGui::Dummy(size);
+      return;
     }
     n = graph_.node(menuNode_);
     if (n && ImGui::MenuItem("Delete", "Del", false, n->type != "output")) {

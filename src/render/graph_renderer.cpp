@@ -1,7 +1,10 @@
 #include "render/graph_renderer.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
+
+#include "media/image.h"
 
 namespace palantir::render {
 namespace {
@@ -173,6 +176,19 @@ void main() {
   float v = smoothstep(level - softness, level + softness + 1e-4, luma(c.rgb));
   color = vec4(vec3(v), c.a);
 })"},
+    {"image", R"(uniform sampler2D picture;
+uniform vec2 pictureSize;
+uniform float fit;
+void main() {
+  float ra = aspect(), ia = pictureSize.x / max(pictureSize.y, 1.0);
+  vec2 s = vec2(1.0);  // share of the frame the picture covers
+  int f = int(fit + 0.5);
+  if (f == 0) { if (ia > ra) s.y = ra / ia; else s.x = ia / ra; }        // fit: letterbox
+  else if (f == 1) { if (ia > ra) s.x = ia / ra; else s.y = ra / ia; }   // fill: crop
+  vec2 q = (uv - 0.5) / s + 0.5;
+  if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) color = vec4(0.0);
+  else color = texture(picture, vec2(q.x, 1.0 - q.y));  // images are stored top row first
+})"},
     {"feedback", R"(uniform sampler2D image, previous;
 uniform float decay, zoom, rotate;
 void main() {
@@ -189,7 +205,7 @@ void main() {
 struct Program {
   GLuint id = 0;
   std::vector<GLint> inputLoc;  // aligned with NodeDef::inputs
-  GLint renderSize = -1, previous = -1;
+  GLint renderSize = -1, previous = -1, picture = -1, pictureSize = -1;
   bool failed = false;
 };
 std::map<std::string, Program>& programs() {
@@ -252,6 +268,8 @@ const Program* programFor(const NodeDef& def) {
   for (auto& in : def.inputs) p.inputLoc.push_back(gl::glGetUniformLocation(p.id, in.name.c_str()));
   p.renderSize = gl::glGetUniformLocation(p.id, "renderSize");
   p.previous = gl::glGetUniformLocation(p.id, "previous");
+  p.picture = gl::glGetUniformLocation(p.id, "picture");
+  p.pictureSize = gl::glGetUniformLocation(p.id, "pictureSize");
   return &p;
 }
 
@@ -295,7 +313,110 @@ void destroyGraphPrograms() {
   gBlank = 0;
 }
 
-GraphInstance::~GraphInstance() { releaseTargets(); }
+GraphInstance::~GraphInstance() {
+  releaseTargets();
+  releasePictures();
+}
+
+void GraphInstance::releasePictures() {
+  for (auto& [id, p] : pictures_) if (p.tex) gl::glDeleteTextures(1, &p.tex);
+  pictures_.clear();
+}
+
+bool GraphInstance::dependenciesChanged() const {
+  std::error_code ec;
+  for (auto& [id, p] : pictures_)
+    if (!p.file.empty() && std::filesystem::last_write_time(p.file, ec) != p.mtime && !ec) return true;
+  for (auto& [id, s] : subs_)
+    if (s && s->changedOnDisk()) return true;
+  return false;
+}
+
+void GraphInstance::reloadDependencies() {
+  releasePictures();
+  subs_.clear();
+  nodeErrors_.clear();
+}
+
+std::string GraphInstance::nodeError(uint64_t node) const {
+  auto it = nodeErrors_.find(node);
+  return it == nodeErrors_.end() ? std::string() : it->second;
+}
+
+GLuint GraphInstance::picture(const core::graph::Node& n, int& w, int& h) {
+  Picture& p = pictures_[n.id];
+  const auto file = core::graph::resolveNodeFile(base_, n.file);
+  if (file != p.file || (file.empty() && !nodeErrors_.count(n.id))) {
+    if (p.tex) gl::glDeleteTextures(1, &p.tex);
+    p = Picture{};
+    p.file = file;
+    nodeErrors_.erase(n.id);
+    media::Image img;
+    std::string err;
+    std::error_code ec;
+    if (file.empty()) {
+      nodeErrors_[n.id] = "choose an image file";
+    } else if (!media::loadImage(file, img, err)) {
+      nodeErrors_[n.id] = err;
+      p.mtime = std::filesystem::last_write_time(file, ec);
+    } else {
+      p.mtime = std::filesystem::last_write_time(file, ec);
+      p.w = img.width;
+      p.h = img.height;
+      gl::glGenTextures(1, &p.tex);
+      gl::glBindTexture(GL_TEXTURE_2D, p.tex);
+      gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      gl::glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), p.w, p.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+  }
+  w = p.w;
+  h = p.h;
+  return p.tex;
+}
+
+void GraphInstance::renderSubgraph(const core::graph::Node& n, const core::ModContext& mod, GLuint fbo, int w, int h, GLuint vao) {
+  auto& sub = subs_[n.id];
+  const auto file = core::graph::resolveNodeFile(base_, n.file);
+  if (!sub || sub->path() != file) {
+    sub.reset();
+    nodeErrors_.erase(n.id);
+    const bool loop = file == base_.lexically_normal() ||
+                      std::find(ancestors_.begin(), ancestors_.end(), file) != ancestors_.end();
+    if (file.empty()) nodeErrors_[n.id] = "choose a .pgraph file";
+    else if (loop) nodeErrors_[n.id] = "a graph cannot contain itself";
+    else if (ancestors_.size() >= 8) nodeErrors_[n.id] = "sub-graphs are nested too deeply";
+    else {
+      sub = std::make_unique<GraphInstance>();
+      sub->ancestors_ = ancestors_;
+      sub->ancestors_.push_back(base_.lexically_normal());
+      std::string err;
+      if (!sub->load(file, err)) nodeErrors_[n.id] = err;
+    }
+  }
+  if (!sub || !sub->ready()) return;
+  // Slots p1..p6 carry the inner graph's params in file order; unset ones use the inner default.
+  const auto params = core::graph::exposedParams(sub->graph());
+  std::map<std::string, float> vals;
+  for (size_t k = 0; k < params.size() && k < static_cast<size_t>(core::graph::kSubgraphSlots); ++k) {
+    const std::string port = core::graph::subgraphPort(static_cast<int>(k));
+    float v = params[k].def;
+    if (graph_.linkInto(n.id, port) || n.values.count(port)) v = values_.inputValue(graph_, n, port);
+    vals[params[k].name] = v;
+  }
+  GLuint input = 0;
+  if (const auto* l = graph_.linkInto(n.id, "image"))
+    if (auto it = produced_.find(l->fromNode); it != produced_.end()) input = it->second;
+  sub->render(mod, [&](const std::string& name, float& v) {
+    auto it = vals.find(name);
+    if (it == vals.end()) return false;
+    v = it->second;
+    return true;
+  }, input, fbo, w, h, vao);
+}
 
 void GraphInstance::releaseTargets() {
   for (auto& [id, t] : targets_)
@@ -322,6 +443,12 @@ bool GraphInstance::set(const core::graph::Graph& g, std::string& error) {
       ++it;
     }
   }
+  for (auto it = subs_.begin(); it != subs_.end();) it = g.node(it->first) ? std::next(it) : subs_.erase(it);
+  for (auto it = pictures_.begin(); it != pictures_.end();) {
+    if (g.node(it->first)) { ++it; continue; }
+    if (it->second.tex) gl::glDeleteTextures(1, &it->second.tex);
+    it = pictures_.erase(it);
+  }
   graph_ = g;
   order_ = std::move(order);
   produced_.clear();
@@ -332,6 +459,8 @@ bool GraphInstance::load(const std::filesystem::path& file, std::string& error) 
   core::graph::Graph g;
   std::error_code ec;
   const auto mt = std::filesystem::last_write_time(file, ec);
+  reloadDependencies();
+  base_ = file;
   if (!core::graph::loadGraph(file, g, error)) { mtime_ = mt; path_ = file; return false; }
   if (!set(g, error)) { mtime_ = mt; path_ = file; return false; }
   path_ = file;
@@ -340,10 +469,12 @@ bool GraphInstance::load(const std::filesystem::path& file, std::string& error) 
 }
 
 bool GraphInstance::changedOnDisk() const {
-  if (path_.empty()) return false;
-  std::error_code ec;
-  const auto mt = std::filesystem::last_write_time(path_, ec);
-  return !ec && mt != mtime_;
+  if (!path_.empty()) {
+    std::error_code ec;
+    const auto mt = std::filesystem::last_write_time(path_, ec);
+    if (!ec && mt != mtime_) return true;
+  }
+  return dependenciesChanged();
 }
 
 GLuint GraphInstance::nodeTexture(uint64_t node) const {
@@ -363,6 +494,18 @@ void GraphInstance::render(const core::ModContext& mod, const core::graph::Value
     const NodeDef* def = n ? core::graph::findDef(n->type) : nullptr;
     if (!def || !def->gpu) continue;
     if (n->type == "input") { produced_[id] = input ? input : blank; continue; }
+    if (n->type == "subgraph") {
+      Target& st = targets_[id];
+      if (!st.fbo[0]) makeTarget(st.fbo[0], st.tex[0], w, h);
+      gl::glBindFramebuffer(GL_FRAMEBUFFER, st.fbo[0]);
+      gl::glViewport(0, 0, w, h);
+      gl::glClearColor(0, 0, 0, 0);
+      gl::glClear(GL_COLOR_BUFFER_BIT);
+      renderSubgraph(*n, mod, st.fbo[0], w, h, vao);
+      gl::glBindVertexArray(vao);
+      produced_[id] = st.tex[0];
+      continue;
+    }
     const Program* prog = programFor(*def);
     const bool isOut = n->type == "output";
     const bool isFeedback = n->type == "feedback";
@@ -406,6 +549,14 @@ void GraphInstance::render(const core::ModContext& mod, const core::graph::Value
       gl::glActiveTexture(GL_TEXTURE0 + unit);
       gl::glBindTexture(GL_TEXTURE_2D, t->tex[t->current ^ 1]);
       gl::glUniform1i(prog->previous, unit);
+    }
+    if (n->type == "image") {
+      int pw = 0, ph = 0;
+      const GLuint pic = picture(*n, pw, ph);
+      gl::glActiveTexture(GL_TEXTURE0 + unit);
+      gl::glBindTexture(GL_TEXTURE_2D, pic ? pic : blank);
+      gl::glUniform1i(prog->picture, unit);
+      gl::glUniform2f(prog->pictureSize, static_cast<float>(std::max(pw, 1)), static_cast<float>(std::max(ph, 1)));
     }
     gl::glDrawArrays(GL_TRIANGLES, 0, 3);
     gl::glActiveTexture(GL_TEXTURE0);

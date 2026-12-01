@@ -245,3 +245,66 @@ TEST(graph_bundled_examples_load) {
   CHECK(loadGraph(dir / "fx-trails.pgraph", trails, err) && trails.isEffect());
   CHECK(exposedParams(trails).size() == 2);
 }
+
+// --- M10: image and sub-graph nodes ---
+
+TEST(graph_subgraph_slots_and_node_files) {
+  CHECK(subgraphPort(0) == "p1" && subgraphPort(5) == "p6");
+  CHECK(subgraphSlot("p1") == 0 && subgraphSlot("p6") == 5);
+  CHECK(subgraphSlot("p7") == -1 && subgraphSlot("image") == -1 && subgraphSlot("p") == -1);
+  const NodeDef* sg = findDef("subgraph");
+  CHECK(sg && sg->gpu && sg->category == "Graphs" && sg->input("image") && sg->input("p6") && sg->output("image"));
+  CHECK(findDef("image") && findDef("image")->outputs.size() == 1);
+
+  const fs::path base = fs::temp_directory_path() / "pal_graphs" / "main.pgraph";
+  CHECK(resolveNodeFile(base, "") .empty());
+  CHECK(resolveNodeFile(base, "pics/a.png") == (fs::temp_directory_path() / "pal_graphs" / "pics" / "a.png").lexically_normal());
+  CHECK(resolveNodeFile(base, "../x.pgraph") == (fs::temp_directory_path() / "x.pgraph").lexically_normal());
+  CHECK(relativeNodeFile(base, fs::temp_directory_path() / "pal_graphs" / "pics" / "a.png") == "pics/a.png");
+  CHECK(relativeNodeFile(base, fs::temp_directory_path() / "x.pgraph") == "../x.pgraph");
+  // The stored relative path resolves back to the chosen file.
+  const fs::path chosen = fs::temp_directory_path() / "elsewhere" / "inner.pgraph";
+  CHECK(resolveNodeFile(base, relativeNodeFile(base, chosen)) == chosen.lexically_normal());
+}
+
+TEST(graph_subgraph_files_info_and_connections) {
+  const fs::path dir = fs::temp_directory_path() / "pal_subgraph_test";
+  fs::create_directories(dir);
+  // Inner effect graph with two params.
+  Graph inner = makeStarterGraph(true);
+  const uint64_t pa = inner.add("param").id;
+  inner.node(pa)->name = "amount";
+  inner.node(pa)->values = {{"default", 0.25f}, {"min", 0.f}, {"max", 2.f}};
+  inner.add("param").id;  // "param2"
+  std::string err;
+  CHECK(saveGraph(inner, dir / "inner.pgraph", err));
+
+  SubgraphInfo info = subgraphInfo(dir / "inner.pgraph");
+  CHECK(info.ok && info.effect && info.params.size() == 2);
+  CHECK(info.params[0].name == "amount" && near(info.params[0].def, 0.25f) && near(info.params[0].max, 2.f));
+  CHECK(!subgraphInfo(dir / "missing.pgraph").ok && !subgraphInfo({}).ok);
+
+  // Outer graph: Image -> Sub-graph(image) -> Output, a value into a slot; files survive a round trip.
+  Graph outer;
+  const uint64_t out = outer.add("output").id;
+  const uint64_t img = outer.add("image").id;
+  const uint64_t sg = outer.add("subgraph").id;
+  const uint64_t k = outer.add("constant").id;
+  outer.node(img)->file = "pics/photo.png";
+  outer.node(sg)->file = "inner.pgraph";
+  CHECK(outer.connect(img, "image", sg, "image"));
+  CHECK(outer.connect(k, "out", sg, "p1"));
+  CHECK(!outer.connect(k, "out", sg, "image"));  // value into a texture
+  CHECK(outer.connect(sg, "image", out, "image"));
+  CHECK(saveGraph(outer, dir / "outer.pgraph", err));
+  Graph back;
+  CHECK(loadGraph(dir / "outer.pgraph", back, err));
+  CHECK(back == outer && back.node(sg)->file == "inner.pgraph");
+  std::string e2;
+  const auto order = evaluationOrder(back, e2);
+  CHECK(order.size() == 4 && order.back() == out);
+  CHECK(resolveNodeFile(dir / "outer.pgraph", back.node(sg)->file) == (dir / "inner.pgraph").lexically_normal());
+  // Sub-graph params stay inside the node: the outer graph exposes none.
+  CHECK(exposedParams(back).empty() && !back.isEffect());
+  fs::remove_all(dir);
+}

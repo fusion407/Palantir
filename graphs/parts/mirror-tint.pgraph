@@ -1,0 +1,114 @@
+{
+  "format": "palantir-graph",
+  "version": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "output",
+      "x": 820,
+      "y": 120,
+      "values": {}
+    },
+    {
+      "id": 2,
+      "type": "input",
+      "x": 40,
+      "y": 60,
+      "values": {}
+    },
+    {
+      "id": 3,
+      "type": "param",
+      "x": 40,
+      "y": 240,
+      "name": "segments",
+      "values": {
+        "default": 6,
+        "min": 2,
+        "max": 16
+      }
+    },
+    {
+      "id": 4,
+      "type": "param",
+      "x": 40,
+      "y": 400,
+      "name": "hue",
+      "values": {
+        "default": 0.0,
+        "min": -0.5,
+        "max": 0.5
+      }
+    },
+    {
+      "id": 5,
+      "type": "kaleido",
+      "x": 300,
+      "y": 60,
+      "values": {
+        "rotate": 0.0
+      }
+    },
+    {
+      "id": 6,
+      "type": "color",
+      "x": 560,
+      "y": 60,
+      "values": {
+        "saturation": 1.2
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": [
+        2,
+        "image"
+      ],
+      "to": [
+        5,
+        "image"
+      ]
+    },
+    {
+      "from": [
+        3,
+        "out"
+      ],
+      "to": [
+        5,
+        "segments"
+      ]
+    },
+    {
+      "from": [
+        5,
+        "image"
+      ],
+      "to": [
+        6,
+        "image"
+      ]
+    },
+    {
+      "from": [
+        4,
+        "out"
+      ],
+      "to": [
+        6,
+        "hue"
+      ]
+    },
+    {
+      "from": [
+        6,
+        "image"
+      ],
+      "to": [
+        1,
+        "image"
+      ]
+    }
+  ]
+}
