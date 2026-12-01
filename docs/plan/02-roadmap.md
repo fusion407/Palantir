@@ -97,7 +97,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - ~~FFGL sources~~ (M17). FFGL mixers are still not supported.
   - Syphon (macOS).
   - ~~"Relocate missing media" UI~~ (M15).
-  - Recording audio.
+  - ~~Recording audio~~ (M18).
 
 ## M5 — Remote API (2 wks) · §13 — ✅ done 2026-12-01
 - ✅ `api/http_server`: an HTTP/1.1 + WebSocket server (RFC 6455) built on its own sockets.
@@ -339,6 +339,19 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - 112 unit tests: metadata, assigning as a clip with params, refusal as an effect, and the composition round trip.
   - Live, measured from the output: with *Red* set to 0.5 over REST, red = 127, green ramps 0 / 64 / 127 / 191 / 255 across the frame, and blue follows clip time. With the *Test Invert* FFGL effect on the same clip, red = 128 and green ramps 255 → 0, exactly inverted.
 - Not verified: third-party FFGL sources (none installed here); FFGL mixers.
+
+### M18 — Recording with sound — ✅ done 2026-12-01
+- ✅ Recordings get a PCM sound track (16-bit, 48 kHz, mono: the audio input's channel mix; the synthetic kick under `--fake-audio`) whenever an audio input is running. `MovWriter` writes a QuickTime `soun` track (`sowt`) in chunks alongside the video, and `MovReader` reads it back.
+- ✅ The picture keeps time: frames sit on the 30 fps time grid, and a slot that was skipped or dropped repeats the previous frame (a sample-table entry pointing at the same data: no extra bytes). Before, missing frames shortened the video, which would push the sound out of sync.
+- ✅ One time zero for picture and sound: the frame time when recording starts. The microphone's read position is rewound by the time elapsed since then. The recorder has its own read position on the input (LTC decoding keeps its own), and if it ever falls behind the input ring, the lost span is filled with silence so time stays continuous.
+- ✅ Fixed while here: `MovWriter::open` never cleared the previous file's sample tables, so a second recording in one session carried the first one's frame index.
+- ✅ New tool `recinfo FILE.mov [--beats]`: tracks and durations; with `--beats` it measures A/V sync by pairing brightness jumps in the picture with sound onsets.
+- ✅ Verified:
+  - 114 unit tests: sound track round trip (exact samples), repeated frames, the recorder's gap filling, and writer reuse.
+  - Live A/V sync, 1080p, 120 BPM, a white flash and a kick on every beat: picture − sound = **+5 ms on every beat** (one frame = 33 ms), with lengths within 25 ms. The first run showed a constant +70 ms: the sound's start had been taken later in the start frame than the picture's (fixed by sharing the frame's time).
+  - Real input path: a 5.9 s recording with sound and video lengths within 15 ms (the file was deleted without listening).
+- Not done: stereo / multichannel (the mix is recorded as mono); correcting long-term drift between the audio device's clock and the system clock (typically well under 0.1%); recording a chosen device separately from the analysis input.
+- Noticed: this PC's default audio input is now "NDI Webcam Audio" (probably set by the NDI Tools install), so audio analysis uses it unless another input is picked.
 
 ### Still open
 | Item | Status |

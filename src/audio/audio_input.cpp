@@ -117,6 +117,25 @@ void AudioInput::latest(size_t count, std::vector<float>& out) const {
   for (size_t i = 0; i < n; ++i) out[i] = impl_->ring[(start + i) % impl_->ring.size()];
 }
 
+uint64_t AudioInput::totalSamples() const {
+  std::lock_guard lk(impl_->m);
+  return impl_->total;
+}
+
+void AudioInput::readMixSince(uint64_t& cursor, std::vector<float>& out) const {
+  std::lock_guard lk(impl_->m);
+  const size_t cap = impl_->ring.size();
+  uint64_t avail = impl_->total - std::min(cursor, impl_->total);
+  if (avail > cap) {  // overrun: keep time continuous with silence
+    out.insert(out.end(), static_cast<size_t>(avail - cap), 0.f);
+    avail = cap;
+  }
+  const size_t n = static_cast<size_t>(avail);
+  const size_t start = (impl_->write + cap - n) % cap;
+  for (size_t i = 0; i < n; ++i) out.push_back(impl_->ring[(start + i) % cap]);
+  cursor = impl_->total;
+}
+
 void AudioInput::readNew(std::vector<float>& out) {
   std::lock_guard lk(impl_->m);
   const uint64_t avail = impl_->total - readTotal_;

@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M17**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M18**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with sound, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -137,7 +137,7 @@ Palantir sends back `/palantir/<param path>`, `/palantir/layers/N/clips/M/connec
 | Task | How |
 |---|---|
 | Save / open a set | **Save** / **Open** in the toolbar, or Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N. You can also pass a file: `palantir.exe show.palantir`. Files are JSON, and media paths are also stored relative to the file, so you can move the project folder. |
-| Record the output | **REC** or Ctrl+R records a Hap movie at 30 fps to `Videos\Palantir`. Drag the result back onto the grid to play it. If the encoders can't keep up, frames are dropped rather than slowing the show. |
+| Record the output | **REC** or Ctrl+R records a Hap movie at 30 fps to `Videos\Palantir`, with the audio input's sound (mono PCM) when one is running. Drag the result back onto the grid to play it. If the encoders can't keep up, a frame repeats the previous one rather than slowing the show, so picture and sound stay in sync. `recinfo FILE.mov` (next to the exe) shows a recording's tracks and lengths. |
 | Send to other apps | Tick **Spout** in the toolbar. OBS, TouchDesigner, Resolume, and other Spout apps see a sender called "Palantir". |
 | Receive from other apps | Drag a **[SPOUT]** entry from the library onto a cell |
 | FFGL plugins | Put FFGL 2 effect `.dll`s in `plugins/` next to the exe. They appear as **[FFGL]** and work like ISF effects, including modulation and mapping. |

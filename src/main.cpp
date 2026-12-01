@@ -271,6 +271,17 @@ void fakeAudio(const core::Clock& clock, double now, float rate, std::vector<flo
   }
 }
 
+// The same synthetic kick as a continuous stream: `count` samples from time t0.
+void fakeAudioSpan(const core::Clock& clock, double t0, size_t count, float rate, std::vector<float>& out) {
+  constexpr double kTau = 6.283185307179586;
+  for (size_t i = 0; i < count; ++i) {
+    const double t = t0 + static_cast<double>(i) / rate;
+    const double b = clock.beatsAt(t);
+    const double env = std::exp(-(b - std::floor(b)) * 6.0);
+    out.push_back(static_cast<float>(0.9 * env * std::sin(kTau * 60.0 * t)));
+  }
+}
+
 struct Output {
   GLFWwindow* window = nullptr;
   GLuint vao = 0;
@@ -502,11 +513,27 @@ int main(int argc, char** argv) {
     if (const char* home = std::getenv("USERPROFILE")) return fs::path(home) / "Videos" / "Palantir";
     return fs::absolute(argv[0]).parent_path() / "recordings";
   };
-  auto startRecording = [&](const fs::path& p) {
+  uint64_t recAudioCursor = 0;  // audio input position the recording has read up to
+  double recFakeAudioT = 0;     // --fake-audio: time the recording's synthetic sound has reached
+  std::vector<float> recAudio;
+  // `t0` is the frame's time: the recording's time zero for both picture and sound.
+  auto startRecording = [&](const fs::path& p, double t0) {
     std::string rerr;
-    if (recorder.start(p, engine.composition().width, engine.composition().height, 30, rerr)) {
-      app.recordStatus = "recording to " + p.string();
-      std::printf("[rec] recording to %s\n", p.string().c_str());
+    if (recorder.start(p, engine.composition().width, engine.composition().height, 30, rerr, t0)) {
+      // Sound: the audio input's channel mix (or the synthetic kick), from t0 on.
+      if (opt.fakeAudio) {
+        recorder.enableAudio(48000, 1);
+        recFakeAudioT = t0;
+      } else if (audioIn.running()) {
+        recorder.enableAudio(static_cast<int>(audioIn.sampleRate()), 1);
+        // The frame began a little before this call: rewind the audio by that much (the
+        // input keeps ~0.3 s), so sound and picture share time zero.
+        const uint64_t back = static_cast<uint64_t>(std::max(0.0, glfwGetTime() - t0) * audioIn.sampleRate());
+        const uint64_t total = audioIn.totalSamples();
+        recAudioCursor = total > back ? total - back : 0;
+      }
+      app.recordStatus = std::string(recorder.hasAudio() ? "recording (with sound) to " : "recording (no audio input) to ") + p.string();
+      std::printf("[rec] recording to %s (%s)\n", p.string().c_str(), recorder.hasAudio() ? "with sound" : "video only");
     } else {
       app.recordStatus = rerr;
     }
@@ -862,7 +889,7 @@ int main(int argc, char** argv) {
         std::tm lt{};
         localtime_s(&lt, &t);
         std::strftime(name, sizeof name, "palantir_%Y%m%d_%H%M%S.mov", &lt);
-        startRecording(recordingsDir() / name);
+        startRecording(recordingsDir() / name, now);
       }
     }
     if (app.toggleRequested) {
@@ -934,10 +961,22 @@ int main(int argc, char** argv) {
       app.dmxPackets = dmx.packetsSent();
     }
 
-    if (startRecordingPending) { startRecording(opt.record); startRecordingPending = false; }
+    if (startRecordingPending) { startRecording(opt.record, now); startRecordingPending = false; }
     if (recorder.wantsFrame(now)) {
       std::vector<unsigned char> rgba;
       if (compositor.readFinalRGBA(rgba)) recorder.push(std::move(rgba), now);
+    }
+    if (recorder.recording() && recorder.hasAudio()) {
+      recAudio.clear();
+      if (opt.fakeAudio) {
+        // (Never negative: a negative double cast to size_t would ask for billions of samples.)
+        const size_t n = now > recFakeAudioT ? static_cast<size_t>((now - recFakeAudioT) * 48000.0) : 0;
+        fakeAudioSpan(engine.clock(), recFakeAudioT, n, 48000.f, recAudio);
+        recFakeAudioT += static_cast<double>(n) / 48000.0;
+      } else {
+        audioIn.readMixSince(recAudioCursor, recAudio);
+      }
+      recorder.pushAudio(recAudio.data(), recAudio.size());
     }
     app.recording = recorder.recording();
     app.recordSeconds = recorder.seconds();

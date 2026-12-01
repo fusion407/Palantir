@@ -33,6 +33,11 @@ class AudioInput {
   void latest(size_t count, std::vector<float>& out) const;
   // Appends every sample of the stream channel received since the previous call (gap-free, for decoders).
   void readNew(std::vector<float>& out);
+  // Another gap-free reader with its own position (e.g. the recorder), on the channel mix.
+  // Start with cursor = totalSamples(). If the reader fell further behind than the ring
+  // holds, the lost samples come back as silence, so time stays continuous.
+  void readMixSince(uint64_t& cursor, std::vector<float>& out) const;
+  uint64_t totalSamples() const;
 
  private:
   struct Impl;

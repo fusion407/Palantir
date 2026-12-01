@@ -203,3 +203,82 @@ TEST(recorder_writes_a_playable_movie) {
   }
   fs::remove(p);
 }
+
+// --- M18: recording with sound ---
+
+TEST(mov_writer_sound_track_round_trip) {
+  const fs::path p = fs::temp_directory_path() / "palantir_test_sound.mov";
+  media::MovWriter w;
+  CHECK(w.open(p, "Hap1", 64, 32, 30));
+  w.enableAudio(48000, 1);
+  std::vector<int16_t> tone(1600);  // one video frame of audio at 30 fps
+  int sample = 0;
+  for (int f = 0; f < 30; ++f) {
+    const uint8_t frame[16] = {static_cast<uint8_t>(f)};
+    if (f % 3 == 2) w.repeatFrame(); else w.addFrame(frame, sizeof frame);
+    for (auto& s : tone) { s = static_cast<int16_t>(std::lround(10000 * std::sin(sample * 2 * 3.14159265 * 440 / 48000))); ++sample; }
+    w.addAudio(tone.data(), tone.size());
+  }
+  CHECK(w.finish());
+  {
+  media::MovReader r;
+  std::string err;
+  CHECK(r.open(p, err));
+  CHECK(r.track().frameCount() == 30 && std::abs(r.track().fps - 30) < 0.01);
+  // Repeated frames point at the previous frame's data.
+  std::vector<uint8_t> a, b;
+  CHECK(r.readFrame(1, a) && r.readFrame(2, b) && a == b && a[0] == 1);
+  CHECK(r.readFrame(3, b) && b[0] == 3);
+  const auto& au = r.audio();
+  CHECK(au.codec == "sowt" && au.rate == 48000 && au.channels == 1 && au.bits == 16);
+  CHECK(au.frames == 30u * 1600u);  // exactly one second, like the video
+  std::vector<int16_t> pcm;
+  CHECK(r.readAudio(pcm) && pcm.size() == 48000);
+  bool same = true;
+  for (int i = 0; i < 48000; ++i)
+    same &= pcm[static_cast<size_t>(i)] == static_cast<int16_t>(std::lround(10000 * std::sin(i * 2 * 3.14159265 * 440 / 48000)));
+  CHECK(same);
+  }  // reader closed
+  fs::remove(p);
+}
+
+TEST(recorder_keeps_time_with_gaps_and_sound) {
+  const fs::path p1 = fs::temp_directory_path() / "palantir_test_rec_a.mov";
+  const fs::path p2 = fs::temp_directory_path() / "palantir_test_rec_b.mov";
+  media::Recorder rec;
+  std::string err;
+  CHECK(rec.start(p1, 32, 16, 30, err));
+  rec.enableAudio(48000, 1);
+  CHECK(rec.hasAudio());
+  // Frames at slots 0, 1 and 6 (slots 2..5 missed: the render was slow): 7 frames in the file.
+  for (double t : {0.0, 1.0 / 30, 6.0 / 30}) {
+    rec.push(std::vector<uint8_t>(32 * 16 * 4, static_cast<uint8_t>(t * 300)), t);
+    std::vector<float> s(1600, 0.25f);
+    rec.pushAudio(s.data(), s.size());
+  }
+  CHECK(rec.stop());
+  CHECK(rec.framesDropped() == 4);
+  {
+  media::MovReader r;
+  CHECK(r.open(p1, err));
+  CHECK(r.track().frameCount() == 7);
+  std::vector<uint8_t> f1, f4;
+  CHECK(r.readFrame(1, f1) && r.readFrame(4, f4) && f1 == f4);  // gap shows the last frame
+  CHECK(r.audio().frames == 3u * 1600u);
+  std::vector<int16_t> pcm;
+  CHECK(r.readAudio(pcm) && pcm[100] == static_cast<int16_t>(std::lround(0.25 * 32767)));
+  }
+  // The same recorder again: the second file holds only its own frames (and no sound now).
+  CHECK(rec.start(p2, 32, 16, 30, err));
+  CHECK(!rec.hasAudio());
+  rec.push(std::vector<uint8_t>(32 * 16 * 4, 9), 0.0);
+  rec.push(std::vector<uint8_t>(32 * 16 * 4, 9), 1.0 / 30);
+  CHECK(rec.stop());
+  {
+  media::MovReader r2;
+  CHECK(r2.open(p2, err));
+  CHECK(r2.track().frameCount() == 2 && r2.audio().channels == 0);
+  }
+  fs::remove(p1);
+  fs::remove(p2);
+}

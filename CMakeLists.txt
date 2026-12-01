@@ -265,6 +265,10 @@ target_include_directories(hapgen PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(hapgen PRIVATE palantir_core)
 palantir_warnings(hapgen)
 
+add_executable(recinfo tools/recinfo.cpp)
+target_link_libraries(recinfo PRIVATE palantir_core)
+palantir_warnings(recinfo)
+
 add_executable(palantir_mcp tools/palantir_mcp.cpp)
 target_link_libraries(palantir_mcp PRIVATE palantir_core)
 palantir_warnings(palantir_mcp)

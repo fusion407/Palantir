@@ -21,11 +21,23 @@ struct MovVideoTrack {
   size_t frameCount() const { return sizes.size(); }
 };
 
+// A PCM sound track (16-bit "sowt" / "twos"), if the file has one.
+struct MovAudioTrack {
+  std::string codec;
+  int rate = 0, channels = 0, bits = 0;
+  uint64_t frames = 0;  // sample frames (one value per channel each)
+  struct Chunk { uint64_t offset; uint32_t frames; };
+  std::vector<Chunk> chunks;
+};
+
 class MovReader {
  public:
   ~MovReader();
   bool open(const std::filesystem::path& path, std::string& error);
   const MovVideoTrack& track() const { return track_; }
+  const MovAudioTrack& audio() const { return audio_; }
+  // Reads the whole sound track as interleaved 16-bit samples. False if there is none.
+  bool readAudio(std::vector<int16_t>& out);
   // Reads sample `index` into `out` (resized). Not thread-safe per instance.
   bool readFrame(size_t index, std::vector<uint8_t>& out);
 
@@ -33,14 +45,22 @@ class MovReader {
   bool openImpl(const std::filesystem::path& path, std::string& error);
   std::FILE* f_ = nullptr;
   MovVideoTrack track_;
+  MovAudioTrack audio_;
 };
 
-// Writes a one-track .mov. Call addFrame() per encoded sample, then finish().
+// Writes a .mov with one video track and, optionally, a PCM sound track.
+// Call addFrame() per encoded sample (repeatFrame() to show the last one again),
+// addAudio() for sound as it comes, then finish().
 class MovWriter {
  public:
   bool open(const std::filesystem::path& path, const char fourcc[4], int width, int height,
             uint32_t fpsNum);
   void addFrame(const void* data, size_t size);
+  void repeatFrame();  // another frame showing the previous sample (no extra data)
+  void enableAudio(int sampleRate, int channels);  // before the first addAudio()
+  void addAudio(const int16_t* samples, size_t frames);  // interleaved
+  uint64_t audioFrames() const { return audioFrames_; }
+  size_t videoFrames() const { return sizes_.size(); }
   bool finish();
 
  private:
@@ -51,6 +71,10 @@ class MovWriter {
   uint64_t mdatStart_ = 0;
   std::vector<uint64_t> offsets_;
   std::vector<uint32_t> sizes_;
+  int audioRate_ = 0, audioChannels_ = 0;
+  uint64_t audioFrames_ = 0;
+  struct AudioChunk { uint64_t offset; uint32_t frames; };
+  std::vector<AudioChunk> audioChunks_;
 };
 
 }  // namespace palantir::media
