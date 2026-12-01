@@ -121,7 +121,16 @@ uniform int straight;  // layer images carry straight alpha
 uniform vec2 maskPts[32];  // screen polygon (top-left origin)
 uniform int maskCount;
 uniform int maskInvert;
+uniform float maskFeather;  // fraction of the screen height
+uniform float blackLevel;
 uniform vec2 screenSize;
+float segDist(vec2 p, vec2 a, vec2 b) {
+  vec2 d = b - a;
+  float t = clamp(dot(p - a, d) / max(dot(d, d), 1e-12), 0.0, 1.0);
+  return length(a + d * t - p);
+}
+// Mirrors core::maskFactor: 0 hidden, 1 shown, smoothed over maskFeather on the shown side.
+float maskFactor(vec2 p);
 bool inMask(vec2 p) {
   bool inside = false;
   for (int i = 0, j = maskCount - 1; i < maskCount; j = i++) {
@@ -129,6 +138,16 @@ bool inMask(vec2 p) {
     if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
   }
   return inside;
+}
+float maskFactor(vec2 p) {
+  if (inMask(p) == (maskInvert == 1)) return 0.0;
+  if (maskFeather <= 0.0) return 1.0;
+  float asp = screenSize.x / max(screenSize.y, 1.0);
+  vec2 q = vec2(p.x * asp, p.y);
+  float d = 1e9;
+  for (int i = 0, j = maskCount - 1; i < maskCount; j = i++)
+    d = min(d, segDist(q, vec2(maskPts[i].x * asp, maskPts[i].y), vec2(maskPts[j].x * asp, maskPts[j].y)));
+  return smoothstep(0.0, 1.0, d / maskFeather);
 }
 float ramp(float x) {
   x = clamp(x, 0.0, 1.0);
@@ -145,11 +164,15 @@ void main() {
   if (edge.z > 0.0) f *= ramp(vuv.y / edge.z);
   if (edge.w > 0.0) f *= ramp((1.0 - vuv.y) / edge.w);
   f = pow(f, 1.0 / max(curve.y, 0.1));
-  if (maskCount >= 3) {
-    vec2 sp = vec2(gl_FragCoord.x / screenSize.x, 1.0 - gl_FragCoord.y / screenSize.y);
-    if (inMask(sp) == (maskInvert == 1)) f = 0.0;
-  }
-  color = vec4(rgb * f * gain, 1.0);
+  float m = 1.0;
+  if (maskCount >= 3) m = maskFactor(vec2(gl_FragCoord.x / screenSize.x, 1.0 - gl_FragCoord.y / screenSize.y));
+  vec3 lit = rgb * f * gain;
+  // Black level: outside the blend zones, lift the darks to match the overlap's doubled black.
+  bool inBlend = (edge.x > 0.0 && vuv.x < edge.x) || (edge.y > 0.0 && vuv.x > 1.0 - edge.y) ||
+                 (edge.z > 0.0 && vuv.y < edge.z) || (edge.w > 0.0 && vuv.y > 1.0 - edge.w);
+  float lift = inBlend ? 0.0 : blackLevel;
+  lit = lit + lift * (1.0 - clamp(lit, 0.0, 1.0));
+  color = vec4(lit * m, 1.0);
 })";
 
 GLuint compileStage(GLenum stage, const char* src, std::string& err) {
@@ -797,6 +820,8 @@ void Compositor::drawSlice(const core::Slice& sl, GLuint source, bool straightAl
   if (maskCount > 0) gl::glUniform2fv(gl::glGetUniformLocation(sliceProg_, "maskPts"), maskCount, mask.data());
   gl::glUniform1i(gl::glGetUniformLocation(sliceProg_, "maskCount"), maskCount >= 3 ? maskCount : 0);
   gl::glUniform1i(gl::glGetUniformLocation(sliceProg_, "maskInvert"), sl.maskInvert ? 1 : 0);
+  gl::glUniform1f(gl::glGetUniformLocation(sliceProg_, "maskFeather"), sl.maskFeather);
+  gl::glUniform1f(gl::glGetUniformLocation(sliceProg_, "blackLevel"), sl.blackLevel);
   GLint vp[4] = {0, 0, 1, 1};
   gl::glGetIntegerv(0x0BA2 /* GL_VIEWPORT */, vp);
   gl::glUniform2f(gl::glGetUniformLocation(sliceProg_, "screenSize"), static_cast<float>(vp[2]), static_cast<float>(vp[3]));

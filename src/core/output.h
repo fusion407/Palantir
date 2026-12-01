@@ -3,8 +3,8 @@
 //
 //   Slice: input rect (composition, or one layer) -> warp grid on the screen,
 //          with soft-edge blending for overlapping projectors.
-//   LED fixture: N pixels sampled along a line in the composition, sent as
-//          DMX over Art-Net or sACN.
+//   LED fixture: pixels sampled along a line, or over a cols x rows matrix,
+//          in the composition, sent as DMX over Art-Net or sACN.
 //
 // Coordinates are normalized with a top-left origin (y down), like the UI.
 #pragma once
@@ -40,6 +40,8 @@ struct Slice {
   float brightness = 1.f;
   std::vector<Vec2> mask;   // polygon on the screen (top-left origin); fewer than 3 points = no mask
   bool maskInvert = false;  // show only outside the polygon
+  float maskFeather = 0.f;  // soft mask edge, fraction of the screen height (0 = hard edge)
+  float blackLevel = 0.f;   // lift outside the soft-edge blend zones, so blacks match where projectors overlap
   bool operator==(const Slice&) const = default;
 };
 
@@ -54,6 +56,10 @@ struct Screen {
 };
 
 enum class DmxProtocol : int { ArtNet, Sacn, Count };
+enum class LedLayout : int { Line, Matrix, Count };
+// Where pixel 0 of a matrix is wired.
+enum class MatrixStart : int { TopLeft, TopRight, BottomLeft, BottomRight, Count };
+const char* matrixStartName(MatrixStart s);
 enum class ColorOrder : int { RGB, GRB, BRG, RBG, GBR, BGR, Count };
 const char* dmxProtocolName(DmxProtocol p);
 const char* colorOrderName(ColorOrder o);
@@ -66,8 +72,13 @@ struct LedFixture {
   std::string host = "255.255.255.255";  // Art-Net broadcast; for sACN empty = multicast
   int universe = 0;
   int startChannel = 1;  // 1-based
-  int pixels = 60;
-  Vec2 from{0.1f, 0.5f}, to{0.9f, 0.5f};
+  int pixels = 60;                  // line: pixel count (a matrix uses cols * rows)
+  Vec2 from{0.1f, 0.5f}, to{0.9f, 0.5f};  // line: ends; matrix: top-left and bottom-right corners
+  LedLayout layout = LedLayout::Line;
+  int cols = 16, rows = 16;         // matrix size
+  MatrixStart start = MatrixStart::TopLeft;
+  bool vertical = false;            // wired column by column instead of row by row
+  bool snake = true;                // every other row (column) runs back (zig-zag wiring)
   ColorOrder order = ColorOrder::RGB;
   float brightness = 1.f;
   bool operator==(const LedFixture&) const = default;
@@ -91,12 +102,21 @@ constexpr size_t kMaxMaskPoints = 32;
 
 // Soft-edge output factor (gamma-encoded) for slice-local (u, v).
 float softEdgeFactor(const SoftEdge& e, float u, float v);
+// Mask factor at screen point p (top-left origin): 0 hidden, 1 shown, fading over
+// `feather` (fraction of the screen height) on the shown side. aspect = width / height.
+// Fewer than 3 points = no mask (1). Mirrors the slice shader.
+float maskFactor(const std::vector<Vec2>& poly, bool invert, float feather, Vec2 p, float aspect);
+// Black-level lift at slice-local (u, v): `level` outside every blend zone, 0 inside one.
+float blackLift(const SoftEdge& e, float level, float u, float v);
 
 // N projectors side by side over the composition, each overlapping its
 // neighbours by `overlap` (fraction of one projector's width), soft-edged.
 OutputSetup makeProjectorBlend(int projectors, float overlap, int width, int height);
 
-// Composition-space sample points of a fixture (pixel centres along its line).
+// Number of pixels a fixture drives (line: pixels; matrix: cols * rows).
+int fixturePixelCount(const LedFixture& f);
+// Composition-space sample points of a fixture, in wiring order (pixel centres
+// along its line, or across its matrix following start corner / direction / snake).
 std::vector<Vec2> fixturePoints(const LedFixture& f);
 // One universe's worth of DMX data for a fixture.
 struct DmxFrame {

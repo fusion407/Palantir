@@ -203,18 +203,27 @@ json outputToJson(const OutputSetup& o) {
                               {"input", {sl.inX, sl.inY, sl.inW, sl.inH}}, {"grid", {sl.gridCols, sl.gridRows}},
                               {"points", pts}, {"smooth", sl.smooth}, {"brightness", sl.brightness},
                               {"mask", [&] { json m = json::array(); for (auto& p : sl.mask) m.push_back(vec2Json(p)); return m; }()},
-                              {"maskInvert", sl.maskInvert},
+                              {"maskInvert", sl.maskInvert}, {"maskFeather", sl.maskFeather}, {"blackLevel", sl.blackLevel},
                               {"softEdge", {{"left", sl.edge.left}, {"right", sl.edge.right}, {"top", sl.edge.top},
                                             {"bottom", sl.edge.bottom}, {"power", sl.edge.power}, {"gamma", sl.edge.gamma}}}});
     }
     j["screens"].push_back(js);
   }
-  for (auto& f : o.fixtures)
-    j["fixtures"].push_back({{"id", f.id}, {"name", f.name}, {"enabled", f.enabled},
-                             {"protocol", f.protocol == DmxProtocol::Sacn ? "sacn" : "artnet"}, {"host", f.host},
-                             {"universe", f.universe}, {"startChannel", f.startChannel}, {"pixels", f.pixels},
-                             {"from", vec2Json(f.from)}, {"to", vec2Json(f.to)}, {"order", colorOrderName(f.order)},
-                             {"brightness", f.brightness}});
+  for (auto& f : o.fixtures) {
+    json jf = {{"id", f.id}, {"name", f.name}, {"enabled", f.enabled},
+               {"protocol", f.protocol == DmxProtocol::Sacn ? "sacn" : "artnet"}, {"host", f.host},
+               {"universe", f.universe}, {"startChannel", f.startChannel}, {"pixels", f.pixels},
+               {"from", vec2Json(f.from)}, {"to", vec2Json(f.to)}, {"order", colorOrderName(f.order)},
+               {"brightness", f.brightness}, {"layout", f.layout == LedLayout::Matrix ? "matrix" : "line"}};
+    if (f.layout == LedLayout::Matrix) {
+      jf["cols"] = f.cols;
+      jf["rows"] = f.rows;
+      jf["start"] = matrixStartName(f.start);
+      jf["vertical"] = f.vertical;
+      jf["snake"] = f.snake;
+    }
+    j["fixtures"].push_back(jf);
+  }
   return j;
 }
 
@@ -246,6 +255,8 @@ OutputSetup outputFromJson(const json& j) {
       sl.smooth = jl.value("smooth", false);
       for (auto& mp : jl.value("mask", json::array())) if (sl.mask.size() < kMaxMaskPoints) sl.mask.push_back(vec2From(mp, {}));
       sl.maskInvert = jl.value("maskInvert", false);
+      sl.maskFeather = std::clamp(jl.value("maskFeather", 0.f), 0.f, 0.5f);
+      sl.blackLevel = std::clamp(jl.value("blackLevel", 0.f), 0.f, 0.5f);
       sl.brightness = jl.value("brightness", 1.f);
       if (jl.contains("softEdge")) {
         const auto& e = jl["softEdge"];
@@ -273,6 +284,14 @@ OutputSetup outputFromJson(const json& j) {
     for (int i = 0; i < static_cast<int>(ColorOrder::Count); ++i)
       if (order == colorOrderName(static_cast<ColorOrder>(i))) f.order = static_cast<ColorOrder>(i);
     f.brightness = jf.value("brightness", 1.f);
+    f.layout = jf.value("layout", "line") == "matrix" ? LedLayout::Matrix : LedLayout::Line;
+    f.cols = std::clamp(jf.value("cols", 16), 1, 256);
+    f.rows = std::clamp(jf.value("rows", 16), 1, 256);
+    const std::string start = jf.value("start", "top-left");
+    for (int i = 0; i < static_cast<int>(MatrixStart::Count); ++i)
+      if (start == matrixStartName(static_cast<MatrixStart>(i))) f.start = static_cast<MatrixStart>(i);
+    f.vertical = jf.value("vertical", false);
+    f.snake = jf.value("snake", true);
     o.fixtures.push_back(f);
   }
   return o;

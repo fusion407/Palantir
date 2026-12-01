@@ -1253,6 +1253,17 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
   ImGui::SameLine();
   if (ImGui::Button("+ LED strip")) { LedFixture f; f.name = "LED strip " + std::to_string(edit_.fixtures.size() + 1); edit_.fixtures.push_back(f); selFixture_ = static_cast<int>(edit_.fixtures.size()) - 1; }
   ImGui::SameLine();
+  if (ImGui::Button("+ LED matrix")) {
+    LedFixture f;
+    f.name = "LED matrix " + std::to_string(edit_.fixtures.size() + 1);
+    f.layout = LedLayout::Matrix;
+    f.from = {0.3f, 0.25f};
+    f.to = {0.7f, 0.75f};
+    edit_.fixtures.push_back(f);
+    selFixture_ = static_cast<int>(edit_.fixtures.size()) - 1;
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("A grid of LEDs (panel or wall): columns x rows over a rectangle of the composition");
+  ImGui::SameLine();
   ImGui::BeginDisabled(edit_.empty());
   if (ImGui::Button("Clear all")) { edit_ = {}; selScreen_ = selSlice_ = selFixture_ = 0; }
   ImGui::EndDisabled();
@@ -1332,6 +1343,9 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
     if (ImGui::SliderFloat4("Soft edge L R T B", e4, 0.f, 0.5f, "%.2f")) { sl->edge.left = e4[0]; sl->edge.right = e4[1]; sl->edge.top = e4[2]; sl->edge.bottom = e4[3]; }
     ImGui::SliderFloat("Edge curve", &sl->edge.power, 1.f, 4.f, "%.2f");
     ImGui::SliderFloat("Projector gamma", &sl->edge.gamma, 1.f, 3.f, "%.2f");
+    ImGui::SliderFloat("Black level", &sl->blackLevel, 0.f, 0.25f, "%.3f");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Lifts the darks outside this slice's soft-edge zones, so black looks even where projectors overlap.\nRaise it until a black frame shows no brighter bands.");
     // Mask: a polygon on the screen; drag its points on the output canvas.
     if (sl->mask.size() < 3) {
       if (ImGui::SmallButton("+ Mask")) sl->mask = {{0.25f, 0.25f}, {0.75f, 0.25f}, {0.75f, 0.75f}, {0.25f, 0.75f}};
@@ -1351,6 +1365,8 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
       ImGui::Checkbox("Invert", &sl->maskInvert);
       ImGui::SameLine();
       if (ImGui::SmallButton("Remove mask")) sl->mask.clear();
+      ImGui::SliderFloat("Mask feather", &sl->maskFeather, 0.f, 0.2f, "%.3f");
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Soft mask edge, as a fraction of the screen height (0 = hard edge)");
     }
   }
   ImGui::SeparatorText("LED fixtures");
@@ -1369,7 +1385,22 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Node IP. Art-Net: 255.255.255.255 broadcasts. sACN: leave empty for multicast.");
     ImGui::InputInt("Universe", &fx->universe);
     ImGui::InputInt("Start channel", &fx->startChannel);
-    ImGui::InputInt("Pixels", &fx->pixels);
+    int layout = static_cast<int>(fx->layout);
+    if (ImGui::Combo("Layout", &layout, "Line\0Matrix\0")) fx->layout = static_cast<LedLayout>(layout);
+    if (fx->layout == LedLayout::Line) {
+      ImGui::InputInt("Pixels", &fx->pixels);
+    } else {
+      int size[2] = {fx->cols, fx->rows};
+      if (ImGui::InputInt2("Columns x rows", size)) { fx->cols = std::clamp(size[0], 1, 256); fx->rows = std::clamp(size[1], 1, 256); }
+      int start = static_cast<int>(fx->start);
+      if (ImGui::Combo("First pixel", &start, "Top-left\0Top-right\0Bottom-left\0Bottom-right\0")) fx->start = static_cast<MatrixStart>(start);
+      ImGui::Checkbox("Column by column", &fx->vertical);
+      ImGui::SameLine();
+      ImGui::Checkbox("Zig-zag", &fx->snake);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Every other row (or column) is wired in the opposite direction");
+      const int n = fixturePixelCount(*fx);
+      ImGui::TextDisabled("%d pixels, %d universe(s)", n, (n + (512 / 3) - 1) / (512 / 3));
+    }
     fx->universe = std::clamp(fx->universe, 0, 32767);
     fx->startChannel = std::clamp(fx->startChannel, 1, 510);
     fx->pixels = std::clamp(fx->pixels, 0, 170 * 64);
@@ -1402,8 +1433,16 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
   }
   for (auto& f : edit_.fixtures) {
     if (!f.enabled) continue;
-    dl->AddLine(toIn(f.from), toIn(f.to), IM_COL32(255, 95, 168, 255), 2.f);
-    for (auto& p : fixturePoints(f)) dl->AddCircleFilled(toIn(p), 1.5f, IM_COL32(255, 255, 255, 200));
+    const auto pts = fixturePoints(f);
+    if (f.layout == LedLayout::Matrix) {
+      // Rectangle plus the wiring path, so the zig-zag and start corner are visible.
+      dl->AddRect(toIn(f.from), toIn(f.to), IM_COL32(255, 95, 168, 255), 0.f, 0, 2.f);
+      for (size_t i = 1; i < pts.size(); ++i) dl->AddLine(toIn(pts[i - 1]), toIn(pts[i]), IM_COL32(255, 95, 168, 110), 1.f);
+      if (!pts.empty()) dl->AddCircleFilled(toIn(pts.front()), 4.f, IM_COL32(120, 255, 140, 255));  // pixel 0
+    } else {
+      dl->AddLine(toIn(f.from), toIn(f.to), IM_COL32(255, 95, 168, 255), 2.f);
+    }
+    for (auto& p : pts) dl->AddCircleFilled(toIn(p), 1.5f, IM_COL32(255, 255, 255, 200));
   }
 
   if (sc && sl) {

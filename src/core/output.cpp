@@ -130,8 +130,68 @@ OutputSetup makeProjectorBlend(int projectors, float overlap, int width, int hei
   return o;
 }
 
+const char* matrixStartName(MatrixStart s) {
+  switch (s) {
+    case MatrixStart::TopLeft: return "top-left";
+    case MatrixStart::TopRight: return "top-right";
+    case MatrixStart::BottomLeft: return "bottom-left";
+    case MatrixStart::BottomRight: return "bottom-right";
+    default: return "top-left";
+  }
+}
+
+namespace {
+float segmentDistance(Vec2 p, Vec2 a, Vec2 b) {
+  const float dx = b.x - a.x, dy = b.y - a.y;
+  const float len2 = dx * dx + dy * dy;
+  float t = len2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2 : 0.f;
+  t = std::clamp(t, 0.f, 1.f);
+  const float ex = a.x + dx * t - p.x, ey = a.y + dy * t - p.y;
+  return std::sqrt(ex * ex + ey * ey);
+}
+}  // namespace
+
+float maskFactor(const std::vector<Vec2>& poly, bool invert, float feather, Vec2 p, float aspect) {
+  if (poly.size() < 3) return 1.f;
+  if (pointInPolygon(poly, p) == invert) return 0.f;
+  if (feather <= 0.f) return 1.f;
+  // Distance to the outline in screen-height units (x scaled by the aspect ratio).
+  float d = 1e9f;
+  for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+    d = std::min(d, segmentDistance({p.x * aspect, p.y}, {poly[i].x * aspect, poly[i].y}, {poly[j].x * aspect, poly[j].y}));
+  const float t = std::clamp(d / feather, 0.f, 1.f);
+  return t * t * (3.f - 2.f * t);  // smoothstep
+}
+
+float blackLift(const SoftEdge& e, float level, float u, float v) {
+  const bool inBlend = (e.left > 0 && u < e.left) || (e.right > 0 && u > 1.f - e.right) ||
+                       (e.top > 0 && v < e.top) || (e.bottom > 0 && v > 1.f - e.bottom);
+  return inBlend ? 0.f : std::max(0.f, level);
+}
+
+int fixturePixelCount(const LedFixture& f) {
+  return f.layout == LedLayout::Matrix ? std::max(0, f.cols) * std::max(0, f.rows) : std::max(0, f.pixels);
+}
+
 std::vector<Vec2> fixturePoints(const LedFixture& f) {
   std::vector<Vec2> pts;
+  if (f.layout == LedLayout::Matrix) {
+    const int cols = std::max(0, f.cols), rows = std::max(0, f.rows);
+    for (int k = 0; k < cols * rows; ++k) {
+      int r, c;
+      if (!f.vertical) {
+        r = k / cols; c = k % cols;
+        if (f.snake && r % 2 == 1) c = cols - 1 - c;
+      } else {
+        c = k / rows; r = k % rows;
+        if (f.snake && c % 2 == 1) r = rows - 1 - r;
+      }
+      if (f.start == MatrixStart::TopRight || f.start == MatrixStart::BottomRight) c = cols - 1 - c;
+      if (f.start == MatrixStart::BottomLeft || f.start == MatrixStart::BottomRight) r = rows - 1 - r;
+      pts.push_back({f.from.x + (c + 0.5f) / cols * (f.to.x - f.from.x), f.from.y + (r + 0.5f) / rows * (f.to.y - f.from.y)});
+    }
+    return pts;
+  }
   const int n = std::max(0, f.pixels);
   for (int i = 0; i < n; ++i) {
     const float t = n == 1 ? 0.5f : static_cast<float>(i) / (n - 1);
@@ -146,7 +206,7 @@ std::vector<DmxFrame> fixtureDmx(const LedFixture& f, const std::vector<uint8_t>
   std::vector<DmxFrame> frames;
   std::vector<size_t> used;
   int universe = f.universe, channel = std::clamp(f.startChannel, 1, 512) - 1;
-  const int n = std::min<int>(f.pixels, static_cast<int>(rgb.size() / 3));
+  const int n = std::min<int>(fixturePixelCount(f), static_cast<int>(rgb.size() / 3));
   for (int p = 0; p < n; ++p) {
     if (channel + 3 > 512) { ++universe; channel = 0; }
     if (frames.empty() || frames.back().universe != universe) frames.push_back({universe, std::vector<uint8_t>(512, 0)});

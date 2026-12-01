@@ -883,7 +883,7 @@ int main(int argc, char** argv) {
       lastDmx = now;
       std::vector<uint8_t> rgb;
       for (const auto& f : fixtures) {
-        if (!f.enabled || f.pixels <= 0) continue;
+        if (!f.enabled || core::fixturePixelCount(f) <= 0) continue;
         compositor.sampleFinal(core::fixturePoints(f), rgb);
         dmx.send(f, core::fixtureDmx(f, rgb));
       }

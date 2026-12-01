@@ -119,7 +119,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - No authentication: only expose the API beyond localhost on a trusted network.
   - The WebSocket is push-only.
 
-## M6 — Advanced output (4–6 wks) · §9 — ✅ done 2026-12-01 (masks pending)
+## M6 — Advanced output (4–6 wks) · §9 — ✅ done 2026-12-01 (masks added in M7d, the rest of the gaps in M13)
 - ✅ Model (`core/output`):
   - Screens hold slices. Each slice has an input rect, a warp grid (1–8 × 1–8, straight or Catmull-Rom smooth), soft edges on each side with curve and gamma, and brightness.
   - LED fixtures: N pixels along a line, with universe, start channel, colour order and brightness.
@@ -134,10 +134,10 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - **LED strips:** Art-Net universe 3 and sACN universes 7–8 were captured from the running app. A 200-pixel GRB strip split correctly across universes, with pixels within 6/255 of the frame.
   - 57 unit tests.
 - ⏳ Not done:
-  - Polygon masks per slice.
-  - Black-level compensation.
+  - ~~Polygon masks per slice~~ (M7d; feathered edges in M13).
+  - ~~Black-level compensation~~ (M13).
   - Grouping layers for routing (single layers only).
-  - Matrix/2D LED fixtures (line strips only).
+  - ~~Matrix/2D LED fixtures~~ (M13).
   - Art-Net discovery (ArtPoll).
 
 ## M7+ — Pro features (ongoing) · §6, §14, §0
@@ -275,6 +275,17 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - Opt-in capture test (`PALANTIR_TEST_CAMERA`), numbers only, no images kept: the USB "SD webcam 5160" delivered 1280×720 at about 20 fps, and "Iriun Webcam" 1920×1080 at 27 fps (black: no phone connected).
   - In the app: the webcam as a clip rendered at 165 fps, and the output's average brightness matched the camera's (157 vs 161/255). The capture was deleted without being looked at.
 - Not done: picking a resolution or frame rate per clip; DeckLink, AJA and Datapath SDK capture; audio from capture devices. The NDI Webcam virtual camera delivers no frames until it is pointed at an NDI source in NDI Tools.
+
+### M13 — Advanced-output follow-ups — ✅ done 2026-12-01
+- ✅ **Feathered masks:** a per-slice *Mask feather* (fraction of the screen height). The fade is measured from the polygon outline on the visible side, so inverted masks feather too, and it's aspect-correct. `core::maskFactor` mirrors the shader for tests.
+- ✅ **Black-level compensation:** a per-slice *Black level* lift, applied only outside that slice's soft-edge blend zones and never inside the mask, as `c + lift·(1 − c)`, so whites are untouched. `core::blackLift` mirrors it.
+- ✅ **LED matrices:** fixtures have a *Layout* (line or matrix). A matrix is columns × rows over a rectangle, with a first-pixel corner, rows or columns first, and zig-zag wiring. DMX splits across universes as before (170 pixels each). The editor draws the rectangle, the wiring path and pixel 0.
+- ✅ Saved in compositions and through REST `/output` (`maskFeather`, `blackLevel`, `layout`, `cols`, `rows`, `start`, `vertical`, `snake`).
+- ✅ The test runner now reports Debug-CRT assertions as text instead of a blocking dialog.
+- ✅ Verified:
+  - 103 unit tests, covering feather profile, inversion, aspect, the black-level zones, matrix wiring for four layouts, a 16×16 matrix over two universes, and the file round trip.
+  - Rendered screens, measured from the output: a mask with feather 0.05 on an 800×400 screen ramps 0→255 over 20 px, the same horizontally and vertically. A black layer with black level 0.1 reads 25/255 outside the blend zone and 0 inside it.
+- Not verified: a matrix on real LED hardware (packets are covered by the unit tests), and black-level matching by eye on real overlapping projectors.
 
 ### Still open
 | Item | Status |
