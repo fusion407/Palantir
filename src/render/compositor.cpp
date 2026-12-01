@@ -239,12 +239,13 @@ bool Compositor::init(std::string& error) {
 
 void Compositor::shutdown() {
   for (auto& [id, r] : clips_) {
+    isf::destroyState(r.pass);
     if (r.isf) isf::destroy(*r.isf);
     if (r.hapTex) gl::glDeleteTextures(1, &r.hapTex);
     r.thumb.destroy();
   }
   clips_.clear();
-  for (auto& [id, e] : effects_) if (e.isf) isf::destroy(*e.isf);
+  for (auto& [id, e] : effects_) { isf::destroyState(e.pass); if (e.isf) isf::destroy(*e.isf); }
   effects_.clear();
   for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_, &ledRT_}) t->destroy();
   for (auto& t : screens_) t.destroy();
@@ -384,11 +385,9 @@ void Compositor::mixInto(GLuint dry, GLuint wet, float amount, const RenderTarge
 bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position, const RenderTarget& target) {
   if (r.failed) return false;
   if (r.isf) {
-    bindTarget(target);
     const ParamValues values(clip.params, mod_);
-    isf::bind(*r.isf, {static_cast<float>(position), static_cast<float>(1.0 / 60.0), target.w, target.h, frameIndex_},
-              values.lookup());
-    drawFullscreen();
+    isf::render(*r.isf, r.pass, {static_cast<float>(position), static_cast<float>(1.0 / 60.0), target.w, target.h, frameIndex_},
+                values.lookup(), 0, target.fbo, target.w, target.h, [this] { drawFullscreen(); });
     return true;
   }
   if (r.spout) {
@@ -443,9 +442,8 @@ int Compositor::applyChain(const std::vector<core::Effect>& chain, RenderTarget*
       continue;
     }
     const ParamValues values(fx.params, mod_);
-    isf::bind(*r.isf, {static_cast<float>(now), static_cast<float>(1.0 / 60.0), rts[a]->w, rts[a]->h, frameIndex_},
-              values.lookup(), rts[cur]->tex);
-    drawFullscreen();
+    isf::render(*r.isf, r.pass, {static_cast<float>(now), static_cast<float>(1.0 / 60.0), rts[a]->w, rts[a]->h, frameIndex_},
+                values.lookup(), rts[cur]->tex, rts[a]->fbo, rts[a]->w, rts[a]->h, [this] { drawFullscreen(); });
     if (mix >= 0.999f) { cur = a; continue; }
 
     // Dry/wet: mix(rts[cur], rts[a]) -> rts[b]
@@ -573,6 +571,34 @@ bool Compositor::readThumbnailRGBA(const core::Clip& clip, std::vector<unsigned 
   return true;
 }
 
+int Compositor::reloadChangedShaders() {
+  int reloaded = 0;
+  auto check = [&](std::unique_ptr<isf::Shader>& sh, isf::PassState& pass, std::string& error, bool* thumbDone) {
+    if (!sh) return;
+    std::error_code ec;
+    const auto mt = std::filesystem::last_write_time(sh->path, ec);
+    if (ec || mt == sh->mtime) return;
+    isf::Shader fresh;
+    std::string err;
+    if (isf::load(sh->path, fresh, err)) {
+      isf::destroy(*sh);
+      isf::destroyState(pass);
+      *sh = std::move(fresh);
+      error.clear();
+      if (thumbDone) *thumbDone = false;
+      ++reloaded;
+      std::printf("[isf] reloaded %s\n", sh->path.filename().string().c_str());
+    } else {
+      sh->mtime = mt;  // don't retry until the file changes again
+      error = err;
+      std::fprintf(stderr, "[isf] %s: %s\n", sh->path.filename().string().c_str(), err.c_str());
+    }
+  };
+  for (auto& [id, r] : clips_) check(r.isf, r.pass, r.error, &r.thumbDone);
+  for (auto& [id, e] : effects_) check(e.isf, e.pass, e.error, nullptr);
+  return reloaded;
+}
+
 std::string Compositor::errorFor(uint64_t id) const {
   if (auto it = clips_.find(id); it != clips_.end()) return it->second.error;
   if (auto it = effects_.find(id); it != effects_.end()) return it->second.error;
@@ -591,6 +617,7 @@ void Compositor::collect(const core::Composition& comp) {
   }
   for (auto it = clips_.begin(); it != clips_.end();) {
     if (liveClips.count(it->first)) { ++it; continue; }
+    isf::destroyState(it->second.pass);
     if (it->second.isf) isf::destroy(*it->second.isf);
     if (it->second.hapTex) gl::glDeleteTextures(1, &it->second.hapTex);
     it->second.thumb.destroy();
@@ -598,6 +625,7 @@ void Compositor::collect(const core::Composition& comp) {
   }
   for (auto it = effects_.begin(); it != effects_.end();) {
     if (liveFx.count(it->first)) { ++it; continue; }
+    isf::destroyState(it->second.pass);
     if (it->second.isf) isf::destroy(*it->second.isf);
     it = effects_.erase(it);
   }

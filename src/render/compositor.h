@@ -54,6 +54,10 @@ class Compositor {
   // Last load error for a clip or effect id (empty when fine).
   std::string errorFor(uint64_t id) const;
 
+  // Reloads ISF shaders whose files changed on disk (keeps the old program on errors).
+  // Returns the number reloaded.
+  int reloadChangedShaders();
+
   // Drops resources for clips/effects no longer in `comp`. Call when the model changes.
   void collect(const core::Composition& comp);
 
@@ -77,6 +81,7 @@ class Compositor {
  private:
   struct ClipRes {
     std::unique_ptr<isf::Shader> isf;
+    isf::PassState pass;
     std::unique_ptr<media::HapPlayer> hap;
     std::unique_ptr<video::SpoutReceiver> spout;
     GLuint hapTex = 0;
@@ -90,6 +95,7 @@ class Compositor {
   };
   struct EffectRes {
     std::unique_ptr<isf::Shader> isf;
+    isf::PassState pass;
     std::unique_ptr<FfglInstance> ffgl;
     std::string error;
   };

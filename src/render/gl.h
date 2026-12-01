@@ -54,6 +54,7 @@ constexpr GLenum GL_ARRAY_BUFFER = 0x8892;
 constexpr GLenum GL_DYNAMIC_DRAW = 0x88E8;
 constexpr GLenum GL_FLOAT = 0x1406;
 constexpr GLenum GL_ONE = 1;
+constexpr GLenum GL_RGBA32F = 0x8814;
 
 // name, return type, params
 #define PALANTIR_GL_FUNCS(X)                                                        \

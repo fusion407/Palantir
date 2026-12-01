@@ -795,6 +795,8 @@ int main(int argc, char** argv) {
 
     // ---- render ------------------------------------------------------------
     app.mod.beats = engine.beats();  // tempo may have changed this frame
+    static double lastReloadCheck = 0;
+    if (now - lastReloadCheck > 0.5) { compositor.reloadChangedShaders(); lastReloadCheck = now; }
     compositor.render(engine.composition(), now, app.mod);
     compositor.renderOutputs(engine.composition());
 

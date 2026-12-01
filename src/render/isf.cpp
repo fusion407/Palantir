@@ -69,8 +69,14 @@ bool load(const std::filesystem::path& path, Shader& out, std::string& error) {
         "#define IMG_THIS_NORM_PIXEL(img) texture(img, isf_FragNormCoord)\n"
         "#define IMG_THIS_PIXEL(img) texture(img, isf_FragNormCoord)\n"
         "uniform float TIME;\nuniform float TIMEDELTA;\nuniform vec2 RENDERSIZE;\n"
-        "uniform int FRAMEINDEX;\nuniform vec4 DATE;\n";
+        "uniform int FRAMEINDEX;\nuniform vec4 DATE;\nuniform int PASSINDEX;\n";
   for (auto& in : s.meta.inputs) fs << "uniform " << glslType(in.type) << ' ' << in.name << ";\n";
+  for (auto& pass : s.meta.passes) {
+    if (pass.target.empty()) continue;
+    bool declared = false;
+    for (auto& in : s.meta.inputs) declared |= in.name == pass.target;
+    if (!declared) fs << "uniform sampler2D " << pass.target << ";\n";
+  }
   fs << "#line 1\n" << s.meta.body;
 
   std::string err;
@@ -103,6 +109,11 @@ bool load(const std::filesystem::path& path, Shader& out, std::string& error) {
   s.locRenderSize = gl::glGetUniformLocation(prog, "RENDERSIZE");
   s.locFrameIndex = gl::glGetUniformLocation(prog, "FRAMEINDEX");
   s.locDate = gl::glGetUniformLocation(prog, "DATE");
+  s.locPassIndex = gl::glGetUniformLocation(prog, "PASSINDEX");
+  for (auto& pass : s.meta.passes)
+    if (!pass.target.empty()) s.bufferUniforms.emplace_back(pass.target, gl::glGetUniformLocation(prog, pass.target.c_str()));
+  std::error_code ec;
+  s.mtime = std::filesystem::last_write_time(path, ec);
   for (auto& in : s.meta.inputs) {
     Uniform u{in.name, in.type, gl::glGetUniformLocation(prog, in.name.c_str()), {}};
     for (int i = 0; i < 4; ++i) u.def[i] = in.def[i];
@@ -112,6 +123,86 @@ bool load(const std::filesystem::path& path, Shader& out, std::string& error) {
   destroy(out);
   out = std::move(s);
   return true;
+}
+
+void destroyState(PassState& st) {
+  for (auto& [name, b] : st.buffers) {
+    for (int k = 0; k < 2; ++k) {
+      if (b.fbo[k]) gl::glDeleteFramebuffers(1, &b.fbo[k]);
+      if (b.tex[k]) gl::glDeleteTextures(1, &b.tex[k]);
+    }
+  }
+  st.buffers.clear();
+}
+
+namespace {
+
+void allocBuffer(PassState::Buffer& b, int w, int h, bool persistent, bool isFloat) {
+  for (int k = 0; k < 2; ++k) {
+    if (b.fbo[k]) gl::glDeleteFramebuffers(1, &b.fbo[k]);
+    if (b.tex[k]) gl::glDeleteTextures(1, &b.tex[k]);
+    b.fbo[k] = b.tex[k] = 0;
+  }
+  b.w = w; b.h = h; b.persistent = persistent; b.isFloat = isFloat; b.current = 0;
+  const int n = persistent ? 2 : 1;
+  for (int k = 0; k < n; ++k) {
+    gl::glGenTextures(1, &b.tex[k]);
+    gl::glBindTexture(GL_TEXTURE_2D, b.tex[k]);
+    gl::glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(isFloat ? GL_RGBA32F : GL_RGBA8), w, h, 0, GL_RGBA,
+                     isFloat ? GL_FLOAT : GL_UNSIGNED_BYTE, nullptr);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl::glGenFramebuffers(1, &b.fbo[k]);
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, b.fbo[k]);
+    gl::glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b.tex[k], 0);
+    gl::glClearColor(0, 0, 0, 0);
+    gl::glClear(GL_COLOR_BUFFER_BIT);  // persistent buffers start black
+  }
+}
+
+}  // namespace
+
+void render(const Shader& s, PassState& st, const FrameInfo& f, const ValueLookup& values, GLuint inputImage,
+            GLuint outFbo, int w, int h, const std::function<void()>& draw) {
+  std::vector<core::IsfPass> passes = s.meta.passes;
+  if (passes.empty()) passes.push_back({});
+  for (size_t i = 0; i < passes.size(); ++i) {
+    const core::IsfPass& p = passes[i];
+    GLuint fbo = outFbo;
+    int pw = w, ph = h;
+    PassState::Buffer* target = nullptr;
+    if (!p.target.empty()) {
+      pw = std::max(1, static_cast<int>(core::evalIsfExpr(p.width, w, h, w)));
+      ph = std::max(1, static_cast<int>(core::evalIsfExpr(p.height, w, h, h)));
+      target = &st.buffers[p.target];
+      if (target->w != pw || target->h != ph || target->persistent != p.persistent || target->isFloat != p.floatBuffer)
+        allocBuffer(*target, pw, ph, p.persistent, p.floatBuffer);
+      fbo = target->fbo[target->persistent ? 1 - target->current : 0];
+    }
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    gl::glViewport(0, 0, pw, ph);
+    FrameInfo pf = f;
+    pf.width = pw;
+    pf.height = ph;
+    bind(s, pf, values, inputImage);
+    if (s.locPassIndex >= 0) gl::glUniform1i(s.locPassIndex, static_cast<GLint>(i));
+    // Buffers: the latest contents (for a persistent buffer being written, last frame's).
+    int unit = 8;
+    for (auto& [name, loc] : s.bufferUniforms) {
+      if (loc < 0) continue;
+      auto it = st.buffers.find(name);
+      const GLuint tex = it == st.buffers.end() ? 0 : it->second.tex[it->second.persistent ? it->second.current : 0];
+      gl::glActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
+      gl::glBindTexture(GL_TEXTURE_2D, tex);
+      gl::glUniform1i(loc, unit);
+      ++unit;
+    }
+    gl::glActiveTexture(GL_TEXTURE0);
+    draw();
+    if (target && target->persistent) target->current = 1 - target->current;  // later passes read the new result
+  }
 }
 
 void destroy(Shader& s) {
