@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M3 built**: clip grid, Hap playback, effect chains, BPM- and audio-driven modulation, and MIDI / OSC / keyboard live control. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M4**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, and Hap recording. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -9,7 +9,7 @@ A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M3 built**: clip
 & "A:\Visual Studio\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
 ```
 
-The first configure step downloads these through FetchContent: GLFW 3.4, nlohmann/json 3.11.3, Dear ImGui 1.91.9b, Snappy 1.2.1, the Vidvox Hap reference codec, stb, miniaudio 0.11.21, and RtMidi 6.0.0.
+The first configure step downloads these through FetchContent: GLFW 3.4, nlohmann/json 3.11.3, Dear ImGui 1.91.9b, Snappy 1.2.1, the Vidvox Hap reference codec, stb, miniaudio 0.11.21, RtMidi 6.0.0, and Spout2 2.007h.
 
 Build targets:
 
@@ -17,7 +17,8 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 41 unit tests |
+| `palantir_tests` | 46 unit tests |
+| `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
 ## Test media
 
@@ -38,6 +39,8 @@ The library panel lists three kinds of item:
 | **[GEN]** | ISF generator | `shaders/` |
 | **[FX]** | ISF effect, i.e. an ISF file with an `inputImage` input | `effects/` |
 | **[MOV]** | Hap movie | `media/` |
+| **[FFGL]** | FFGL 2 effect plugin (`.dll`) | `plugins/` next to the exe |
+| **[SPOUT]** | Live Spout sender from another app. The list refreshes every 2 s. | — |
 
 Any standard single-pass ISF file works. Image inputs other than `inputImage` aren't supported yet.
 
@@ -113,6 +116,16 @@ Palantir sends back `/palantir/<param path>`, `/palantir/layers/N/clips/M/connec
 | Crossfade | Select a layer and set *Crossfade* in seconds. The demo uses 0.5 s on layer 1. |
 | Autopilot | Select a layer and choose *Next clip* or *Random clip* every N beats or seconds. It switches exactly on the boundary. |
 
+### Files, recording, and sharing
+
+| Task | How |
+|---|---|
+| Save / open a set | **Save** / **Open** in the toolbar, or Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N. You can also pass a file: `palantir.exe show.palantir`. Files are JSON, and media paths are also stored relative to the file, so you can move the project folder. |
+| Record the output | **REC** or Ctrl+R records a Hap movie at 30 fps to `Videos\Palantir`. Drag the result back onto the grid to play it. If the encoders can't keep up, frames are dropped rather than slowing the show. |
+| Send to other apps | Tick **Spout** in the toolbar. OBS, TouchDesigner, Resolume, and other Spout apps see a sender called "Palantir". |
+| Receive from other apps | Drag a **[SPOUT]** entry from the library onto a cell |
+| FFGL plugins | Put FFGL 2 effect `.dll`s in `plugins/` next to the exe. They appear as **[FFGL]** and work like ISF effects, including modulation and mapping. |
+
 ### Editing
 
 | Action | How |
@@ -139,6 +152,8 @@ Palantir sends back `/palantir/<param path>`, `/palantir/layers/N/clips/M/connec
 | `--osc-in PORT` / `--osc-out HOST:PORT` / `--no-osc` | OSC settings |
 | `--midi-in NAME` / `--midi-out NAME` | Open MIDI ports whose names contain NAME |
 | `--frames N --capture out.ppm [--capture-ui ui.ppm]` | Render N frames, save images, print live modulated values and layer state, then exit (for tests) |
+| `file.palantir` | Open a composition at startup |
+| `--record out.mov` / `--spout-out` | Start recording / Spout output at startup |
 | `--trigger-column-at N:FRAME` / `--control-tab` | Test helpers: trigger column N at frame FRAME / open the Control tab |
 
 ## Tests

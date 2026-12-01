@@ -9,6 +9,7 @@
 #include <imgui.h>
 
 #include "control/mapping.h"
+#include "core/ffgl_meta.h"
 #include "core/isf_meta.h"
 #include "core/paths.h"
 
@@ -23,6 +24,7 @@ constexpr float kCellW = 128, kCellH = 72;
 constexpr float kLayerPanelW = 210;
 constexpr const char* kCellPayload = "PLT_CELL";
 constexpr const char* kFilePayload = "PLT_FILE";
+constexpr const char* kSpoutPayload = "PLT_SPOUT";
 
 struct CellRef { int layer, column; };
 
@@ -52,6 +54,11 @@ SetParam setParam1(uint64_t id, float v) { return SetParam{id, {v, 0, 0, 0}}; }
 LibKind classifyFile(const std::filesystem::path& p) {
   const auto ext = lower(p.extension().string());
   if (ext == ".mov") return LibKind::Movie;
+  if (ext == ".dll") {  // FFGL plugin
+    FfglInfo info;
+    std::string err;
+    return queryFfgl(p, info, err) && info.type == ffgl::FF_EFFECT ? LibKind::Effect : LibKind::Unsupported;
+  }
   if (ext == ".fs" || ext == ".isf") {
     IsfMeta meta;
     std::string err;
@@ -242,8 +249,12 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
         out.push_back(TriggerColumn{i});
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) (io.KeyShift ? app.redoRequested : app.undoRequested) = true;
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) app.redoRequested = true;
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) app.fileAction = io.KeyShift ? FileAction::SaveAs : FileAction::Save;
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) app.fileAction = FileAction::Open;
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) app.fileAction = FileAction::New;
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) out.push_back(ClearAll{});
     if (ImGui::IsKeyPressed(ImGuiKey_T, false) && !io.KeyCtrl) out.push_back(TapTempo{});
+    if (ImGui::IsKeyPressed(ImGuiKey_R, false) && io.KeyCtrl) app.recordToggle = true;
   }
 
   // Keep the selection valid after undo/remove.
@@ -269,7 +280,7 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
   drawAudio(app);
   ImGui::Spacing();
   if (ImGui::BeginTabBar("lefttabs")) {
-    if (ImGui::BeginTabItem("Library")) { drawBrowser(); ImGui::EndTabItem(); }
+    if (ImGui::BeginTabItem("Library")) { drawBrowser(app); ImGui::EndTabItem(); }
     const ImGuiTabItemFlags ctlFlags = app.openControlTab ? ImGuiTabItemFlags_SetSelected : 0;
     app.openControlTab = false;
     if (ImGui::BeginTabItem("Control###control", nullptr, ctlFlags)) { drawControl(engine, app.control); ImGui::EndTabItem(); }
@@ -293,6 +304,17 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
 }
 
 void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, std::vector<Command>& out) {
+  if (ImGui::Button("New")) app.fileAction = FileAction::New;
+  ImGui::SameLine();
+  if (ImGui::Button("Open")) app.fileAction = FileAction::Open;
+  ImGui::SameLine();
+  if (ImGui::Button("Save")) app.fileAction = FileAction::Save;
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ctrl+S save, Ctrl+Shift+S save as, Ctrl+O open, Ctrl+N new");
+  ImGui::SameLine();
+  ImGui::TextDisabled("%s%s", app.fileLabel.c_str(), app.dirty ? " *" : "");
+  ImGui::SameLine();
+  ImGui::TextDisabled("|");
+  ImGui::SameLine();
   ImGui::BeginDisabled(!engine.canUndo());
   if (ImGui::Button("Undo")) app.undoRequested = true;
   ImGui::EndDisabled();
@@ -338,7 +360,20 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   ImGui::SameLine();
   if (ImGui::Button(app.fullscreen ? "Output: windowed" : "Output: fullscreen")) app.toggleRequested = true;
   ImGui::SameLine();
-  ImGui::TextDisabled("  %.0f fps   1-9 column · Space clear · T tap · Ctrl+Z/Y undo/redo", fps);
+  ImGui::Checkbox("Spout", &app.spoutOut);
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Share the output with other apps via Spout as \"%s\"", app.spoutName);
+  ImGui::SameLine();
+  if (app.recording) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.8f, 0.1f, 0.1f, 1));
+  char rec[64];
+  if (app.recording) std::snprintf(rec, sizeof rec, "REC %02d:%02d", static_cast<int>(app.recordSeconds) / 60, static_cast<int>(app.recordSeconds) % 60);
+  else std::snprintf(rec, sizeof rec, "REC");
+  if (ImGui::Button(rec)) app.recordToggle = true;
+  if (app.recording) ImGui::PopStyleColor();
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Record the output to a Hap movie (Ctrl+R)%s%s", app.recordStatus.empty() ? "" : "\n", app.recordStatus.c_str());
+  ImGui::SameLine();
+  ImGui::TextDisabled("  %.0f fps", fps);
+  if (!app.fileStatus.empty()) { ImGui::SameLine(); ImGui::TextDisabled("  %s", app.fileStatus.c_str()); }
   if (learning()) {
     const auto& target = router_->learnTarget();
     ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), "LEARN  %s", target ? ("armed: " + control::describe(*target) + "  -  now press or move a control").c_str()
@@ -424,15 +459,28 @@ void ControlPanel::drawAudio(const AppState& app) {
   }
 }
 
-void ControlPanel::drawBrowser() {
+void ControlPanel::drawBrowser(AppState& app) {
   ImGui::TextDisabled("LIBRARY");
   ImGui::SameLine();
-  if (ImGui::SmallButton("Rescan")) rescan();
+  if (ImGui::SmallButton("Rescan")) { rescan(); app.spoutRefresh = true; }
   ImGui::BeginChild("browser", ImVec2(0, 0), ImGuiChildFlags_Borders);
+  spoutSenders_ = app.spoutSenders;
+  for (size_t i = 0; i < spoutSenders_.size(); ++i) {
+    ImGui::PushID(static_cast<int>(10000 + i));
+    ImGui::Selectable(("[SPOUT] " + spoutSenders_[i]).c_str());
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Live Spout sender. Drag onto a grid cell.");
+    if (ImGui::BeginDragDropSource()) {
+      ImGui::SetDragDropPayload(kSpoutPayload, spoutSenders_[i].c_str(), spoutSenders_[i].size() + 1);
+      ImGui::Text("%s", spoutSenders_[i].c_str());
+      ImGui::EndDragDropSource();
+    }
+    ImGui::PopID();
+  }
   if (entries_.empty()) ImGui::TextWrapped("No .fs or .mov files found. Drag files onto the grid, or run hapgen.");
   for (size_t i = 0; i < entries_.size(); ++i) {
     const auto& e = entries_[i];
-    const char* tag = e.kind == LibKind::Movie ? "[MOV] " : e.kind == LibKind::Effect ? "[FX]  " : "[GEN] ";
+    const char* tag = e.kind == LibKind::Movie ? "[MOV] " : e.kind != LibKind::Effect ? "[GEN] "
+                      : e.path.extension() == ".dll" ? "[FFGL] " : "[FX]  ";
     ImGui::PushID(static_cast<int>(i));
     ImGui::Selectable((std::string(tag) + e.label).c_str());
     if (ImGui::IsItemHovered())
@@ -586,6 +634,11 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
               out.push_back(AssignClip{li, c, {e.kind == LibKind::Movie ? SourceKind::Movie : SourceKind::Generator, e.path}, ""});
             }
           }
+        }
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kSpoutPayload)) {
+          const std::string name(static_cast<const char*>(p->Data));
+          out.push_back(AssignClip{li, c, {SourceKind::Spout, std::filesystem::path(reinterpret_cast<const char8_t*>(name.c_str()))},
+                                   "Spout: " + name});
         }
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kCellPayload)) {
           CellRef ref;

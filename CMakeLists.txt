@@ -66,11 +66,20 @@ FetchContent_Declare(rtmidi
   GIT_TAG 6.0.0
   GIT_SHALLOW TRUE)
 
+# --- Spout2: GPU texture sharing on Windows (Simplified BSD), sources only -------
+FetchContent_Declare(spout2
+  GIT_REPOSITORY https://github.com/leadedge/Spout2.git
+  GIT_TAG 2.007h
+  GIT_SHALLOW TRUE)
+
 FetchContent_MakeAvailable(glfw json snappy rtmidi)
 FetchContent_Populate(imgui)
 FetchContent_Populate(hap)
 FetchContent_Populate(stb)
 FetchContent_Populate(miniaudio)
+if(WIN32)
+  FetchContent_Populate(spout2)
+endif()
 
 # --- third-party static libs --------------------------------------------------
 add_library(imgui STATIC
@@ -87,6 +96,21 @@ add_library(miniaudio_impl STATIC src/audio/miniaudio_impl.c)
 target_include_directories(miniaudio_impl PUBLIC ${miniaudio_SOURCE_DIR})
 if(MSVC)
   target_compile_options(miniaudio_impl PRIVATE /w)
+endif()
+
+if(WIN32)
+  set(SPOUT_DIR ${spout2_SOURCE_DIR}/SPOUTSDK/SpoutGL)
+  add_library(spoutgl STATIC
+    ${SPOUT_DIR}/Spout.cpp ${SPOUT_DIR}/SpoutCopy.cpp ${SPOUT_DIR}/SpoutDirectX.cpp ${SPOUT_DIR}/SpoutFrameCount.cpp
+    ${SPOUT_DIR}/SpoutGL.cpp ${SPOUT_DIR}/SpoutGLextensions.cpp ${SPOUT_DIR}/SpoutReceiver.cpp
+    ${SPOUT_DIR}/SpoutSender.cpp ${SPOUT_DIR}/SpoutSenderNames.cpp ${SPOUT_DIR}/SpoutSharedMemory.cpp
+    ${SPOUT_DIR}/SpoutUtils.cpp)
+  target_include_directories(spoutgl PUBLIC ${SPOUT_DIR})
+  target_compile_definitions(spoutgl PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+  target_link_libraries(spoutgl PUBLIC opengl32 d3d11 dxgi winmm shlwapi comctl32 version)
+  if(MSVC)
+    target_compile_options(spoutgl PRIVATE /w)
+  endif()
 endif()
 
 add_library(hapcodec STATIC ${hap_SOURCE_DIR}/source/hap.c)
@@ -112,10 +136,19 @@ add_library(palantir_core STATIC
   src/audio/audio_input.cpp
   src/media/mov.cpp
   src/media/hap_player.cpp
+  src/media/recorder.cpp
+  src/media/stb_dxt_impl.c
+  src/core/serialize.cpp
+  src/core/ffgl_meta.cpp
+  src/render/ffgl_host.cpp
+  src/video/spout_io.cpp
   src/render/gl.cpp
   src/render/isf.cpp
   src/render/compositor.cpp)
-target_include_directories(palantir_core PUBLIC src)
+target_include_directories(palantir_core PUBLIC src ${stb_SOURCE_DIR})
+if(WIN32)
+  target_link_libraries(palantir_core PUBLIC spoutgl)
+endif()
 target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec miniaudio_impl rtmidi)
 if(WIN32)
   target_link_libraries(palantir_core PUBLIC ws2_32)
@@ -132,7 +165,7 @@ endfunction()
 palantir_warnings(palantir_core)
 
 # --- app ------------------------------------------------------------------------
-add_executable(palantir src/main.cpp src/ui/control_panel.cpp)
+add_executable(palantir src/main.cpp src/ui/control_panel.cpp src/ui/file_dialog.cpp)
 target_link_libraries(palantir PRIVATE palantir_core imgui glfw)
 if(WIN32)
   target_link_libraries(palantir PRIVATE opengl32)
@@ -154,9 +187,22 @@ palantir_warnings(hapgen)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)
 palantir_warnings(palantir_tests)
 add_test(NAME palantir_tests COMMAND palantir_tests)
+
+# --- FFGL test plugin (Windows): built into <exe dir>/plugins -----------------------
+if(WIN32)
+  add_library(palantir_test_invert SHARED tests/ffgl_test_plugin.cpp src/render/gl.cpp)
+  target_include_directories(palantir_test_invert PRIVATE src)
+  target_link_libraries(palantir_test_invert PRIVATE opengl32)
+  set_target_properties(palantir_test_invert PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/Debug/plugins
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/Release/plugins)
+  palantir_warnings(palantir_test_invert)
+  add_dependencies(palantir_tests palantir_test_invert)
+  target_compile_definitions(palantir_tests PRIVATE PALANTIR_TEST_PLUGIN="$<TARGET_FILE:palantir_test_invert>")
+endif()

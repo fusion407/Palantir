@@ -6,13 +6,9 @@
 #include <cstdint>
 
 #ifdef _WIN32
-#ifndef APIENTRY
-#define APIENTRY __stdcall
-#endif
+#define PALANTIR_GLAPI __stdcall
 #else
-#ifndef APIENTRY
-#define APIENTRY
-#endif
+#define PALANTIR_GLAPI
 #endif
 
 using GLenum = unsigned int;
@@ -103,7 +99,7 @@ constexpr GLenum GL_SCISSOR_TEST = 0x0C11;
   X(glCheckFramebufferStatus, GLenum, (GLenum))
 
 namespace gl {
-#define PALANTIR_GL_DECLARE(name, ret, params) extern ret(APIENTRY* name) params;
+#define PALANTIR_GL_DECLARE(name, ret, params) extern ret(PALANTIR_GLAPI* name) params;
 PALANTIR_GL_FUNCS(PALANTIR_GL_DECLARE)
 #undef PALANTIR_GL_DECLARE
 

@@ -18,7 +18,9 @@
 #include "core/model.h"
 #include "media/hap_player.h"
 #include "render/gl.h"
+#include "render/ffgl_host.h"
 #include "render/isf.h"
+#include "video/spout_io.h"
 
 namespace palantir::render {
 
@@ -57,11 +59,14 @@ class Compositor {
   // `vao` must belong to the current context (VAOs are not shared).
   void drawTexture(GLuint tex, GLuint vao, int viewportW, int viewportH, bool fit, int srcW, int srcH);
   bool readFinalPixels(std::vector<unsigned char>& rgb);
+  // Bottom-up RGBA readback of the final frame (for recording).
+  bool readFinalRGBA(std::vector<unsigned char>& rgba);
 
  private:
   struct ClipRes {
     std::unique_ptr<isf::Shader> isf;
     std::unique_ptr<media::HapPlayer> hap;
+    std::unique_ptr<video::SpoutReceiver> spout;
     GLuint hapTex = 0;
     int texW = 0, texH = 0;  // padded to multiples of 4
     bool hasFrame = false;
@@ -73,6 +78,7 @@ class Compositor {
   };
   struct EffectRes {
     std::unique_ptr<isf::Shader> isf;
+    std::unique_ptr<FfglInstance> ffgl;
     std::string error;
   };
 

@@ -69,12 +69,35 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - Relative / endless encoders.
   - OSC query (OSCQuery) for discovery.
 
-## M4 — Interop and persistence (2–3 wks) · §10, §11, §4
-- Save and load compositions and presets (versioned JSON).
-- Spout (Win) / Syphon (mac) in and out. NDI in and out.
-- Output recorder (Hap or ProRes via FFmpeg).
-- FFGL 2.x host (effect, source, mixer).
-- **Done when:** Palantir slots into a show with OBS, TouchDesigner, or another VJ app over Spout/NDI.
+## M4 — Interop and persistence (2–3 wks) · §10, §11, §4 — 🟡 done 2026-12-01 except NDI
+- ✅ Compositions (`core/serialize`):
+  - Versioned JSON `.palantir` files.
+  - Stores media paths both absolute and relative, so a project folder can be moved.
+  - Params are rebuilt from the current shader or plugin, then saved values are applied by name.
+  - Missing media is reported as a warning, not an error.
+- ✅ File handling: New / Open / Save / Save As with native dialogs (Ctrl+N/O/S, Ctrl+Shift+S), an unsaved marker, and `palantir show.palantir` on the command line.
+- ✅ Spout (`video/spout_io`, SpoutGL 2.007h built from source):
+  - Output sender ("Palantir").
+  - Live senders appear in the library and can be dragged onto the grid as Spout clips.
+- ✅ Recorder (`media/recorder`):
+  - REC / Ctrl+R records the output to Hap at 30 fps.
+  - Multi-threaded DXT1 and Snappy encoding, with frames reordered for writing. Frames are dropped (and counted) instead of stalling the show.
+  - Files go to `Videos\Palantir`, and play back in Palantir.
+- ✅ FFGL 2 effect host (`core/ffgl_meta`, `render/ffgl_host`, `core/ffgl_abi.h`):
+  - Loads `plugins/*.dll` and maps parameters by name, including ranges and types.
+  - Passes time and beat info to plugins and restores GL state after each call.
+  - `palantir_test_invert.dll` is a test plugin built with the project.
+- ✅ Verified:
+  - 46 unit tests.
+  - End to end with the app: a composition opened from disk with the FFGL plugin gives the exact inverse (per-channel average sum = 255).
+  - A second Palantir instance shows the first one's output over Spout, pixel-identical.
+  - A 58-frame recording (0 dropped) plays back identically.
+- ⏳ Not done:
+  - **NDI**: needs the NDI SDK and accepting its licence, which you have to do.
+  - FFGL sources and mixers (effects only).
+  - Syphon (macOS).
+  - "Relocate missing media" UI.
+  - Recording audio.
 
 ## M5 — Remote API (2 wks) · §13
 - HTTP REST + WebSocket mirroring the model, plus a generated OpenAPI spec.

@@ -1,5 +1,4 @@
 // Round-trip: encode Hap frames → write .mov → read back → decode → compare.
-#define STB_DXT_IMPLEMENTATION
 #include "stb_dxt.h"
 
 extern "C" {

@@ -216,7 +216,9 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
   ClipRes& r = it->second;
   if (!inserted) return r;
   std::string err;
-  if (clip.source.kind == core::SourceKind::Generator) {
+  if (clip.source.kind == core::SourceKind::Spout) {
+    r.spout = std::make_unique<video::SpoutReceiver>();
+  } else if (clip.source.kind == core::SourceKind::Generator) {
     r.isf = std::make_unique<isf::Shader>();
     if (!isf::load(clip.source.path, *r.isf, err)) { r.failed = true; r.error = err; r.isf.reset(); }
   } else {
@@ -246,11 +248,14 @@ Compositor::EffectRes& Compositor::resFor(const core::Effect& fx) {
   auto [it, inserted] = effects_.try_emplace(fx.id);
   EffectRes& r = it->second;
   if (!inserted) return r;
-  r.isf = std::make_unique<isf::Shader>();
-  if (!isf::load(fx.path, *r.isf, r.error)) {
-    r.isf.reset();
-    std::fprintf(stderr, "[effect] %s: %s\n", fx.path.filename().string().c_str(), r.error.c_str());
+  if (fx.path.extension() == ".dll") {
+    r.ffgl = std::make_unique<FfglInstance>();
+    if (!r.ffgl->create(fx.path, std::max(1, final_.w), std::max(1, final_.h), r.error)) r.ffgl.reset();
+  } else {
+    r.isf = std::make_unique<isf::Shader>();
+    if (!isf::load(fx.path, *r.isf, r.error)) r.isf.reset();
   }
+  if (!r.error.empty()) std::fprintf(stderr, "[effect] %s: %s\n", fx.path.filename().string().c_str(), r.error.c_str());
   return r;
 }
 
@@ -337,6 +342,20 @@ bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position,
     drawFullscreen();
     return true;
   }
+  if (r.spout) {
+    const auto u8 = clip.source.path.u8string();
+    if (!r.spout->receive(std::string(reinterpret_cast<const char*>(u8.c_str()), u8.size()))) return false;
+    bindTarget(target);
+    gl::glUseProgram(movieProg_);
+    gl::glActiveTexture(GL_TEXTURE0);
+    gl::glBindTexture(GL_TEXTURE_2D, r.spout->texture());
+    gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "tex"), 0);
+    gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "kind"), 0);
+    setFit(gl::glGetUniformLocation(movieProg_, "fitScale"), r.spout->width(), r.spout->height(), target.w, target.h);
+    gl::glUniform2f(gl::glGetUniformLocation(movieProg_, "texScale"), 1.f, 1.f);
+    drawFullscreen();
+    return true;
+  }
   if (r.hap) {
     const auto& info = r.hap->info();
     pumpMovie(r, core::movieFrame(clip.playMode, position, info.frames, info.fps, mod_.beats));
@@ -360,13 +379,20 @@ int Compositor::applyChain(const std::vector<core::Effect>& chain, RenderTarget*
   for (const auto& fx : chain) {
     if (fx.bypassed) continue;
     EffectRes& r = resFor(fx);
-    if (!r.isf) continue;
+    if (!r.isf && !r.ffgl) continue;
     const float mix = core::evaluate1(fx.mix, mod_);
     if (mix <= 0.001f) continue;
     const int a = (cur + 1) % 3, b = (cur + 2) % 3;
 
     // Effect pass: rts[cur] -> rts[a]
     clearTarget(*rts[a]);
+    if (r.ffgl) {
+      r.ffgl->process(rts[cur]->tex, rts[a]->w, rts[a]->h, rts[a]->fbo, fx.params, mod_);
+      if (mix >= 0.999f) { cur = a; continue; }
+      mixInto(rts[cur]->tex, rts[a]->tex, mix, *rts[b]);
+      cur = b;
+      continue;
+    }
     const ParamValues values(fx.params, mod_);
     isf::bind(*r.isf, {static_cast<float>(now), static_cast<float>(1.0 / 60.0), rts[a]->w, rts[a]->h, frameIndex_},
               values.lookup(), rts[cur]->tex);
@@ -513,6 +539,16 @@ void Compositor::drawTexture(GLuint tex, GLuint vao, int vw, int vh, bool fit, i
   else gl::glUniform2f(gl::glGetUniformLocation(blitProg_, "fitScale"), 1.f, 1.f);
   gl::glBindVertexArray(vao);
   gl::glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+bool Compositor::readFinalRGBA(std::vector<unsigned char>& rgba) {
+  if (!final_.fbo) return false;
+  rgba.resize(size_t(final_.w) * final_.h * 4);
+  gl::glBindFramebuffer(GL_FRAMEBUFFER, final_.fbo);
+  gl::glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  gl::glReadPixels(0, 0, final_.w, final_.h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+  gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  return true;
 }
 
 bool Compositor::readFinalPixels(std::vector<unsigned char>& rgb) {

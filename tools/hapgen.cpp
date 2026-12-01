@@ -5,7 +5,6 @@
 // Produces: bars_hap.mov (Hap / DXT1), swirl_hapq.mov (Hap Q / YCoCg-DXT5),
 //           orb_hapalpha.mov (Hap Alpha / DXT5).
 
-#define STB_DXT_IMPLEMENTATION
 #include "stb_dxt.h"
 
 extern "C" {

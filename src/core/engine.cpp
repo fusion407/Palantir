@@ -1,5 +1,7 @@
 #include "core/engine.h"
 
+#include "core/ffgl_meta.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -62,6 +64,7 @@ const Effect* Engine::findEffect(uint64_t id) const {
 // ---- undo ----------------------------------------------------------------------
 
 void Engine::pushUndo(const std::string& key) {
+  ++editRevision_;
   // Coalesce continuous gestures (e.g. dragging a slider) into one undo step.
   if (!key.empty() && !undo_.empty() && undo_.back().key == key && time_ - undo_.back().at < 1.0) {
     undo_.back().at = time_;
@@ -106,6 +109,7 @@ bool Engine::undo() {
   undo_.pop_back();
   restoreKeepingPlayState(std::move(prev));
   ++revision_;
+  ++editRevision_;
   return true;
 }
 
@@ -116,6 +120,7 @@ bool Engine::redo() {
   redo_.pop_back();
   restoreKeepingPlayState(std::move(next));
   ++revision_;
+  ++editRevision_;
   return true;
 }
 
@@ -345,17 +350,23 @@ bool Engine::apply(const Command& command) {
           [&](const cmd::AddEffect& a) {
             auto* chain = effectsOfMut(a.target);
             if (!chain) return false;
-            IsfMeta meta;
             std::string err;
-            if (!parseIsf(a.path, meta, err) || !meta.isEffect) return false;
+            IsfMeta meta;
+            FfglInfo ffglInfo;
+            const bool isFfgl = a.path.extension() == ".dll";
+            if (isFfgl) {
+              if (!queryFfgl(a.path, ffglInfo, err) || ffglInfo.type != ffgl::FF_EFFECT) return false;
+            } else if (!parseIsf(a.path, meta, err) || !meta.isEffect) {
+              return false;
+            }
             pushUndo("");
             chain = effectsOfMut(a.target);
             Effect e;
             e.id = c.newId();
-            e.name = a.path.stem().string();
+            e.name = isFfgl && !ffglInfo.name.empty() ? ffglInfo.name : a.path.stem().string();
             e.path = a.path;
             e.mix = makeFloatParam(c.newId(), "mix", "Mix", 1.f, 0.f, 1.f);
-            e.params = paramsFromIsf(meta, c);
+            e.params = isFfgl ? paramsFromFfgl(ffglInfo, c) : paramsFromIsf(meta, c);
             chain->push_back(std::move(e));
             return true;
           },

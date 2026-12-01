@@ -1,8 +1,9 @@
 // Palantir — clip grid, Hap playback, layer compositing, parameter modulation.
 //
-//   palantir [--shaders DIR] [--effects DIR] [--media DIR] [--empty] [--no-audio] [--fake-audio]
+//   palantir [composition.palantir] [--shaders DIR] [--effects DIR] [--media DIR] [--empty] [--no-audio] [--fake-audio]
 //            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
+//            [--record out.mov] [--spout-out]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
 // Two windows share one GL context group: the control window (ImGui) renders
@@ -21,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -32,6 +34,10 @@
 #include "control/osc.h"
 #include "control/router.h"
 #include "core/engine.h"
+#include "core/serialize.h"
+#include "media/recorder.h"
+#include "ui/file_dialog.h"
+#include "video/spout_io.h"
 #include "media/hap_player.h"
 #include "render/compositor.h"
 #include "render/gl.h"
@@ -43,7 +49,10 @@ using namespace palantir;
 namespace {
 
 struct Options {
-  fs::path shaders, effects, media;
+  fs::path shaders, effects, media, plugins;
+  fs::path composition;  // open at startup
+  fs::path record;       // start recording at startup (tests)
+  bool spoutOut = false;
   bool empty = false, noAudio = false, fakeAudio = false;
   double bpm = 0;
   int outputMonitor = -1;  // -1 = last monitor
@@ -104,12 +113,16 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--no-osc") o.noOsc = true;
     else if (s == "--midi-in") o.midiIn = next();
     else if (s == "--midi-out") o.midiOut = next();
+    else if (s == "--record") o.record = next();
+    else if (s == "--spout-out") o.spoutOut = true;
+    else if (!s.empty() && s[0] != '-') o.composition = s;
     else std::fprintf(stderr, "unknown argument: %s\n", s.c_str());
   }
   const fs::path exeDir = fs::absolute(argv[0]).parent_path();
   if (o.shaders.empty()) o.shaders = findDir(exeDir, "shaders");
   if (o.effects.empty()) o.effects = findDir(exeDir, "effects");
   if (o.media.empty()) o.media = findDir(exeDir, "media");
+  if (o.plugins.empty()) o.plugins = exeDir / "plugins";
   return o;
 }
 
@@ -304,15 +317,48 @@ int main(int argc, char** argv) {
   });
 
   // Model (the demo is adopted as the starting point, so it carries no undo history).
-  core::Engine engine(opt.empty ? core::makeDefaultComposition(3, 6) : buildDemo(opt));
+  core::Engine engine(opt.empty || !opt.composition.empty() ? core::makeDefaultComposition(3, 6) : buildDemo(opt));
   engine.setTime(glfwGetTime());
+  fs::path currentFile;
+  uint64_t savedEdit = engine.editRevision();
+  ui::AppState app;
+  // Replaces the engine with a loaded composition (no undo history).
+  auto adopt = [&](core::Composition comp, double bpm) {
+    engine = core::Engine(std::move(comp));
+    engine.setTime(glfwGetTime());
+    engine.apply(core::cmd::SetBpm{bpm});
+    compositor.collect(engine.composition());
+    savedEdit = engine.editRevision();
+  };
+  auto openFile = [&](const fs::path& p) {
+    core::CompositionFile f;
+    std::vector<std::string> warnings;
+    std::string ferr;
+    if (!core::loadComposition(p, f, warnings, ferr)) { app.fileStatus = "open failed: " + ferr; std::fprintf(stderr, "[file] %s\n", ferr.c_str()); return; }
+    adopt(std::move(f.comp), f.bpm);
+    currentFile = p;
+    app.fileStatus = warnings.empty() ? "opened " + p.filename().string()
+                                      : "opened with " + std::to_string(warnings.size()) + " warning(s): " + warnings.front();
+    for (auto& w : warnings) std::fprintf(stderr, "[file] warning: %s\n", w.c_str());
+    std::printf("[file] opened %s\n", p.string().c_str());
+  };
+  auto saveFile = [&](const fs::path& p) {
+    core::CompositionFile f{engine.composition(), engine.clock().bpm()};
+    std::string ferr;
+    if (!core::saveComposition(f, p, ferr)) { app.fileStatus = "save failed: " + ferr; return false; }
+    currentFile = p;
+    savedEdit = engine.editRevision();
+    app.fileStatus = "saved " + p.filename().string();
+    std::printf("[file] saved %s\n", p.string().c_str());
+    return true;
+  };
+  if (!opt.composition.empty()) openFile(opt.composition);
   if (opt.bpm > 0) engine.apply(core::cmd::SetBpm{opt.bpm});
   if (opt.triggerColumn > 0) engine.apply(core::cmd::TriggerColumn{opt.triggerColumn - 1});
 
   // Audio.
   audio::AudioInput audioIn;
   audio::BandAnalyzer analyzer;
-  ui::AppState app;
   if (opt.fakeAudio) {
     app.audioStatus = "synthetic kick (--fake-audio)";
   } else if (opt.noAudio) {
@@ -357,7 +403,27 @@ int main(int argc, char** argv) {
 
   ui::ControlPanel panel;
   app.openControlTab = opt.controlTab;
-  panel.setLibrary({opt.shaders, opt.effects, opt.media});
+  panel.setLibrary({opt.shaders, opt.effects, opt.media, opt.plugins});
+
+  // Recording and Spout.
+  media::Recorder recorder;
+  video::SpoutSender spoutOut;
+  app.spoutOut = opt.spoutOut;
+  double lastSpoutScan = -10;
+  auto recordingsDir = [&]() {
+    if (const char* home = std::getenv("USERPROFILE")) return fs::path(home) / "Videos" / "Palantir";
+    return fs::absolute(argv[0]).parent_path() / "recordings";
+  };
+  auto startRecording = [&](const fs::path& p) {
+    std::string rerr;
+    if (recorder.start(p, engine.composition().width, engine.composition().height, 30, rerr)) {
+      app.recordStatus = "recording to " + p.string();
+      std::printf("[rec] recording to %s\n", p.string().c_str());
+    } else {
+      app.recordStatus = rerr;
+    }
+  };
+  bool startRecordingPending = !opt.record.empty();
   {
     int n = 0;
     GLFWmonitor** mons = glfwGetMonitors(&n);
@@ -462,6 +528,40 @@ int main(int argc, char** argv) {
     if (app.undoRequested) engine.undo();
     if (app.redoRequested) engine.redo();
     app.undoRequested = app.redoRequested = false;
+    if (app.fileAction != ui::FileAction::None) {
+      const ui::FileAction action = app.fileAction;
+      app.fileAction = ui::FileAction::None;
+      if (action == ui::FileAction::New) {
+        adopt(core::makeDefaultComposition(3, 6), engine.clock().bpm());
+        currentFile.clear();
+        app.fileStatus = "new composition";
+      } else if (action == ui::FileAction::Open) {
+        if (auto p = ui::openFileDialog("Palantir composition", "palantir")) openFile(*p);
+      } else if (action == ui::FileAction::Save && !currentFile.empty()) {
+        saveFile(currentFile);
+      } else {
+        if (auto p = ui::saveFileDialog("Palantir composition", "palantir",
+                                        currentFile.empty() ? fs::path("Untitled.palantir") : currentFile))
+          saveFile(*p);
+      }
+      commands.clear();  // commands were addressed to the old composition
+    }
+    if (app.recordToggle) {
+      app.recordToggle = false;
+      if (recorder.recording()) {
+        recorder.stop();
+        app.recordStatus = "saved " + recorder.path().string() + " (" + std::to_string(recorder.framesWritten()) + " frames, " +
+                           std::to_string(recorder.framesDropped()) + " dropped)";
+        std::printf("[rec] %s\n", app.recordStatus.c_str());
+      } else {
+        char name[64];
+        const std::time_t t = std::time(nullptr);
+        std::tm lt{};
+        localtime_s(&lt, &t);
+        std::strftime(name, sizeof name, "palantir_%Y%m%d_%H%M%S.mov", &lt);
+        startRecording(recordingsDir() / name);
+      }
+    }
     if (app.toggleRequested) {
       setOutputFullscreen(out, !app.fullscreen, app.monitor);
       app.fullscreen = out.fullscreen;
@@ -485,6 +585,24 @@ int main(int argc, char** argv) {
     // ---- render ------------------------------------------------------------
     app.mod.beats = engine.beats();  // tempo may have changed this frame
     compositor.render(engine.composition(), now, app.mod);
+
+    if (startRecordingPending) { startRecording(opt.record); startRecordingPending = false; }
+    if (recorder.wantsFrame(now)) {
+      std::vector<unsigned char> rgba;
+      if (compositor.readFinalRGBA(rgba)) recorder.push(std::move(rgba), now);
+    }
+    app.recording = recorder.recording();
+    app.recordSeconds = recorder.seconds();
+    app.recordDropped = recorder.framesDropped();
+    if (app.spoutOut) spoutOut.send(app.spoutName, compositor.finalTexture(), compositor.width(), compositor.height());
+    else if (spoutOut.active()) spoutOut.release();
+    if (app.spoutRefresh || now - lastSpoutScan > 2.0) {
+      app.spoutSenders = video::spoutSenders();
+      lastSpoutScan = now;
+      app.spoutRefresh = false;
+    }
+    app.dirty = engine.editRevision() != savedEdit;
+    app.fileLabel = currentFile.empty() ? "Untitled" : currentFile.filename().string();
 
     const bool lastFrame = opt.frames > 0 && frame + 1 >= opt.frames;
     if (lastFrame && !opt.capture.empty()) {
@@ -545,6 +663,12 @@ int main(int argc, char** argv) {
   }
 
   audioIn.stop();
+  if (recorder.recording()) {
+    recorder.stop();
+    std::printf("[rec] saved %s (%llu frames, %llu dropped)\n", recorder.path().string().c_str(),
+                static_cast<unsigned long long>(recorder.framesWritten()), static_cast<unsigned long long>(recorder.framesDropped()));
+  }
+  spoutOut.release();
   glfwMakeContextCurrent(out.window);
   gl::glDeleteVertexArrays(1, &out.vao);
   glfwMakeContextCurrent(control);

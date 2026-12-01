@@ -42,8 +42,26 @@ struct ControlState {
   std::string lastInput;            // most recent controller input, for display
 };
 
+enum class FileAction { None, New, Open, Save, SaveAs };
+
 // State shared between the app shell and the UI.
 struct AppState {
+  // Files.
+  FileAction fileAction = FileAction::None;
+  std::string fileLabel = "Untitled";  // shown in the toolbar
+  bool dirty = false;
+  std::string fileStatus;
+  // Recording.
+  bool recordToggle = false;
+  bool recording = false;
+  double recordSeconds = 0;
+  uint64_t recordDropped = 0;
+  std::string recordStatus;
+  // Spout.
+  bool spoutOut = false;
+  char spoutName[64] = "Palantir";
+  std::vector<std::string> spoutSenders;
+  bool spoutRefresh = true;
   bool undoRequested = false, redoRequested = false;
   int monitor = 0;
   bool fullscreen = false;
@@ -75,7 +93,7 @@ class ControlPanel {
   void drawClock(const core::Engine& engine, std::vector<core::Command>& out);
   void drawAudio(const AppState& app);
   void drawGrid(const core::Engine& engine, render::Compositor& rc, std::vector<core::Command>& out);
-  void drawBrowser();
+  void drawBrowser(AppState& app);
   void drawControl(const core::Engine& engine, ControlState& cs);
   void drawProperties(const core::Engine& engine, render::Compositor& rc, const core::ModContext& mod,
                       std::vector<core::Command>& out);
@@ -89,6 +107,7 @@ class ControlPanel {
 
   std::vector<std::filesystem::path> dirs_;
   std::vector<BrowserEntry> entries_;
+  std::vector<std::string> spoutSenders_;  // snapshot for drag payloads
   int hoveredLayer_ = -1, hoveredColumn_ = -1;
   core::Target selection_ = core::Target::composition();
   control::Router* router_ = nullptr;

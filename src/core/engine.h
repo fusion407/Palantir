@@ -101,6 +101,8 @@ class Engine {
   bool canRedo() const { return !redo_.empty(); }
   // Increments on every successful apply/undo/redo; cheap change detection for views.
   uint64_t revision() const { return revision_; }
+  // Increments only on edits (undoable changes, undo, redo): drives the "unsaved" marker.
+  uint64_t editRevision() const { return editRevision_; }
 
   const Param* findParam(uint64_t id) const;
   const Effect* findEffect(uint64_t id) const;
@@ -122,7 +124,7 @@ class Engine {
   Composition comp_;
   Clock clock_;
   double time_ = 0;
-  uint64_t revision_ = 0;
+  uint64_t revision_ = 0, editRevision_ = 0;
   std::vector<PendingTrigger> pending_;
   int lastColumn_ = -1;
   uint64_t rng_ = 0x2545F4914F6CDD1Dull;

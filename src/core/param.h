@@ -56,6 +56,7 @@ Param makeFloatParam(uint64_t id, std::string name, std::string label, float val
 struct ModContext {
   double time = 0;   // seconds
   double beats = 0;  // BPM clock position
+  double bpm = 120;
   std::array<float, kAudioBands> bands{};  // 0..1 smoothed levels
 };
 

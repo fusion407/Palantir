@@ -22,7 +22,7 @@ enum class Quantize : int { Off, Beat, Bar, Count };
 const char* quantizeName(Quantize q);
 double quantizeBeats(Quantize q);  // grid size in beats (0 = off)
 
-enum class SourceKind { Generator, Movie };
+enum class SourceKind { Generator, Movie, Spout };  // Spout: path holds the sender name
 
 // How a clip's playhead maps to movie frames.
 enum class PlayMode : int { Loop, Bounce, OnceHold, RandomBeat, Count };
