@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 
+
 extern "C" {
 #include "hap.h"
 }
@@ -66,6 +67,7 @@ struct HapPlayer::State {
   long step = 1;  // predicted direction of play (+1 / -1), from consecutive requests
   bool hasWanted = false, queued = false, busy = false;
   bool readAhead = true;  // off for thumbnails: decode only the wanted frame
+  size_t pinned = SIZE_MAX;  // preloaded start frame: never evicted or trimmed
   struct Slot {
     size_t frame = SIZE_MAX;
     std::vector<uint8_t> data;
@@ -104,6 +106,7 @@ struct HapPlayer::State {
     size_t bestScore = 0;
     for (auto& s : cache) {
       if (s.frame == SIZE_MAX) return s;
+      if (s.frame == pinned) continue;  // the preloaded start frame stays
       size_t score = behind(s.frame);  // frames already passed score high (they are behind)
       for (int k = 0; k <= kAhead; ++k) if (s.frame == ahead(k)) score = 0;  // still useful
       if (score >= bestScore) { bestScore = score; best = &s; }
@@ -247,11 +250,21 @@ void HapPlayer::trim() {
   State& s = *state_;
   std::lock_guard lk(s.m);
   for (auto& slot : s.cache) {
+    if (slot.frame != SIZE_MAX && slot.frame == s.pinned) continue;  // keep the preloaded start frame
     slot.frame = SIZE_MAX;
     std::vector<uint8_t>().swap(slot.data);  // release the memory, not just the size
   }
   s.hasWanted = false;
   s.lastRequest = SIZE_MAX;
+}
+
+void HapPlayer::prime(size_t frame) {
+  {
+    std::lock_guard lk(state_->m);
+    if (state_->pinned == frame && state_->cached(frame)) return;
+    state_->pinned = frame;
+  }
+  request(frame, false);  // decode just that frame (it is pinned once cached)
 }
 
 void HapPlayer::request(size_t frame, bool readAhead) {

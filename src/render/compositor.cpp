@@ -710,6 +710,21 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
   drawFullscreen();
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
   timer_.end(FrameTimer::CompEffects);
+  // Preload: every idle movie clip in the grid keeps its start frame decoded, so firing a
+  // column shows the right frame at once (about 2 MB per clip at 1080p).
+  for (const auto& layer : comp.layers) {
+    const core::Clip* playing = comp.playingClip(layer);
+    for (size_t col = 0; col < layer.clips.size(); ++col) {
+      const auto& slot = layer.clips[col];
+      if (!slot || slot->source.kind != core::SourceKind::Movie || &*slot == playing) continue;
+      if (static_cast<int>(col) == layer.prevColumn && layer.transitionStart >= 0) continue;  // fading out
+      if (slot->chaseTimecode || slot->playMode == core::PlayMode::RandomBeat) continue;  // start frame unknown
+      ClipRes& r = resFor(*slot);
+      if (!r.hap) continue;
+      const size_t frames = r.hap->info().frames;
+      r.hap->prime(slot->reverse && frames ? frames - 1 : 0);
+    }
+  }
   // Movies not drawn for ~2 s give back their read-ahead frames (about 12 MB each at 1080p).
   for (auto& [id, r] : clips_)
     if (r.hap && !r.trimmed && frameIndex_ - r.lastPlayed > 240) { r.hap->trim(); r.trimmed = true; }

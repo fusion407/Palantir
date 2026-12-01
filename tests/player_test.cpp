@@ -176,3 +176,34 @@ TEST(player_without_read_ahead_and_trim) {
   }
   fs::remove(p);
 }
+
+// Preload: an idle clip's start frame is primed and kept, so firing it shows frame 0 at once.
+TEST(player_prime_keeps_the_start_frame) {
+  std::vector<std::vector<unsigned char>> alpha;
+  const fs::path p = writeHapM("palantir_test_prime.mov", 8, alpha);
+  {
+    HapPlayer player;
+    std::string err;
+    CHECK(player.open(p, err));
+    std::vector<uint8_t> buf;
+    size_t got = 0;
+    // Play a little, stop at 5.
+    for (size_t f = 3; f <= 5; ++f) { player.request(f); CHECK(waitFrame(player, f, buf)); }
+    // Idle: prime the start frame, then trim (the idle cleanup) - the start frame survives.
+    player.prime(0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    player.trim();
+    HapPlayer::takeDecodeStats();
+    // Fire: frame 0 is there immediately, without another decode of it.
+    player.request(0);
+    CHECK(player.takeReady(buf, got) && got == 0);
+    CHECK(!buf.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(HapPlayer::takeDecodeStats().frames == 4);  // only the read-ahead 1..4
+    // Priming again while it is already there decodes nothing.
+    player.prime(0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(HapPlayer::takeDecodeStats().frames == 0);
+  }
+  fs::remove(p);
+}

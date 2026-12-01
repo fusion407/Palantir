@@ -326,7 +326,10 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   Switching columns every 0.5 s: 1–2% late (the first frame of each newly started clip). The very first switch to never-opened files showed 41% late for one second (cold disk reads).
 - ✅ Also fixed: the NDI loopback test used a fixed sender name and could find a dead sender from the previous run. It now uses a unique name.
 - Verified: 110 unit tests, including read-ahead forward, across the loop wrap and in reverse, no read-ahead for thumbnails (exactly 1 decode), and trim.
-- Not done: preloading the first frames of every clip in a column before it is fired (would remove the late first frame on a switch); the perf tooltip was not checked by hovering (the same numbers are printed in `[perf]`).
+- ✅ Follow-up: **preloading.** Every idle movie clip in the current deck keeps its start frame decoded and pinned (`HapPlayer::prime`; frame 0, or the last frame in reverse; skipped for random-beat and timecode-chasing clips). The read-ahead cache never evicts it and idle trimming keeps it, so firing a column shows the right frame at once. Memory: one frame per idle movie clip (about 2 MB at 1080p).
+  - Measured: switching 4 × 1080p columns every 0.5 s, 24 switches. Late frames went from 1–2% to **0 of 12,524**, including the first switch, 0.5 s after the clips were loaded.
+  - Tried and dropped: warming files (reading each newly opened movie once in the background). At background priority it was still running mid-show and made things worse (21% late on cold copies versus 3.8% without it). At normal priority it showed no gain, and it risks starving playback reads on a hard drive. A first pass over a never-read file can still be slow while Windows (and Defender) first reads it; a genuinely cold run could not be reproduced reliably for a better measurement.
+- Not done: the perf tooltip was not checked by hovering (the same numbers are printed in `[perf]`); cue-point starts are not preloaded (only the clip's start frame).
 
 ### Still open
 | Item | Status |
