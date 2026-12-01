@@ -99,11 +99,25 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - "Relocate missing media" UI.
   - Recording audio.
 
-## M5 — Remote API (2 wks) · §13
-- HTTP REST + WebSocket mirroring the model, plus a generated OpenAPI spec.
-- Thumbnail and snapshot endpoints. A small web remote.
-- MCP server generated from the same schema.
-- **Done when:** a phone browser can trigger clips, and an AI assistant can build a composition.
+## M5 — Remote API (2 wks) · §13 — ✅ done 2026-12-01
+- ✅ `api/http_server`: an HTTP/1.1 + WebSocket server (RFC 6455) built on its own sockets.
+  - It is polled on the main thread, so handlers apply commands to the engine directly with no locking.
+  - Listens on 127.0.0.1:8080 by default. `--http-host 0.0.0.0` lets a phone on the LAN connect.
+- ✅ `api/rest_api`: about 36 routes covering the composition, params (by path, value or normalized), modulation sources, clips, columns, layers, transport, cues, effects, tempo, undo / redo, library, open / save, `output.jpg`, and clip `thumbnail.png`.
+  - `GET /api/v1/openapi.json` serves an OpenAPI 3.1 spec.
+  - The WebSocket at `/api/v1/ws` pushes the full state on every change (up to 10 Hz) and a message on every beat.
+- ✅ Web remote (`web/index.html`), served at `/`:
+  - Beat bar, BPM with Tap / Resync / Prev / Next, a clip grid with live thumbnails, layer opacity, master, and an output preview.
+  - Works on phones (sticky layer names, horizontal scroll).
+- ✅ `palantir_mcp.exe`: an MCP stdio server with 20 tools. They cover state, the library, triggering, assigning clips, layers, params, modulation, effects, tempo, undo, open / save, and an image snapshot.
+- ✅ Verified:
+  - 50 unit tests, including the SHA-1 and WebSocket-accept test vectors from the RFCs and REST routes driven without a socket.
+  - End to end against the running app: REST changes, both image endpoints, a WebSocket that received state and beat messages, and MCP (initialize, tools/list, trigger, modulate, image snapshot, error path).
+  - The web remote in a browser, desktop and phone width: tapping a column triggered it.
+- ⏳ Follow-ups:
+  - The MCP tools are hand-written next to the OpenAPI route table rather than generated from it.
+  - No authentication: only expose the API beyond localhost on a trusted network.
+  - The WebSocket is push-only.
 
 ## M6 — Advanced output (4–6 wks) · §9
 - Screens → slices (input crop → output quad/grid/bezier warp), masks, soft-edge blending.

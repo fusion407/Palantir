@@ -499,6 +499,19 @@ GLuint Compositor::thumbnail(const core::Clip& clip) {
   return drawn ? r.thumb.tex : 0;
 }
 
+bool Compositor::readThumbnailRGBA(const core::Clip& clip, std::vector<unsigned char>& rgba, int& w, int& h) {
+  if (!thumbnail(clip)) return false;
+  const ClipRes& r = clips_.at(clip.id);
+  w = r.thumb.w;
+  h = r.thumb.h;
+  rgba.resize(static_cast<size_t>(w) * h * 4);
+  gl::glBindFramebuffer(GL_FRAMEBUFFER, r.thumb.fbo);
+  gl::glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  gl::glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+  gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  return true;
+}
+
 std::string Compositor::errorFor(uint64_t id) const {
   if (auto it = clips_.find(id); it != clips_.end()) return it->second.error;
   if (auto it = effects_.find(id); it != effects_.end()) return it->second.error;

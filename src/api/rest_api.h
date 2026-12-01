@@ -1,0 +1,40 @@
+// Palantir REST API (v1). Routes are dispatched on the main thread and apply
+// Commands to the engine directly, so a request's response reflects whether
+// the change was accepted. See openApiJson() for the full contract, served at
+// GET /api/v1/openapi.json. Indices in URLs are 1-based, like the UI.
+#pragma once
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "api/http_server.h"
+#include "core/engine.h"
+
+namespace palantir::api {
+
+struct LibraryItem {
+  std::string kind;  // generator | effect | movie | ffgl | spout
+  std::string name, path;
+};
+
+struct ApiContext {
+  core::Engine* engine = nullptr;
+  std::function<bool(const core::Command&)> apply;    // engine.apply on the main thread
+  std::function<bool()> undo, redo;
+  std::function<std::string(int maxWidth)> outputJpeg;  // empty if unavailable
+  std::function<std::string(int layer, int column)> thumbnailPng;
+  std::function<std::vector<LibraryItem>()> library;
+  std::function<bool(const std::string& path, std::string& error)> openComposition, saveComposition;
+  std::function<std::string()> currentFile;
+  std::filesystem::path webRoot;  // static files for the web remote ("/")
+  double fps = 0;
+};
+
+HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx);
+
+// Full composition state (also pushed over the WebSocket).
+std::string stateJson(const core::Engine& engine, const std::string& currentFile);
+std::string openApiJson();
+
+}  // namespace palantir::api

@@ -825,6 +825,11 @@ void ControlPanel::drawControl(const Engine& engine, ControlState& cs) {
   if (!cs.oscStatus.empty()) ImGui::TextDisabled("%s", cs.oscStatus.c_str());
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Address space: /palantir/<param path>, /palantir/layers/N/clips/M/connect,\n/palantir/columns/M/connect, /palantir/tempo/tap ... (see control/router.h)");
 
+  // --- Remote API ---
+  ImGui::SeparatorText("Remote API");
+  ImGui::TextWrapped("%s", cs.apiStatus.c_str());
+  ImGui::TextDisabled("Web remote at that address; docs at /api/v1/openapi.json");
+
   // --- Mappings ---
   ImGui::SeparatorText("Mappings");
   if (!cs.lastInput.empty()) ImGui::TextDisabled("Last input: %s", cs.lastInput.c_str());

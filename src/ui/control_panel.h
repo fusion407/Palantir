@@ -40,6 +40,7 @@ struct ControlState {
   std::string oscStatus;
   std::filesystem::path presetDir;  // controller mapping presets (*.json)
   std::string lastInput;            // most recent controller input, for display
+  std::string apiStatus;            // REST/WebSocket server status
 };
 
 enum class FileAction { None, New, Open, Save, SaveAs };

@@ -3,7 +3,7 @@
 //   palantir [composition.palantir] [--shaders DIR] [--effects DIR] [--media DIR] [--empty] [--no-audio] [--fake-audio]
 //            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
-//            [--record out.mov] [--spout-out]
+//            [--record out.mov] [--spout-out] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
 // Two windows share one GL context group: the control window (ImGui) renders
@@ -22,12 +22,15 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
+#include "api/http_server.h"
+#include "api/rest_api.h"
 #include "audio/analyzer.h"
 #include "audio/audio_input.h"
 #include "control/midi_io.h"
@@ -38,6 +41,7 @@
 #include "media/recorder.h"
 #include "ui/file_dialog.h"
 #include "video/spout_io.h"
+#include "stb_image_write.h"
 #include "media/hap_player.h"
 #include "render/compositor.h"
 #include "render/gl.h"
@@ -53,6 +57,9 @@ struct Options {
   fs::path composition;  // open at startup
   fs::path record;       // start recording at startup (tests)
   bool spoutOut = false;
+  int httpPort = 8080;
+  std::string httpHost = "127.0.0.1";
+  bool noHttp = false;
   bool empty = false, noAudio = false, fakeAudio = false;
   double bpm = 0;
   int outputMonitor = -1;  // -1 = last monitor
@@ -115,6 +122,9 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--midi-out") o.midiOut = next();
     else if (s == "--record") o.record = next();
     else if (s == "--spout-out") o.spoutOut = true;
+    else if (s == "--http-port") o.httpPort = std::stoi(next());
+    else if (s == "--http-host") o.httpHost = next();
+    else if (s == "--no-http") o.noHttp = true;
     else if (!s.empty() && s[0] != '-') o.composition = s;
     else std::fprintf(stderr, "unknown argument: %s\n", s.c_str());
   }
@@ -334,13 +344,14 @@ int main(int argc, char** argv) {
     core::CompositionFile f;
     std::vector<std::string> warnings;
     std::string ferr;
-    if (!core::loadComposition(p, f, warnings, ferr)) { app.fileStatus = "open failed: " + ferr; std::fprintf(stderr, "[file] %s\n", ferr.c_str()); return; }
+    if (!core::loadComposition(p, f, warnings, ferr)) { app.fileStatus = "open failed: " + ferr; std::fprintf(stderr, "[file] %s\n", ferr.c_str()); return false; }
     adopt(std::move(f.comp), f.bpm);
     currentFile = p;
     app.fileStatus = warnings.empty() ? "opened " + p.filename().string()
                                       : "opened with " + std::to_string(warnings.size()) + " warning(s): " + warnings.front();
     for (auto& w : warnings) std::fprintf(stderr, "[file] warning: %s\n", w.c_str());
     std::printf("[file] opened %s\n", p.string().c_str());
+    return true;
   };
   auto saveFile = [&](const fs::path& p) {
     core::CompositionFile f{engine.composition(), engine.clock().bpm()};
@@ -424,6 +435,86 @@ int main(int argc, char** argv) {
     }
   };
   bool startRecordingPending = !opt.record.empty();
+
+  // Remote API (REST + WebSocket + web remote), polled on this thread.
+  api::HttpServer http;
+  if (!opt.noHttp) {
+    std::string herr;
+    if (http.listen(opt.httpHost, static_cast<uint16_t>(opt.httpPort), herr)) {
+      cs.apiStatus = "API on http://" + opt.httpHost + ":" + std::to_string(opt.httpPort) + "/";
+      std::printf("[api] listening on http://%s:%d/\n", opt.httpHost.c_str(), opt.httpPort);
+    } else {
+      cs.apiStatus = herr;
+      std::fprintf(stderr, "[api] %s\n", herr.c_str());
+    }
+  } else {
+    cs.apiStatus = "API off (--no-http)";
+  }
+  auto encode = [](const std::vector<unsigned char>& rgba, int w, int h, bool jpeg) {
+    std::string out;
+    auto sink = [](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<const char*>(data), static_cast<size_t>(size)); };
+    stbi_flip_vertically_on_write(1);  // GL readback is bottom-up
+    if (jpeg) stbi_write_jpg_to_func(sink, &out, w, h, 4, rgba.data(), 85);
+    else stbi_write_png_to_func(sink, &out, w, h, 4, rgba.data(), w * 4);
+    return out;
+  };
+  api::ApiContext apiCtx;
+  apiCtx.engine = &engine;
+  apiCtx.apply = [&](const core::Command& c) { return engine.apply(c); };
+  apiCtx.undo = [&] { return engine.undo(); };
+  apiCtx.redo = [&] { return engine.redo(); };
+  apiCtx.outputJpeg = [&](int maxWidth) -> std::string {
+    std::vector<unsigned char> rgba;
+    if (!compositor.readFinalRGBA(rgba)) return {};
+    const int w = compositor.width(), h = compositor.height();
+    const int ow = std::min(maxWidth, w), oh = std::max(1, h * ow / w);
+    std::vector<unsigned char> small(static_cast<size_t>(ow) * oh * 4);
+    for (int y = 0; y < oh; ++y)
+      for (int x = 0; x < ow; ++x)
+        std::memcpy(&small[(static_cast<size_t>(y) * ow + x) * 4], &rgba[(static_cast<size_t>(y * h / oh) * w + x * w / ow) * 4], 4);
+    return encode(small, ow, oh, true);
+  };
+  apiCtx.thumbnailPng = [&](int layer, int column) -> std::string {
+    const core::Clip* clip = engine.composition().clipAt(layer, column);
+    std::vector<unsigned char> rgba;
+    int w = 0, h = 0;
+    if (!clip || !compositor.readThumbnailRGBA(*clip, rgba, w, h)) return {};
+    return encode(rgba, w, h, false);
+  };
+  apiCtx.library = [&]() {
+    std::vector<api::LibraryItem> items;
+    auto add = [&](const fs::path& dir) {
+      std::error_code ec;
+      for (auto& e : fs::recursive_directory_iterator(dir, ec)) {
+        if (!e.is_regular_file()) continue;
+        const ui::LibKind k = ui::classifyFile(e.path());
+        const char* kind = k == ui::LibKind::Movie ? "movie" : k == ui::LibKind::Generator ? "generator"
+                         : k == ui::LibKind::Effect ? (e.path().extension() == ".dll" ? "ffgl" : "effect") : nullptr;
+        const auto u8 = e.path().generic_u8string();
+        if (kind) items.push_back({kind, e.path().filename().string(), std::string(reinterpret_cast<const char*>(u8.data()), u8.size())});
+      }
+    };
+    for (auto& d : {opt.shaders, opt.effects, opt.media, opt.plugins}) add(d);
+    for (auto& s : app.spoutSenders) items.push_back({"spout", s, s});
+    return items;
+  };
+  apiCtx.openComposition = [&](const std::string& path, std::string& e) {
+    const bool ok = openFile(fs::path(reinterpret_cast<const char8_t*>(path.c_str())));
+    if (!ok) e = app.fileStatus;
+    return ok;
+  };
+  apiCtx.saveComposition = [&](const std::string& path, std::string& e) {
+    const fs::path p = path.empty() ? currentFile : fs::path(reinterpret_cast<const char8_t*>(path.c_str()));
+    if (p.empty()) { e = "no current file: pass a path"; return false; }
+    const bool ok = saveFile(p);
+    if (!ok) e = app.fileStatus;
+    return ok;
+  };
+  apiCtx.currentFile = [&]() { const auto u8 = currentFile.generic_u8string(); return std::string(reinterpret_cast<const char*>(u8.data()), u8.size()); };
+  apiCtx.webRoot = findDir(fs::absolute(argv[0]).parent_path(), "web");
+  uint64_t broadcastRevision = ~0ull;
+  double lastBroadcast = 0;
+  long long lastBeat = -1;
   {
     int n = 0;
     GLFWmonitor** mons = glfwGetMonitors(&n);
@@ -520,6 +611,28 @@ int main(int argc, char** argv) {
         cs.lastInput = buf;
         if (opt.frames > 0) std::printf("[input] %s\n", buf);
       }
+    }
+
+    // Remote API: handlers apply commands to the engine directly (same thread).
+    apiCtx.fps = fps;
+    http.poll([&](const api::HttpRequest& r) { return api::handleRequest(r, apiCtx); }, "/api/v1/ws");
+    http.takeWebSocketMessages();  // the socket is push-only for now
+    if (http.webSocketClients() > 0) {
+      if (engine.revision() != broadcastRevision && now - lastBroadcast > 0.1) {
+        http.broadcast("{\"type\":\"state\",\"revision\":" + std::to_string(engine.revision()) +
+                       ",\"composition\":" + api::stateJson(engine, apiCtx.currentFile()) + "}");
+        broadcastRevision = engine.revision();
+        lastBroadcast = now;
+      }
+      const long long beat = static_cast<long long>(std::floor(engine.beats()));
+      if (beat != lastBeat) {
+        char msg[96];
+        std::snprintf(msg, sizeof msg, "{\"type\":\"beat\",\"beat\":%lld,\"bpm\":%.2f}", beat, engine.clock().bpm());
+        http.broadcast(msg);
+        lastBeat = beat;
+      }
+    } else {
+      broadcastRevision = ~0ull;  // send a full state to the next client
     }
 
     panel.draw(engine, compositor, app, fps, commands);

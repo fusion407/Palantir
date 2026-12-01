@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Palantir Remote</title>
+<style>
+  :root {
+    --base: #16142E;
+    --panel: #23204A;
+    --panel-hi: #2E2A5E;
+    --text: #ECE8FF;
+    --muted: #8C86B8;
+    --live: #FFB347;
+    --pulse: #FF5FA8;
+    --gutter: 16px;
+    --tile-w: 112px;
+    --tile-h: 64px;
+    --face: "Bahnschrift", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--base); color: var(--text); font-family: var(--face); }
+  body { padding: 0 var(--gutter) calc(var(--gutter) + env(safe-area-inset-bottom)); min-height: 100vh; }
+  button, input { font: inherit; color: inherit; }
+  button { border: 0; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+
+  /* Beat bar: the one loud thing on the page. */
+  .beat { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 0 calc(-1 * var(--gutter)); height: 8px; }
+  .beat span { background: var(--panel); transition: background-color 120ms linear; }
+  .beat span.on { background: var(--pulse); transition: none; }
+  .beat span.on.down { background: var(--live); }
+
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 18px 0 14px; }
+  .tempo { display: flex; align-items: baseline; gap: 6px; font-stretch: 125%; font-variation-settings: "wdth" 100; }
+  .tempo b { font-size: 44px; font-weight: 700; letter-spacing: -0.01em; line-height: 1; font-variant-numeric: tabular-nums; }
+  .tempo small { color: var(--muted); font-size: 15px; }
+  .tempo.flash b { color: var(--live); }
+  .pill { background: var(--panel); border-radius: 999px; padding: 10px 18px; font-size: 16px; font-stretch: 87.5%; min-height: 44px; }
+  .pill:active { background: var(--panel-hi); }
+  .pill.tap { background: var(--pulse); color: var(--base); font-weight: 700; }
+  .status { margin-left: auto; color: var(--muted); font-size: 14px; font-stretch: 87.5%; }
+  .status.offline { color: var(--pulse); }
+
+  .preview { width: 100%; max-width: 480px; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; display: block; object-fit: contain; }
+  .preview[hidden] { display: none; }
+
+  /* Clip grid: horizontally scrollable, layer names stick to the left edge. */
+  .grid-wrap { overflow-x: auto; margin: 18px calc(-1 * var(--gutter)) 0; padding: 0 var(--gutter); -webkit-overflow-scrolling: touch; }
+  table { border-collapse: separate; border-spacing: 6px; margin-left: -6px; }
+  th, td { padding: 0; }
+  .colhead button { width: var(--tile-w); min-height: 40px; background: var(--panel); border-radius: 6px; font-stretch: 87.5%; font-size: 15px; }
+  .colhead button.current { box-shadow: inset 0 -3px 0 var(--live); }
+  .layer { position: sticky; left: 0; z-index: 1; background: var(--base); min-width: 92px; text-align: left; vertical-align: middle; padding-right: 6px; }
+  .layer strong { display: block; font-stretch: 75%; font-size: 17px; font-weight: 600; }
+  .layer input[type=range] { width: 84px; accent-color: var(--live); }
+  .layer button { background: none; color: var(--muted); font-size: 13px; padding: 4px 0; min-height: 28px; }
+  .tile { width: var(--tile-w); height: var(--tile-h); border-radius: 6px; background: var(--panel) center / cover no-repeat;
+          position: relative; overflow: hidden; display: block; }
+  .tile.empty { background: transparent; box-shadow: inset 0 0 0 1px var(--panel); }
+  .tile span { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 6px; font-size: 13px; font-stretch: 75%;
+               text-align: left; background: linear-gradient(transparent, rgba(22, 20, 46, .9)); white-space: nowrap;
+               overflow: hidden; text-overflow: ellipsis; }
+  .tile.live { box-shadow: 0 0 0 3px var(--live), 0 0 22px rgba(255, 179, 71, .45); }
+  .tile:active { filter: brightness(1.3); }
+
+  footer { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin-top: 22px; }
+  .master { flex: 1 1 260px; display: flex; align-items: center; gap: 12px; }
+  .master label { font-stretch: 87.5%; color: var(--muted); }
+  .master input { flex: 1; accent-color: var(--live); height: 32px; }
+  .empty-state { color: var(--muted); max-width: 60ch; line-height: 1.5; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .beat span, .tile { transition: none; }
+    .tempo.flash b { color: inherit; }
+  }
+</style>
+</head>
+<body>
+  <div class="beat" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+
+  <header>
+    <div class="tempo" id="tempo"><b id="bpm">—</b><small>BPM</small></div>
+    <button class="pill tap" id="tap">Tap</button>
+    <button class="pill" id="resync">Resync</button>
+    <button class="pill" id="prev" aria-label="Previous column">Prev</button>
+    <button class="pill" id="next" aria-label="Next column">Next</button>
+    <button class="pill" id="togglePreview" aria-pressed="false">Show output</button>
+    <span class="status" id="status">Connecting…</span>
+  </header>
+
+  <img class="preview" id="preview" alt="Live output" hidden>
+
+  <div class="grid-wrap"><table id="grid" aria-label="Clips"></table></div>
+  <p class="empty-state" id="empty" hidden>This composition has no layers yet. Add some in Palantir and they appear here.</p>
+
+  <footer>
+    <div class="master">
+      <label for="master">Master</label>
+      <input type="range" id="master" min="0" max="1" step="0.01">
+    </div>
+    <button class="pill" id="clear">Stop all layers</button>
+  </footer>
+
+<script>
+const api = (path, method = "GET", body) =>
+  fetch("/api/v1/" + path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined })
+    .then(r => r.ok ? r.json().catch(() => ({})) : Promise.reject(r.status));
+const $ = id => document.getElementById(id);
+let state = null, lastColumn = null, ws = null, dragging = false;
+
+function setStatus(text, offline) { const s = $("status"); s.textContent = text; s.classList.toggle("offline", !!offline); }
+
+function throttle(fn, ms) {
+  let t = 0, pending = null;
+  return (...a) => { pending = a; const now = Date.now(); if (now - t >= ms) { t = now; fn(...pending); pending = null; }
+    else setTimeout(() => { if (pending) { t = Date.now(); fn(...pending); pending = null; } }, ms - (now - t)); };
+}
+const setParam = throttle((path, v) => api("params/" + path, "PUT", { normalized: v }), 50);
+
+function render(s) {
+  state = s;
+  if (s.lastColumn != null) lastColumn = s.lastColumn;
+  $("bpm").textContent = s.tempo.bpm.toFixed(1);
+  if (!dragging) $("master").value = (s.master.value - s.master.min) / (s.master.max - s.master.min || 1);
+  const grid = $("grid");
+  $("empty").hidden = s.layers.length > 0;
+  const rows = [];
+  rows.push("<tr><th></th>" + s.columns.map(c =>
+    `<th class="colhead"><button data-col="${c.index}" class="${c.index === lastColumn ? "current" : ""}">${esc(c.name)}</button></th>`).join("") + "</tr>");
+  for (const l of [...s.layers].reverse()) {
+    const op = (l.opacity.value - l.opacity.min) / (l.opacity.max - l.opacity.min || 1);
+    let row = `<tr><th class="layer" scope="row"><strong>${esc(l.name)}</strong>
+      <input type="range" min="0" max="1" step="0.01" value="${op}" data-opacity="${esc(l.opacity.path)}" aria-label="${esc(l.name)} opacity">
+      <button data-clear="${l.index}">Stop</button></th>`;
+    for (const c of l.clips) {
+      if (!c) { row += `<td><button class="tile empty" data-stop="${l.index}" aria-label="Empty cell, stops ${esc(l.name)}"></button></td>`; continue; }
+      const thumb = `/api/v1/layers/${l.index}/clips/${c.index}/thumbnail.png?v=${c.id}`;
+      row += `<td><button class="tile ${c.active ? "live" : ""}" data-layer="${l.index}" data-clip="${c.index}"
+        style="background-image:url('${thumb}')" aria-pressed="${c.active}"><span>${esc(c.name)}</span></button></td>`;
+    }
+    rows.push(row + "</tr>");
+  }
+  grid.innerHTML = rows.join("");
+}
+
+function esc(s) { return String(s).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch])); }
+
+function onBeat(beat) {
+  const n = Math.floor(beat) % 4;
+  document.querySelectorAll(".beat span").forEach((el, i) => { el.classList.toggle("on", i === n); el.classList.toggle("down", n === 0); });
+  const t = $("tempo"); t.classList.add("flash"); setTimeout(() => t.classList.remove("flash"), 90);
+}
+
+$("grid").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.col) { lastColumn = +b.dataset.col; api(`columns/${b.dataset.col}/trigger`, "POST"); }
+  else if (b.dataset.clip) api(`layers/${b.dataset.layer}/clips/${b.dataset.clip}/trigger`, "POST");
+  else if (b.dataset.stop) api(`layers/${b.dataset.stop}/clear`, "POST");
+  else if (b.dataset.clear) api(`layers/${b.dataset.clear}/clear`, "POST");
+});
+$("grid").addEventListener("input", e => { if (e.target.dataset.opacity) setParam(e.target.dataset.opacity, +e.target.value); });
+$("master").addEventListener("input", e => { dragging = true; setParam("composition/master", +e.target.value); });
+$("master").addEventListener("change", () => { dragging = false; });
+$("tap").onclick = () => api("tempo/tap", "POST");
+$("resync").onclick = () => api("tempo/resync", "POST");
+$("next").onclick = () => api("next", "POST");
+$("prev").onclick = () => api("prev", "POST");
+$("clear").onclick = () => api("clear", "POST");
+
+let previewTimer = null;
+$("togglePreview").onclick = e => {
+  const img = $("preview"), on = img.hidden;
+  img.hidden = !on; e.target.setAttribute("aria-pressed", on); e.target.textContent = on ? "Hide output" : "Show output";
+  clearInterval(previewTimer);
+  if (on) { const load = () => { img.src = "/api/v1/output.jpg?width=640&t=" + Date.now(); }; load(); previewTimer = setInterval(load, 500); }
+};
+
+function connect() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/v1/ws");
+  ws.onopen = () => setStatus("Live");
+  ws.onmessage = m => {
+    const msg = JSON.parse(m.data);
+    if (msg.type === "state") render(msg.composition);
+    else if (msg.type === "beat") { onBeat(msg.beat); if (state) $("bpm").textContent = msg.bpm.toFixed(1); }
+  };
+  ws.onclose = () => { setStatus("Reconnecting… is Palantir running?", true); setTimeout(connect, 1500); };
+}
+
+api("composition").then(render).catch(() => setStatus("Palantir isn't answering. Check the address and that the API is on.", true));
+connect();
+</script>
+</body>
+</html>

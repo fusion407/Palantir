@@ -1,0 +1,512 @@
+#include "api/rest_api.h"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <map>
+#include <sstream>
+
+#include <nlohmann/json.hpp>
+
+#include "core/paths.h"
+
+namespace palantir::api {
+namespace {
+
+using nlohmann::json;
+using namespace palantir::core;
+namespace fs = std::filesystem;
+
+constexpr const char* kPrefix = "/api/v1/";
+
+// ---- enum names -------------------------------------------------------------------
+
+constexpr const char* kKinds[] = {"manual", "timeline", "bpm", "audio"};
+constexpr const char* kShapes[] = {"ramp-up", "ramp-down", "triangle", "sine", "square", "pulse"};
+constexpr const char* kBands[] = {"bass", "low-mid", "mid", "high", "level"};
+constexpr const char* kBlends[] = {"normal", "add", "screen", "multiply", "overlay", "difference", "lighten", "darken", "subtract"};
+constexpr const char* kQuantize[] = {"off", "beat", "bar"};
+constexpr const char* kPlayModes[] = {"loop", "bounce", "once-hold", "random-beat"};
+constexpr const char* kAutopilot[] = {"off", "next", "random"};
+
+template <size_t N>
+int indexOf(const char* const (&names)[N], const std::string& s) {
+  std::string l = s;
+  std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  for (size_t i = 0; i < N; ++i) if (l == names[i]) return static_cast<int>(i);
+  return -1;
+}
+
+const char* typeName(ParamType t) {
+  switch (t) {
+    case ParamType::Float: return "float";
+    case ParamType::Int: return "int";
+    case ParamType::Bool: return "bool";
+    case ParamType::Color: return "color";
+    case ParamType::Point2D: return "point2d";
+  }
+  return "float";
+}
+
+const char* sourceKindName(SourceKind k) {
+  switch (k) {
+    case SourceKind::Generator: return "generator";
+    case SourceKind::Movie: return "movie";
+    case SourceKind::Spout: return "spout";
+  }
+  return "generator";
+}
+
+std::string utf8(const fs::path& p) {
+  const auto s = p.u8string();
+  return std::string(reinterpret_cast<const char*>(s.data()), s.size());
+}
+fs::path fromUtf8(const std::string& s) { return fs::path(reinterpret_cast<const char8_t*>(s.c_str())); }
+
+// ---- state ------------------------------------------------------------------------
+
+struct PathIndex {
+  std::map<uint64_t, std::string> byId;
+  explicit PathIndex(const Composition& c) { for (auto& r : listParams(c)) byId[r.param->id] = r.path; }
+};
+
+json phaseJson(const PhaseSource& p) {
+  return {{"kind", kKinds[static_cast<int>(p.kind)]}, {"shape", kShapes[static_cast<int>(p.shape)]},
+          {"seconds", p.seconds},                    {"beats", p.beats},
+          {"band", kBands[static_cast<int>(p.band)]}, {"gain", p.gain},
+          {"threshold", p.threshold},                 {"from", p.from},
+          {"to", p.to}};
+}
+
+json paramJson(const Param& p, const PathIndex& idx) {
+  json v;
+  if (p.type == ParamType::Color) v = {p.value[0], p.value[1], p.value[2], p.value[3]};
+  else if (p.type == ParamType::Point2D) v = {p.value[0], p.value[1]};
+  else if (p.type == ParamType::Bool) v = p.value[0] >= 0.5f;
+  else v = p.value[0];
+  auto it = idx.byId.find(p.id);
+  return {{"path", it == idx.byId.end() ? "" : it->second},
+          {"name", p.name},
+          {"label", p.label},
+          {"type", typeName(p.type)},
+          {"value", v},
+          {"min", p.min},
+          {"max", p.max},
+          {"phase", phaseJson(p.phase)}};
+}
+
+json effectsJson(const std::vector<Effect>& fx, const PathIndex& idx) {
+  json arr = json::array();
+  for (auto& e : fx) {
+    json params = json::array();
+    for (auto& p : e.params) params.push_back(paramJson(p, idx));
+    arr.push_back({{"id", e.id}, {"name", e.name}, {"path", utf8(e.path)}, {"plugin", e.path.extension() == ".dll" ? "ffgl" : "isf"},
+                   {"bypassed", e.bypassed}, {"mix", paramJson(e.mix, idx)}, {"params", params}});
+  }
+  return arr;
+}
+
+json stateObject(const Engine& engine, const std::string& file) {
+  const Composition& c = engine.composition();
+  const PathIndex idx(c);
+  json j;
+  j["name"] = c.name;
+  j["file"] = file;
+  j["width"] = c.width;
+  j["height"] = c.height;
+  j["tempo"] = {{"bpm", engine.clock().bpm()}, {"beat", engine.beats()}};
+  j["quantize"] = kQuantize[static_cast<int>(c.quantize)];
+  j["master"] = paramJson(c.master, idx);
+  j["effects"] = effectsJson(c.effects, idx);
+  j["canUndo"] = engine.canUndo();
+  j["canRedo"] = engine.canRedo();
+  j["lastColumn"] = engine.lastColumn() >= 0 ? json(engine.lastColumn() + 1) : json(nullptr);
+  j["columns"] = json::array();
+  for (size_t i = 0; i < c.columns.size(); ++i) j["columns"].push_back({{"index", i + 1}, {"name", c.columns[i].name}});
+  j["layers"] = json::array();
+  for (size_t n = 0; n < c.layers.size(); ++n) {
+    const Layer& l = c.layers[n];
+    json jl = {{"index", n + 1},
+               {"name", l.name},
+               {"opacity", paramJson(l.opacity, idx)},
+               {"blend", kBlends[static_cast<int>(l.blend)]},
+               {"bypassed", l.bypassed},
+               {"transition", l.transitionSeconds},
+               {"autopilot", {{"mode", kAutopilot[static_cast<int>(l.autopilot.mode)]}, {"amount", l.autopilot.amount},
+                              {"unit", l.autopilot.inBeats ? "beats" : "seconds"}}},
+               {"activeColumn", l.activeColumn >= 0 ? json(l.activeColumn + 1) : json(nullptr)},
+               {"effects", effectsJson(l.effects, idx)}};
+    jl["clips"] = json::array();
+    for (size_t m = 0; m < l.clips.size(); ++m) {
+      if (!l.clips[m]) { jl["clips"].push_back(nullptr); continue; }
+      const Clip& cl = *l.clips[m];
+      json params = json::array();
+      for (auto& p : cl.params) params.push_back(paramJson(p, idx));
+      json cues = json::array();
+      for (int q = 0; q < kCueSlots; ++q) cues.push_back(cl.cues[q] >= 0 ? json(cl.cues[q]) : json(nullptr));
+      jl["clips"].push_back({{"index", m + 1},
+                             {"id", cl.id},
+                             {"name", cl.name},
+                             {"kind", sourceKindName(cl.source.kind)},
+                             {"source", utf8(cl.source.path)},
+                             {"active", l.activeColumn == static_cast<int>(m)},
+                             {"playMode", kPlayModes[static_cast<int>(cl.playMode)]},
+                             {"reverse", cl.reverse},
+                             {"cues", cues},
+                             {"speed", paramJson(cl.speed, idx)},
+                             {"params", params},
+                             {"effects", effectsJson(cl.effects, idx)}});
+    }
+    j["layers"].push_back(jl);
+  }
+  return j;
+}
+
+// ---- helpers -------------------------------------------------------------------------
+
+std::vector<std::string> split(const std::string& s) {
+  std::vector<std::string> parts;
+  std::stringstream ss(s);
+  std::string part;
+  while (std::getline(ss, part, '/')) if (!part.empty()) parts.push_back(part);
+  return parts;
+}
+
+int toIndex(const std::string& s) {
+  if (s.empty() || !std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c); })) return -1;
+  const long v = std::strtol(s.c_str(), nullptr, 10);
+  return v > 0 ? static_cast<int>(v - 1) : -1;
+}
+
+HttpResponse ok(const json& j = {{"ok", true}}) { return HttpResponse::json(200, j.dump()); }
+HttpResponse bad(const std::string& m) { return HttpResponse::error(400, m); }
+HttpResponse notFound(const std::string& m = "not found") { return HttpResponse::error(404, m); }
+
+json parseBody(const HttpRequest& r) {
+  if (r.body.empty()) return json::object();
+  return json::parse(r.body);  // throws -> 500 with message; caller wraps as 400
+}
+
+bool parseTarget(const std::string& t, Target& out) {
+  const auto p = split(t);
+  if (t == "composition") { out = Target::composition(); return true; }
+  if (p.size() == 2 && p[0] == "layers" && toIndex(p[1]) >= 0) { out = Target::ofLayer(toIndex(p[1])); return true; }
+  if (p.size() == 4 && p[0] == "layers" && p[2] == "clips" && toIndex(p[1]) >= 0 && toIndex(p[3]) >= 0) {
+    out = Target::ofClip(toIndex(p[1]), toIndex(p[3]));
+    return true;
+  }
+  return false;
+}
+
+std::string mimeFor(const fs::path& p) {
+  const auto e = p.extension().string();
+  if (e == ".html") return "text/html; charset=utf-8";
+  if (e == ".js") return "text/javascript";
+  if (e == ".css") return "text/css";
+  if (e == ".json") return "application/json";
+  if (e == ".png") return "image/png";
+  if (e == ".svg") return "image/svg+xml";
+  return "application/octet-stream";
+}
+
+HttpResponse serveStatic(const HttpRequest& req, const ApiContext& ctx) {
+  if (ctx.webRoot.empty()) return notFound();
+  std::string rel = req.path == "/" ? "index.html" : req.path.substr(1);
+  if (rel.find("..") != std::string::npos) return notFound();
+  const fs::path file = ctx.webRoot / fromUtf8(rel);
+  std::ifstream f(file, std::ios::binary);
+  if (!f) return notFound();
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return {200, mimeFor(file), ss.str(), {}};
+}
+
+// ---- params ----------------------------------------------------------------------------
+
+HttpResponse paramRoute(const HttpRequest& req, ApiContext& ctx, std::string path) {
+  bool phase = false;
+  if (path.size() > 6 && path.compare(path.size() - 6, 6, "/phase") == 0) { phase = true; path.resize(path.size() - 6); }
+  const Composition& c = ctx.engine->composition();
+  const Param* p = resolveParam(c, path);
+  if (!p) return notFound("no parameter at '" + path + "'");
+  const PathIndex idx(c);
+  if (req.method == "GET") return ok(phase ? phaseJson(p->phase) : paramJson(*p, idx));
+  if (req.method != "PUT") return HttpResponse::error(405, "use GET or PUT");
+  const json b = parseBody(req);
+  if (phase) {
+    PhaseSource ph = p->phase;
+    if (b.contains("kind")) { const int k = indexOf(kKinds, b["kind"].get<std::string>()); if (k < 0) return bad("kind: manual|timeline|bpm|audio"); ph.kind = static_cast<PhaseKind>(k); }
+    if (b.contains("shape")) { const int s = indexOf(kShapes, b["shape"].get<std::string>()); if (s < 0) return bad("unknown shape"); ph.shape = static_cast<Shape>(s); }
+    if (b.contains("band")) { const int s = indexOf(kBands, b["band"].get<std::string>()); if (s < 0) return bad("unknown band"); ph.band = static_cast<AudioBand>(s); }
+    ph.seconds = b.value("seconds", ph.seconds);
+    ph.beats = b.value("beats", ph.beats);
+    ph.gain = b.value("gain", ph.gain);
+    ph.threshold = b.value("threshold", ph.threshold);
+    ph.from = b.value("from", ph.from);
+    ph.to = b.value("to", ph.to);
+    if (!ctx.apply(cmd::SetPhase{p->id, ph})) return bad("rejected");
+  } else {
+    float v[4] = {p->value[0], p->value[1], p->value[2], p->value[3]};
+    if (b.contains("normalized")) {
+      v[0] = p->min + std::clamp(b["normalized"].get<float>(), 0.f, 1.f) * (p->max - p->min);
+    } else if (b.contains("value")) {
+      const json& jv = b["value"];
+      if (jv.is_boolean()) v[0] = jv.get<bool>() ? 1.f : 0.f;
+      else if (jv.is_number()) v[0] = jv.get<float>();
+      else if (jv.is_array()) for (size_t i = 0; i < 4 && i < jv.size(); ++i) v[i] = jv[i].get<float>();
+      else return bad("value must be a number, bool or array");
+    } else {
+      return bad("body needs \"value\" or \"normalized\"");
+    }
+    if (!ctx.apply(cmd::SetParam{p->id, {v[0], v[1], v[2], v[3]}})) return bad("rejected");
+  }
+  const Param* after = resolveParam(ctx.engine->composition(), path);
+  return ok(after ? paramJson(*after, PathIndex(ctx.engine->composition())) : json{{"ok", true}});
+}
+
+}  // namespace
+
+std::string stateJson(const Engine& engine, const std::string& currentFile) {
+  return stateObject(engine, currentFile).dump();
+}
+
+HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
+  if (req.path.rfind(kPrefix, 0) != 0) return req.method == "GET" ? serveStatic(req, ctx) : notFound();
+  const std::string rest = req.path.substr(std::char_traits<char>::length(kPrefix));
+  const auto p = split(rest);
+  const std::string& m = req.method;
+  const auto& comp = ctx.engine->composition();
+  try {
+    if (p.empty()) return ok({{"name", "Palantir"}, {"api", "v1"}, {"openapi", "/api/v1/openapi.json"}});
+    if (rest == "openapi.json") return HttpResponse::json(200, openApiJson());
+
+    // --- composition ---
+    if (p[0] == "composition" && p.size() == 1) {
+      if (m == "GET") return HttpResponse::json(200, stateJson(*ctx.engine, ctx.currentFile ? ctx.currentFile() : ""));
+      if (m == "PUT") {
+        const json b = parseBody(req);
+        if (b.contains("quantize")) {
+          const int q = indexOf(kQuantize, b["quantize"].get<std::string>());
+          if (q < 0) return bad("quantize: off|beat|bar");
+          ctx.apply(cmd::SetQuantize{static_cast<Quantize>(q)});
+        }
+        return ok();
+      }
+    }
+    if (p[0] == "composition" && p.size() == 2 && m == "POST" && (p[1] == "open" || p[1] == "save")) {
+      const json b = parseBody(req);
+      const std::string path = b.value("path", "");
+      if (path.empty() && p[1] == "open") return bad("body needs \"path\"");
+      std::string err;
+      auto& fn = p[1] == "open" ? ctx.openComposition : ctx.saveComposition;
+      if (!fn || !fn(path, err)) return bad(err.empty() ? "failed" : err);
+      return ok({{"ok", true}, {"file", ctx.currentFile ? ctx.currentFile() : ""}});
+    }
+    if (rest == "undo" && m == "POST") return ok({{"ok", ctx.undo && ctx.undo()}});
+    if (rest == "redo" && m == "POST") return ok({{"ok", ctx.redo && ctx.redo()}});
+    if (rest == "clear" && m == "POST") { ctx.apply(cmd::ClearAll{}); return ok(); }
+    if (rest == "next" && m == "POST") return ok({{"ok", ctx.apply(cmd::NextColumn{})}});
+    if (rest == "prev" && m == "POST") return ok({{"ok", ctx.apply(cmd::PrevColumn{})}});
+
+    // --- tempo ---
+    if (p[0] == "tempo") {
+      if (p.size() == 1 && m == "GET") return ok({{"bpm", ctx.engine->clock().bpm()}, {"beat", ctx.engine->beats()}});
+      if (p.size() == 1 && m == "PUT") {
+        const json b = parseBody(req);
+        if (!b.contains("bpm")) return bad("body needs \"bpm\"");
+        ctx.apply(cmd::SetBpm{b["bpm"].get<double>()});
+        return ok({{"bpm", ctx.engine->clock().bpm()}});
+      }
+      if (p.size() == 2 && m == "POST" && p[1] == "tap") { ctx.apply(cmd::TapTempo{}); return ok({{"bpm", ctx.engine->clock().bpm()}}); }
+      if (p.size() == 2 && m == "POST" && p[1] == "resync") { ctx.apply(cmd::Resync{}); return ok(); }
+    }
+
+    // --- params ---
+    if (p[0] == "params") {
+      if (p.size() == 1 && m == "GET") {
+        const PathIndex idx(comp);
+        json arr = json::array();
+        for (auto& r : listParams(comp)) arr.push_back(paramJson(*r.param, idx));
+        return ok(arr);
+      }
+      return paramRoute(req, ctx, rest.substr(7));  // after "params/"
+    }
+
+    // --- columns ---
+    if (p[0] == "columns") {
+      if (p.size() == 1 && m == "POST") { ctx.apply(cmd::AddColumn{}); return HttpResponse::json(201, json{{"columns", ctx.engine->composition().columns.size()}}.dump()); }
+      if (p.size() == 3 && p[2] == "trigger" && m == "POST") {
+        const int c = toIndex(p[1]);
+        return ctx.apply(cmd::TriggerColumn{c}) ? ok() : notFound("no such column");
+      }
+    }
+
+    // --- layers & clips ---
+    if (p[0] == "layers") {
+      if (p.size() == 1 && m == "POST") { ctx.apply(cmd::AddLayer{}); return HttpResponse::json(201, json{{"layers", ctx.engine->composition().layers.size()}}.dump()); }
+      const int l = p.size() >= 2 ? toIndex(p[1]) : -1;
+      if (l < 0 || l >= static_cast<int>(comp.layers.size())) return notFound("no such layer");
+      if (p.size() == 2 && m == "PUT") {
+        const json b = parseBody(req);
+        if (b.contains("blend")) {
+          const int bl = indexOf(kBlends, b["blend"].get<std::string>());
+          if (bl < 0) return bad("unknown blend mode");
+          ctx.apply(cmd::SetLayerBlend{l, static_cast<BlendMode>(bl)});
+        }
+        if (b.contains("bypassed")) ctx.apply(cmd::SetLayerBypass{l, b["bypassed"].get<bool>()});
+        if (b.contains("transition")) ctx.apply(cmd::SetLayerTransition{l, b["transition"].get<float>()});
+        if (b.contains("autopilot")) {
+          const json& a = b["autopilot"];
+          Autopilot ap = comp.layers[static_cast<size_t>(l)].autopilot;
+          if (a.contains("mode")) { const int am = indexOf(kAutopilot, a["mode"].get<std::string>()); if (am < 0) return bad("autopilot mode: off|next|random"); ap.mode = static_cast<AutopilotMode>(am); }
+          ap.amount = a.value("amount", ap.amount);
+          if (a.contains("unit")) ap.inBeats = a["unit"].get<std::string>() != "seconds";
+          ctx.apply(cmd::SetAutopilot{l, ap});
+        }
+        return ok();
+      }
+      if (p.size() == 3 && p[2] == "clear" && m == "POST") { ctx.apply(cmd::ClearLayer{l}); return ok(); }
+      if (p.size() >= 4 && p[2] == "clips") {
+        const int c = toIndex(p[3]);
+        if (c < 0 || c >= static_cast<int>(comp.columns.size())) return notFound("no such column");
+        if (p.size() == 4 && m == "PUT") {
+          const json b = parseBody(req);
+          const std::string kind = b.value("kind", "");
+          const std::string path = b.value("path", b.value("sender", ""));
+          if (path.empty()) return bad("body needs \"path\" (or \"sender\" for spout)");
+          SourceKind k = SourceKind::Generator;
+          if (kind == "movie" || (kind.empty() && fromUtf8(path).extension() == ".mov")) k = SourceKind::Movie;
+          else if (kind == "spout") k = SourceKind::Spout;
+          if (!ctx.apply(cmd::AssignClip{l, c, {k, fromUtf8(path)}, b.value("name", "")})) return bad("rejected");
+          return HttpResponse::json(201, json{{"ok", true}}.dump());
+        }
+        if (p.size() == 4 && m == "DELETE") return ctx.apply(cmd::RemoveClip{l, c}) ? ok() : notFound("cell is empty");
+        if (p.size() == 5 && p[4] == "trigger" && m == "POST") return ctx.apply(cmd::TriggerClip{l, c}) ? ok() : notFound("cell is empty");
+        if (p.size() == 5 && p[4] == "thumbnail.png" && m == "GET") {
+          const std::string png = ctx.thumbnailPng ? ctx.thumbnailPng(l, c) : "";
+          if (png.empty()) return notFound("no thumbnail (yet)");
+          return {200, "image/png", png, {}};
+        }
+        if (p.size() == 5 && p[4] == "transport" && m == "PUT") {
+          if (!comp.clipAt(l, c)) return notFound("cell is empty");
+          const json b = parseBody(req);
+          if (b.contains("playMode")) {
+            const int pm = indexOf(kPlayModes, b["playMode"].get<std::string>());
+            if (pm < 0) return bad("playMode: loop|bounce|once-hold|random-beat");
+            ctx.apply(cmd::SetClipPlayMode{l, c, static_cast<PlayMode>(pm)});
+          }
+          if (b.contains("reverse")) ctx.apply(cmd::SetClipReverse{l, c, b["reverse"].get<bool>()});
+          return ok();
+        }
+        if (p.size() == 6 && p[4] == "cues") {
+          const int q = toIndex(p[5]);
+          if (q < 0 || q >= kCueSlots) return notFound("cue 1-4");
+          if (m == "PUT") return ctx.apply(cmd::SetCue{l, c, q, parseBody(req).value("seconds", -1.0)}) ? ok() : notFound("cell is empty");
+          if (m == "POST") return ctx.apply(cmd::JumpToCue{l, c, q}) ? ok() : bad("cue not set");
+        }
+      }
+    }
+
+    // --- effects ---
+    if (p[0] == "effects") {
+      if (p.size() == 1 && m == "POST") {
+        const json b = parseBody(req);
+        Target t;
+        if (!parseTarget(b.value("target", "composition"), t)) return bad("target: composition | layers/N | layers/N/clips/M");
+        const std::string path = b.value("path", "");
+        if (!ctx.apply(cmd::AddEffect{t, fromUtf8(path)})) return bad("not an ISF/FFGL effect, or bad target");
+        const auto* chain = ctx.engine->effectsOf(t);
+        return HttpResponse::json(201, json{{"id", chain && !chain->empty() ? chain->back().id : 0}}.dump());
+      }
+      if (p.size() >= 2) {
+        const uint64_t id = std::strtoull(p[1].c_str(), nullptr, 10);
+        if (!ctx.engine->findEffect(id)) return notFound("no such effect");
+        if (p.size() == 2 && m == "DELETE") { ctx.apply(cmd::RemoveEffect{id}); return ok(); }
+        if (p.size() == 2 && m == "PUT") {
+          const json b = parseBody(req);
+          if (b.contains("bypassed")) ctx.apply(cmd::SetEffectBypass{id, b["bypassed"].get<bool>()});
+          return ok();
+        }
+        if (p.size() == 3 && p[2] == "move" && m == "POST")
+          return ok({{"ok", ctx.apply(cmd::MoveEffect{id, parseBody(req).value("delta", 0)})}});
+      }
+    }
+
+    // --- library & output ---
+    if (rest == "library" && m == "GET") {
+      json arr = json::array();
+      if (ctx.library)
+        for (auto& it : ctx.library()) arr.push_back({{"kind", it.kind}, {"name", it.name}, {"path", it.path}});
+      return ok(arr);
+    }
+    if (rest == "output.jpg" && m == "GET") {
+      const std::string w = req.queryParam("width");
+      const std::string jpg = ctx.outputJpeg ? ctx.outputJpeg(w.empty() ? 640 : std::clamp(std::atoi(w.c_str()), 32, 3840)) : "";
+      if (jpg.empty()) return notFound("no output yet");
+      return {200, "image/jpeg", jpg, {}};
+    }
+    if (rest == "status" && m == "GET")
+      return ok({{"fps", ctx.fps}, {"revision", ctx.engine->revision()}, {"bpm", ctx.engine->clock().bpm()}});
+  } catch (const json::exception& e) {
+    return bad(std::string("bad JSON: ") + e.what());
+  }
+  return notFound("no route for " + m + " " + req.path);
+}
+
+std::string openApiJson() {
+  struct Route { const char* method; const char* path; const char* summary; const char* body; };
+  static const Route routes[] = {
+      {"get", "/composition", "Full composition state (layers, clips, params with paths, effects, tempo).", nullptr},
+      {"put", "/composition", "Set composition options.", R"({"quantize":"off|beat|bar"})"},
+      {"post", "/composition/open", "Open a .palantir file on this machine.", R"({"path":"C:/shows/set.palantir"})"},
+      {"post", "/composition/save", "Save; omit path to save to the current file.", R"({"path":"C:/shows/set.palantir"})"},
+      {"post", "/undo", "Undo the last edit.", nullptr},
+      {"post", "/redo", "Redo.", nullptr},
+      {"post", "/clear", "Stop all layers.", nullptr},
+      {"post", "/next", "Trigger the next column.", nullptr},
+      {"post", "/prev", "Trigger the previous column.", nullptr},
+      {"get", "/tempo", "BPM and beat position.", nullptr},
+      {"put", "/tempo", "Set BPM.", R"({"bpm":128})"},
+      {"post", "/tempo/tap", "Tap tempo.", nullptr},
+      {"post", "/tempo/resync", "Make now the start of a bar.", nullptr},
+      {"get", "/params", "Every parameter with its path, type, value, range and modulation source.", nullptr},
+      {"get", "/params/{path}", "One parameter, e.g. /params/layers/1/opacity.", nullptr},
+      {"put", "/params/{path}", "Set a parameter by value or normalized 0..1.", R"({"value":0.5} | {"normalized":0.5} | {"value":[1,0,0,1]})"},
+      {"put", "/params/{path}/phase", "Set what drives a parameter.", R"({"kind":"bpm","shape":"pulse","beats":1,"from":0,"to":1})"},
+      {"post", "/columns", "Add a column.", nullptr},
+      {"post", "/columns/{m}/trigger", "Trigger every clip in column m (respects launch quantize).", nullptr},
+      {"post", "/layers", "Add a layer.", nullptr},
+      {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"transition":0.5,"autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
+      {"post", "/layers/{n}/clear", "Stop layer n.", nullptr},
+      {"put", "/layers/{n}/clips/{m}", "Put a clip in a cell.", R"({"path":"C:/media/loop.mov","kind":"movie|generator|spout","name":"optional"})"},
+      {"delete", "/layers/{n}/clips/{m}", "Remove a clip.", nullptr},
+      {"post", "/layers/{n}/clips/{m}/trigger", "Play a clip.", nullptr},
+      {"put", "/layers/{n}/clips/{m}/transport", "Play mode and direction.", R"({"playMode":"loop|bounce|once-hold|random-beat","reverse":false})"},
+      {"put", "/layers/{n}/clips/{m}/cues/{q}", "Set cue q (1-4) to seconds; negative clears.", R"({"seconds":2.5})"},
+      {"post", "/layers/{n}/clips/{m}/cues/{q}", "Play the clip from cue q.", nullptr},
+      {"get", "/layers/{n}/clips/{m}/thumbnail.png", "Clip thumbnail (PNG).", nullptr},
+      {"post", "/effects", "Add an ISF (.fs) or FFGL (.dll) effect; returns its id.", R"({"target":"composition|layers/N|layers/N/clips/M","path":"C:/fx/zoom.fs"})"},
+      {"put", "/effects/{id}", "Bypass an effect.", R"({"bypassed":true})"},
+      {"post", "/effects/{id}/move", "Move an effect within its chain.", R"({"delta":-1})"},
+      {"delete", "/effects/{id}", "Remove an effect.", nullptr},
+      {"get", "/library", "Available generators, effects, movies, FFGL plugins and Spout senders.", nullptr},
+      {"get", "/output.jpg", "Snapshot of the output (?width=640).", nullptr},
+      {"get", "/status", "Frame rate and engine revision.", nullptr},
+  };
+  json paths = json::object();
+  for (auto& r : routes) {
+    json op = {{"summary", r.summary}, {"responses", {{"200", {{"description", "OK"}}}, {"400", {{"description", "Invalid request"}}}, {"404", {{"description", "Not found"}}}}}};
+    if (r.body)
+      op["requestBody"] = {{"content", {{"application/json", {{"schema", {{"type", "object"}}}, {"example", r.body}}}}}};
+    paths[r.path][r.method] = op;
+  }
+  json doc = {{"openapi", "3.1.0"},
+              {"info", {{"title", "Palantir REST API"}, {"version", "1.0.0"},
+                        {"description", "Control Palantir over HTTP. Indices are 1-based. Parameter paths come from GET /params. "
+                                        "A WebSocket at /api/v1/ws pushes {\"type\":\"state\",...} on every change and {\"type\":\"beat\",...} on every beat."}}},
+              {"servers", json::array({{{"url", "/api/v1"}}})},
+              {"paths", paths}};
+  return doc.dump(2);
+}
+
+}  // namespace palantir::api

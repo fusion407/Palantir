@@ -138,6 +138,9 @@ add_library(palantir_core STATIC
   src/media/hap_player.cpp
   src/media/recorder.cpp
   src/media/stb_dxt_impl.c
+  src/media/stb_image_write_impl.c
+  src/api/http_server.cpp
+  src/api/rest_api.cpp
   src/core/serialize.cpp
   src/core/ffgl_meta.cpp
   src/render/ffgl_host.cpp
@@ -177,7 +180,9 @@ add_custom_command(TARGET palantir POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:palantir>/shaders
   COMMAND ${CMAKE_COMMAND} -E copy_directory
-          ${CMAKE_SOURCE_DIR}/effects $<TARGET_FILE_DIR:palantir>/effects)
+          ${CMAKE_SOURCE_DIR}/effects $<TARGET_FILE_DIR:palantir>/effects
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_SOURCE_DIR}/web $<TARGET_FILE_DIR:palantir>/web)
 
 # --- tools ----------------------------------------------------------------------
 add_executable(hapgen tools/hapgen.cpp)
@@ -185,9 +190,13 @@ target_include_directories(hapgen PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(hapgen PRIVATE palantir_core)
 palantir_warnings(hapgen)
 
+add_executable(palantir_mcp tools/palantir_mcp.cpp)
+target_link_libraries(palantir_mcp PRIVATE palantir_core)
+palantir_warnings(palantir_mcp)
+
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)

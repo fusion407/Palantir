@@ -49,6 +49,8 @@ class Compositor {
 
   // Thumbnail for a clip, or 0 if not ready yet. Renders lazily.
   GLuint thumbnail(const core::Clip& clip);
+  // Bottom-up RGBA pixels of a clip thumbnail (false if not ready).
+  bool readThumbnailRGBA(const core::Clip& clip, std::vector<unsigned char>& rgba, int& w, int& h);
   // Last load error for a clip or effect id (empty when fine).
   std::string errorFor(uint64_t id) const;
 

@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M4**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, and Hap recording. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M5**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, and a REST / WebSocket API with a web remote and an MCP server. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -17,7 +17,8 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 46 unit tests |
+| `palantir_tests` | 50 unit tests |
+| `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
 ## Test media
@@ -126,6 +127,17 @@ Palantir sends back `/palantir/<param path>`, `/palantir/layers/N/clips/M/connec
 | Receive from other apps | Drag a **[SPOUT]** entry from the library onto a cell |
 | FFGL plugins | Put FFGL 2 effect `.dll`s in `plugins/` next to the exe. They appear as **[FFGL]** and work like ISF effects, including modulation and mapping. |
 
+### Remote control: web, REST, and AI assistants
+
+Palantir serves an API and a web remote on **http://127.0.0.1:8080/**. The Control tab shows the address.
+
+| Use | How |
+|---|---|
+| Phone or tablet remote | Start with `--http-host 0.0.0.0`, then open `http://<this PC's IP>:8080/` on the phone. You get the beat bar, tap tempo, the clip grid with thumbnails, layer faders, master, and an output preview. **The API has no password, so only do this on a network you trust.** |
+| Scripts and other apps | REST under `/api/v1/`. The contract is at `/api/v1/openapi.json`. Example: `curl -X POST http://127.0.0.1:8080/api/v1/columns/2/trigger` |
+| Live updates | WebSocket `ws://127.0.0.1:8080/api/v1/ws`. It sends `{"type":"state",...}` on every change and `{"type":"beat",...}` on every beat. |
+| AI assistants (MCP) | Add `palantir_mcp.exe` as a stdio MCP server (`--port 8080` if you changed it). It offers 20 tools, such as `get_state`, `trigger_clip`, `modulate_param`, `add_effect`, and `get_snapshot`. |
+
 ### Editing
 
 | Action | How |
@@ -154,6 +166,7 @@ Palantir sends back `/palantir/<param path>`, `/palantir/layers/N/clips/M/connec
 | `--frames N --capture out.ppm [--capture-ui ui.ppm]` | Render N frames, save images, print live modulated values and layer state, then exit (for tests) |
 | `file.palantir` | Open a composition at startup |
 | `--record out.mov` / `--spout-out` | Start recording / Spout output at startup |
+| `--http-port N` / `--http-host ADDR` / `--no-http` | API server settings |
 | `--trigger-column-at N:FRAME` / `--control-tab` | Test helpers: trigger column N at frame FRAME / open the Control tab |
 
 ## Tests
