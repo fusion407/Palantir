@@ -18,7 +18,7 @@ FfglInstance::~FfglInstance() {
 bool FfglInstance::create(const std::filesystem::path& dll, int width, int height, std::string& error) {
   lib_ = core::FfglLibrary::load(dll, error);
   if (!lib_) return false;
-  if (lib_->info().type != FF_EFFECT) { error = "only FFGL effects are supported so far"; return false; }
+  if (lib_->info().type != FF_EFFECT && lib_->info().type != FF_SOURCE) { error = "FFGL mixers are not supported"; return false; }
   static const SetHostinfoStruct host{"Palantir", "0.4"};
   lib_->call(FF_SET_HOSTINFO, mixedP(const_cast<SetHostinfoStruct*>(&host)));
   FFGLViewportStruct vp{0, 0, static_cast<unsigned>(width), static_cast<unsigned>(height)};
@@ -29,6 +29,8 @@ bool FfglInstance::create(const std::filesystem::path& dll, int width, int heigh
   h_ = height;
   return true;
 }
+
+bool FfglInstance::isSource() const { return lib_ && lib_->info().type == FF_SOURCE; }
 
 void FfglInstance::process(GLuint inputTex, int width, int height, GLuint targetFbo,
                            const std::vector<core::Param>& params, const core::ModContext& mod) {
@@ -60,7 +62,7 @@ void FfglInstance::process(GLuint inputTex, int width, int height, GLuint target
   FFGLTextureStruct tex{static_cast<FFUInt32>(width), static_cast<FFUInt32>(height), static_cast<FFUInt32>(width),
                         static_cast<FFUInt32>(height), inputTex};
   FFGLTextureStruct* inputs[1] = {&tex};
-  ProcessOpenGLStruct pgl{1, inputs, targetFbo};
+  ProcessOpenGLStruct pgl{inputTex ? 1u : 0u, inputTex ? inputs : nullptr, targetFbo};  // a source gets no inputs
   gl::glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
   gl::glViewport(0, 0, width, height);
   gl::glActiveTexture(GL_TEXTURE0);

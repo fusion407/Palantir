@@ -1,4 +1,4 @@
-// One GL instance of an FFGL 2 effect plugin.
+// One GL instance of an FFGL 2 plugin: an effect (one input) or a source (a generator, no input).
 #pragma once
 
 #include <filesystem>
@@ -16,7 +16,8 @@ class FfglInstance {
  public:
   ~FfglInstance();
   bool create(const std::filesystem::path& dll, int width, int height, std::string& error);
-  // Renders `inputTex` through the plugin into the currently bound framebuffer `targetFbo`.
+  bool isSource() const;
+  // Renders into `targetFbo`: `inputTex` through an effect, or a source with inputTex = 0.
   void process(GLuint inputTex, int width, int height, GLuint targetFbo, const std::vector<core::Param>& params,
                const core::ModContext& mod);
 

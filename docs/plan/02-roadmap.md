@@ -94,7 +94,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - A 58-frame recording (0 dropped) plays back identically.
 - ⏳ Not done:
   - **NDI**: needs the NDI SDK and accepting its licence, which you have to do.
-  - FFGL sources and mixers (effects only).
+  - ~~FFGL sources~~ (M17). FFGL mixers are still not supported.
   - Syphon (macOS).
   - ~~"Relocate missing media" UI~~ (M15).
   - Recording audio.
@@ -330,6 +330,15 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - Measured: switching 4 × 1080p columns every 0.5 s, 24 switches. Late frames went from 1–2% to **0 of 12,524**, including the first switch, 0.5 s after the clips were loaded.
   - Tried and dropped: warming files (reading each newly opened movie once in the background). At background priority it was still running mid-show and made things worse (21% late on cold copies versus 3.8% without it). At normal priority it showed no gain, and it risks starving playback reads on a hard drive. A first pass over a never-read file can still be slow while Windows (and Defender) first reads it; a genuinely cold run could not be reproduced reliably for a better measurement.
 - Not done: the perf tooltip was not checked by hovering (the same numbers are printed in `[perf]`); cue-point starts are not preloaded (only the clip's start frame).
+
+### M17 — FFGL source plugins — ✅ done 2026-12-01
+- ✅ FFGL 2 *source* (generator) plugins play as clips: the host instantiates them with no input textures, passes clip time (like ISF and graph generators), and maps their parameters by name, so they work with modulation, MIDI, OSC and the API. Mixers are refused with a clear error.
+- ✅ The library tags them **[FFGL GEN]** (effects stay [FFGL]). A source can't be added as an effect, and an effect can't be played as a clip; both say why.
+- ✅ A second test plugin, `palantir_test_gradient.dll` (built into `plugins/` with the app), with predictable output: red = its *Red* param, green = horizontal position, blue = fract(time / 10).
+- ✅ Verified:
+  - 112 unit tests: metadata, assigning as a clip with params, refusal as an effect, and the composition round trip.
+  - Live, measured from the output: with *Red* set to 0.5 over REST, red = 127, green ramps 0 / 64 / 127 / 191 / 255 across the frame, and blue follows clip time. With the *Test Invert* FFGL effect on the same clip, red = 128 and green ramps 255 → 0, exactly inverted.
+- Not verified: third-party FFGL sources (none installed here); FFGL mixers.
 
 ### Still open
 | Item | Status |

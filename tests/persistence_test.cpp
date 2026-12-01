@@ -136,6 +136,31 @@ TEST(ffgl_plugin_metadata_and_effect) {
 }
 #endif
 
+#ifdef PALANTIR_TEST_SOURCE
+// M17: FFGL source (generator) plugins are clips, not effects.
+TEST(ffgl_source_plugin_as_clip) {
+  FfglInfo info;
+  std::string err;
+  CHECK(queryFfgl(PALANTIR_TEST_SOURCE, info, err));
+  CHECK(info.name == "Test Gradient" && info.type == ffgl::FF_SOURCE);
+  CHECK(info.params.size() == 1 && info.params[0].name == "Red" && near(info.params[0].def, 0.25));
+  Engine e(makeDefaultComposition(1, 2));
+  CHECK(e.apply(cmd::AssignClip{0, 0, {SourceKind::Generator, PALANTIR_TEST_SOURCE}, ""}));
+  const Clip* c = e.composition().clipAt(0, 0);
+  CHECK(c && c->params.size() == 1 && c->params[0].name == "Red");
+  CHECK(!e.apply(cmd::AddEffect{Target::composition(), PALANTIR_TEST_SOURCE}));  // a source is not an effect
+  // Saved and loaded with its params.
+  const fs::path file = fs::temp_directory_path() / "palantir_test_ffgl_source.palantir";
+  CHECK(saveComposition({e.composition(), 120}, file, err));
+  CompositionFile f;
+  std::vector<std::string> warnings;
+  CHECK(loadComposition(file, f, warnings, err));
+  const Clip* back = f.comp.clipAt(0, 0);
+  CHECK(back && back->source.kind == SourceKind::Generator && back->params.size() == 1 && warnings.empty());
+  fs::remove(file);
+}
+#endif
+
 TEST(recorder_encodes_decodable_hap_frames) {
   const int w = 32, h = 16;
   std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4);

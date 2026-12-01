@@ -352,6 +352,10 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
     r.ndi = std::make_unique<video::NdiReceiver>();
     std::string why;
     if (!video::ndiAvailable(&why)) r.error = why;
+  } else if (clip.source.kind == core::SourceKind::Generator && clip.source.path.extension() == ".dll") {
+    r.ffgl = std::make_unique<FfglInstance>();
+    if (!r.ffgl->create(clip.source.path, std::max(1, final_.w), std::max(1, final_.h), err)) { r.failed = true; r.error = err; r.ffgl.reset(); }
+    else if (!r.ffgl->isSource()) { r.failed = true; r.error = "this FFGL plugin is an effect, not a source"; r.ffgl.reset(); }
   } else if (clip.source.kind == core::SourceKind::Generator && core::isGraphFile(clip.source.path)) {
     r.graph = std::make_unique<GraphInstance>();
     if (!r.graph->load(clip.source.path, err)) { r.failed = true; r.error = err; }
@@ -406,6 +410,7 @@ Compositor::EffectRes& Compositor::resFor(const core::Effect& fx) {
   } else if (fx.path.extension() == ".dll") {
     r.ffgl = std::make_unique<FfglInstance>();
     if (!r.ffgl->create(fx.path, std::max(1, final_.w), std::max(1, final_.h), r.error)) r.ffgl.reset();
+    else if (r.ffgl->isSource()) { r.error = "this FFGL plugin is a source (generator): use it as a clip"; r.ffgl.reset(); }
   } else {
     r.isf = std::make_unique<isf::Shader>();
     if (!isf::load(fx.path, *r.isf, r.error)) r.isf.reset();
@@ -508,6 +513,15 @@ void Compositor::mixInto(GLuint dry, GLuint wet, float amount, const RenderTarge
 
 bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position, const RenderTarget& target) {
   if (r.failed) return false;
+  if (r.ffgl) {
+    core::ModContext m = mod_;
+    m.time = position;  // sources run on clip time, like ISF and graph generators
+    bindTarget(target);
+    gl::glClearColor(0, 0, 0, 0);
+    gl::glClear(GL_COLOR_BUFFER_BIT);
+    r.ffgl->process(0, target.w, target.h, target.fbo, clip.params, m);
+    return true;
+  }
   if (r.graph) {
     const ParamValues values(clip.params, mod_);
     core::ModContext m = mod_;

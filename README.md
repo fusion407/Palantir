@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M16**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M17**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -41,6 +41,7 @@ The library panel lists these kinds of item:
 | **[FX]** | ISF effect, i.e. an ISF file with an `inputImage` input | `effects/` |
 | **[MOV]** | Hap movie | `media/` |
 | **[FFGL]** | FFGL 2 effect plugin (`.dll`) | `plugins/` next to the exe |
+| **[FFGL GEN]** | FFGL 2 source (generator) plugin (`.dll`): plays as a clip | `plugins/` next to the exe |
 | **[GRAPH]** / **[FX GRAPH]** | Node graph (`.pgraph`): a generator, or an effect if it has an *Input* node | `graphs/` |
 | **[SPOUT]** | Live Spout sender from another app. The list refreshes every 2 s. | — |
 

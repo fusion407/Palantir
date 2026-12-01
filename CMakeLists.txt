@@ -291,4 +291,15 @@ if(WIN32)
   palantir_warnings(palantir_test_invert)
   add_dependencies(palantir_tests palantir_test_invert)
   target_compile_definitions(palantir_tests PRIVATE PALANTIR_TEST_PLUGIN="$<TARGET_FILE:palantir_test_invert>")
+  # A source (generator) plugin with predictable output, for the FFGL source host.
+  add_library(palantir_test_gradient SHARED tests/ffgl_test_source.cpp src/render/gl.cpp)
+  target_include_directories(palantir_test_gradient PRIVATE src)
+  target_link_libraries(palantir_test_gradient PRIVATE opengl32)
+  set_target_properties(palantir_test_gradient PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/Debug/plugins
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/Release/plugins)
+  palantir_warnings(palantir_test_gradient)
+  add_dependencies(palantir_tests palantir_test_gradient)
+  add_dependencies(palantir palantir_test_gradient palantir_test_invert)
+  target_compile_definitions(palantir_tests PRIVATE PALANTIR_TEST_SOURCE="$<TARGET_FILE:palantir_test_gradient>")
 endif()

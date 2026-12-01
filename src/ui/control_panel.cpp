@@ -63,7 +63,8 @@ LibKind classifyFile(const std::filesystem::path& p) {
   if (ext == ".dll") {  // FFGL plugin
     FfglInfo info;
     std::string err;
-    return queryFfgl(p, info, err) && info.type == ffgl::FF_EFFECT ? LibKind::Effect : LibKind::Unsupported;
+    if (!queryFfgl(p, info, err)) return LibKind::Unsupported;
+    return info.type == ffgl::FF_EFFECT ? LibKind::Effect : info.type == ffgl::FF_SOURCE ? LibKind::Generator : LibKind::Unsupported;
   }
   if (ext == ".pgraph") {
     core::graph::Graph g;
@@ -681,7 +682,8 @@ void ControlPanel::drawBrowser(AppState& app) {
     const auto& e = entries_[i];
     const bool isGraph = e.path.extension() == ".pgraph";
     const char* tag = isGraph ? (e.kind == LibKind::Effect ? "[FX GRAPH] " : "[GRAPH] ")
-                      : e.kind == LibKind::Movie ? "[MOV] " : e.kind != LibKind::Effect ? "[GEN] "
+                      : e.kind == LibKind::Movie ? "[MOV] "
+                      : e.kind != LibKind::Effect ? (e.path.extension() == ".dll" ? "[FFGL GEN] " : "[GEN] ")
                       : e.path.extension() == ".dll" ? "[FFGL] " : "[FX]  ";
     ImGui::PushID(static_cast<int>(i));
     ImGui::Selectable((std::string(tag) + e.label).c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
