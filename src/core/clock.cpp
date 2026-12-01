@@ -5,6 +5,11 @@
 
 namespace palantir::core {
 
+void Clock::align(double bpm, double beats, double now) {
+  bpm_ = std::clamp(bpm, kMinBpm, kMaxBpm);
+  reanchor(now, beats);
+}
+
 void Clock::setBpm(double bpm, double now) {
   const double b = beatsAt(now);
   bpm_ = std::clamp(bpm, kMinBpm, kMaxBpm);

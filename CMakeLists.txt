@@ -72,7 +72,16 @@ FetchContent_Declare(spout2
   GIT_TAG 2.007h
   GIT_SHALLOW TRUE)
 
+# --- Ableton Link: tempo/phase sync over the network (GPLv2+; see README "Licence") --
+FetchContent_Declare(link
+  GIT_REPOSITORY https://github.com/Ableton/link.git
+  GIT_TAG Link-3.1.5
+  GIT_SHALLOW TRUE
+  GIT_SUBMODULES modules/asio-standalone)
+
 FetchContent_MakeAvailable(glfw json snappy rtmidi)
+FetchContent_Populate(link)
+include(${link_SOURCE_DIR}/AbletonLinkConfig.cmake)
 FetchContent_Populate(imgui)
 FetchContent_Populate(hap)
 FetchContent_Populate(stb)
@@ -156,12 +165,13 @@ add_library(palantir_core STATIC
   src/render/gl.cpp
   src/render/isf.cpp
   src/render/compositor.cpp
-  src/render/graph_renderer.cpp)
+  src/render/graph_renderer.cpp
+  src/sync/link_sync.cpp)
 target_include_directories(palantir_core PUBLIC src ${stb_SOURCE_DIR})
 if(WIN32)
   target_link_libraries(palantir_core PUBLIC spoutgl)
 endif()
-target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec miniaudio_impl rtmidi)
+target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec miniaudio_impl rtmidi Ableton::Link)
 if(WIN32)
   target_link_libraries(palantir_core PUBLIC ws2_32)
 endif()
@@ -207,7 +217,7 @@ palantir_warnings(palantir_mcp)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)

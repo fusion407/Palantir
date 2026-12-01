@@ -295,6 +295,12 @@ bool Engine::apply(const Command& command) {
           [&](const cmd::TapTempo&) { clock_.tap(time_); return true; },
           [&](const cmd::NudgeBeats& n) { clock_.nudge(n.beats, time_); return true; },
           [&](const cmd::Resync&) { clock_.resync(time_); return true; },
+          [&](const cmd::SyncClock& s) {
+            // Runs every frame while Link is on: only a tempo change counts as a state change.
+            const bool tempoChanged = std::abs(s.bpm - clock_.bpm()) > 0.01;
+            clock_.align(s.bpm, s.beats, time_);
+            return tempoChanged;
+          },
           [&](const cmd::NextColumn&) { const int col = stepColumn(1); return col >= 0 && queueOrRun(-1, col); },
           [&](const cmd::PrevColumn&) { const int col = stepColumn(-1); return col >= 0 && queueOrRun(-1, col); },
           [&](const cmd::JumpToCue& j) {

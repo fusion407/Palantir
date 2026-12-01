@@ -327,11 +327,19 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
 
     // --- tempo ---
     if (p[0] == "tempo") {
-      if (p.size() == 1 && m == "GET") return ok({{"bpm", ctx.engine->clock().bpm()}, {"beat", ctx.engine->beats()}});
+      auto linkJson = [&]() {
+        const int peers = ctx.linkPeers ? ctx.linkPeers() : -1;
+        return json{{"enabled", peers >= 0}, {"peers", std::max(peers, 0)}};
+      };
+      if (p.size() == 1 && m == "GET") return ok({{"bpm", ctx.engine->clock().bpm()}, {"beat", ctx.engine->beats()}, {"link", linkJson()}});
       if (p.size() == 1 && m == "PUT") {
         const json b = parseBody(req);
-        if (!b.contains("bpm")) return bad("body needs \"bpm\"");
-        ctx.apply(cmd::SetBpm{b["bpm"].get<double>()});
+        if (!b.contains("bpm") && !b.contains("link")) return bad("body needs \"bpm\" or \"link\"");
+        if (b.contains("link")) {
+          if (!ctx.setLink) return bad("Ableton Link is not available");
+          ctx.setLink(b["link"].get<bool>());
+        }
+        if (b.contains("bpm")) ctx.apply(cmd::SetBpm{b["bpm"].get<double>()});
         return ok({{"bpm", ctx.engine->clock().bpm()}});
       }
       if (p.size() == 2 && m == "POST" && p[1] == "tap") { ctx.apply(cmd::TapTempo{}); return ok({{"bpm", ctx.engine->clock().bpm()}}); }
@@ -580,7 +588,7 @@ std::string openApiJson() {
       {"post", "/next", "Trigger the next column.", nullptr},
       {"post", "/prev", "Trigger the previous column.", nullptr},
       {"get", "/tempo", "BPM and beat position.", nullptr},
-      {"put", "/tempo", "Set BPM.", R"({"bpm":128})"},
+      {"put", "/tempo", "Set BPM and/or turn Ableton Link on or off.", R"({"bpm":128,"link":true})"},
       {"post", "/tempo/tap", "Tap tempo.", nullptr},
       {"post", "/tempo/resync", "Make now the start of a bar.", nullptr},
       {"get", "/params", "Every parameter with its path, type, value, range and modulation source.", nullptr},

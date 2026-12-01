@@ -42,6 +42,8 @@ struct ControlState {
   std::string lastInput;            // most recent controller input, for display
   std::string apiStatus;            // REST/WebSocket server status
   bool followMidiClock = false;     // take tempo and Start from the MIDI input's clock
+  bool link = false;                // Ableton Link session on
+  int linkPeers = 0;
   bool readTimecode = false;        // decode LTC from the audio input
   std::string timecode;             // current LTC ("" when not locked)
   int timecodeFps = 0;

@@ -232,15 +232,24 @@ Wire-equivalent, in an original design.
   - The example played as a clip through the REST API, captured at 1920×1080.
 - Not verified: editing by mouse (picking files, zooming with the wheel), and hot reload of an edited inner graph while it plays.
 
+### M11a — Ableton Link — ✅ done 2026-12-01
+Used under GPLv2+, as you decided: builds that are distributed must be GPL (README, "Licence").
+- ✅ Link SDK 3.1.5 fetched by CMake. `sync::LinkSync` wraps the session; while it is on, the session sets the BPM clock's tempo and bar phase (quantum 4) every frame (`cmd::SyncClock`, which counts as a state change only when the tempo moves).
+- ✅ Local tempo changes (typed, tapped, MIDI clock, REST) go to the session.
+- ✅ UI: Control tab → *Ableton Link*, with the peer count. CLI `--link`. REST `GET /tempo` reports `link: {enabled, peers}`; `PUT /tempo {"link": true}` turns it on.
+- ✅ Verified:
+  - 94 unit tests, including clock alignment, the engine command, the wrapper and REST.
+  - Live: two Palantir instances, started at 140 and 120 BPM, found each other (1 peer each). The second took the session's 140; setting 128 on the second moved both to 128, with bar phases within 0.013 beats of each other (two separate HTTP reads).
+- Not verified: Link with a DAW or DJ app (none here). When a peer leaves, the others still count it for a few seconds until Link times it out.
+
 ### Still open
 | Item | Status |
 |---|---|
-| **Ableton Link** | Needs a decision: the SDK is GPLv2 unless licensed commercially (see architecture §7). |
-| **ML effects** (ONNX Runtime + DirectML; depth, person segmentation) | Needs approval to download ONNX Runtime binaries and model weights, and a check of each model's licence. |
-| **NDI** in/out | Needs the NDI SDK, whose licence you have to accept. |
+| **ML effects** (ONNX Runtime + DirectML; depth, person segmentation) | Approved 2026-12-01: download ONNX Runtime and the models after checking each licence. In progress. |
+| **NDI** in/out | Decided 2026-12-01: you install the NDI SDK (accepting its licence); Palantir builds NDI against it when found. |
 | **Capture cards** (DeckLink) and **DJ-deck sync** (TCNet / StageLinQ) | Not started. Need vendor SDKs or protocol licences. |
 
 ## Immediate next steps
-1. Decide on Ableton Link (GPL vs. commercial licence), ML model downloads, and the NDI SDK licence.
+1. Install the NDI SDK (from ndi.video) so NDI in/out can be built and tested.
 2. Try MIDI control, MIDI clock and LTC on real hardware (APC mini-style template included).
 3. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.

@@ -5,7 +5,7 @@
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
 //            [--record out.mov] [--spout-out] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
-//            [--fake-ltc HH:MM:SS:FF] [--ltc-channel N] [--audio-device NAME]
+//            [--fake-ltc HH:MM:SS:FF] [--ltc-channel N] [--audio-device NAME] [--link]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
 // Two windows share one GL context group: the control window (ImGui) renders
@@ -51,6 +51,7 @@
 #include "render/compositor.h"
 #include "render/gl.h"
 #include "ui/control_panel.h"
+#include "sync/link_sync.h"
 #include "ui/graph_editor.h"
 
 namespace fs = std::filesystem;
@@ -69,6 +70,7 @@ struct Options {
   std::string outputPreset; // "blend3": three soft-edged projectors (tests/demo)
   bool outputEditor = false; // open the advanced output editor at startup
   std::string fakeLtc;       // synthesize LTC from this timecode (tests, no audio hardware)
+  bool link = false;         // join an Ableton Link session at startup
   int ltcChannel = 0;        // 1-based audio channel carrying LTC (0 = all mixed)
   std::string audioDevice;   // capture device whose name contains this
   int httpPort = 8080;
@@ -146,6 +148,7 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--output-preset") o.outputPreset = next();
     else if (s == "--output-editor") o.outputEditor = true;
     else if (s == "--fake-ltc") o.fakeLtc = next();
+    else if (s == "--link") o.link = true;
     else if (s == "--ltc-channel") o.ltcChannel = std::atoi(next().c_str());
     else if (s == "--audio-device") o.audioDevice = next();
     else if (!s.empty() && s[0] != '-') o.composition = s;
@@ -559,6 +562,10 @@ int main(int argc, char** argv) {
   apiCtx.currentFile = [&]() { const auto u8 = currentFile.generic_u8string(); return std::string(reinterpret_cast<const char*>(u8.data()), u8.size()); };
   apiCtx.timecodeNow = [&]() { return cs.timecode; };
   apiCtx.timecodeFps = [&]() { return cs.timecodeFps; };
+  sync::LinkSync linkSync(engine.clock().bpm());
+  cs.link = opt.link;
+  apiCtx.setLink = [&](bool on) { cs.link = on; };
+  apiCtx.linkPeers = [&]() { return cs.link ? cs.linkPeers : -1; };
   apiCtx.webRoot = findDir(fs::absolute(argv[0]).parent_path(), "web");
   core::LtcDecoder ltc(48000.f);
   std::vector<float> ltcSamples;
@@ -705,6 +712,13 @@ int main(int argc, char** argv) {
       } else {
         cs.midiClockStatus = "waiting for clock…";
       }
+    }
+    // Ableton Link: the session is the clock; local tempo edits go to the session.
+    if (cs.link != linkSync.enabled()) linkSync.enable(cs.link);
+    if (cs.link) {
+      const auto st = linkSync.update(engine.clock().bpm());
+      engine.apply(core::cmd::SyncClock{st.bpm, st.beats});  // now, so later tempo edits this frame win
+      cs.linkPeers = linkSync.peers();
     }
     while (const size_t n = osc.receive(packet.data(), packet.size())) {
       oscIn.clear();
@@ -901,6 +915,7 @@ int main(int argc, char** argv) {
         std::printf("[state] layer %zu: column %d  opacity %.3f  playhead %.2f s\n", li + 1, l.activeColumn + 1,
                     l.opacity.value[0], compositor.playhead(l.id));
       }
+      if (cs.link) std::printf("[state] link: %d peer(s)  bpm %.2f  beat %.3f\n", cs.linkPeers, engine.clock().bpm(), engine.beats());
       if (cs.readTimecode) std::printf("[state] timecode %s (%d fps)\n", cs.timecode.empty() ? "none" : cs.timecode.c_str(), cs.timecodeFps);
       core::Composition snapshot = engine.composition();
       core::forEachParam(snapshot, [&](core::Param& p) {

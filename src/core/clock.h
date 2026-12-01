@@ -21,6 +21,8 @@ class Clock {
   void nudge(double beats, double now);
   // Makes `now` the start of a bar (beat 0 of 4).
   void resync(double now);
+  // Takes tempo and beat position from an external clock (Ableton Link) at `now`.
+  void align(double bpm, double beats, double now);
 
   static constexpr double kMinBpm = 20, kMaxBpm = 400;
 

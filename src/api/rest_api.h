@@ -29,6 +29,8 @@ struct ApiContext {
   std::function<std::string()> currentFile;
   std::function<std::string()> timecodeNow;  // "HH:MM:SS:FF", empty when not locked
   std::function<int()> timecodeFps;
+  std::function<void(bool)> setLink;          // Ableton Link on/off
+  std::function<int()> linkPeers;             // -1 when Link is off
   std::filesystem::path webRoot;  // static files for the web remote ("/")
   double fps = 0;
 };

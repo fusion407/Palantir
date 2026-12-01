@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M10**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock sync, LTC timecode cues and clips that chase timecode, and a node-graph editor for building your own generators and effects. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M11**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, and a node-graph editor for building your own generators and effects. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -80,6 +80,7 @@ The demo grid shows off modulation:
 | Run a timecoded show | Control tab → *Read LTC from audio input*. Add cues (*+ Cue* takes the current timecode) that trigger columns as timecode passes them. If LTC is on one channel of a multi-channel interface, choose it under *LTC channel*. |
 | Lock a clip to timecode | Select the clip → *Chase timecode*, and set the timecode where the clip starts (*Set to current* takes the incoming one). The playhead then follows LTC, including jumps and rewinds; with no signal the clip holds its frame. |
 | Sync to a DJ mixer or DAW | Control tab → *Follow MIDI clock*. MIDI Start resyncs the bar. |
+| Sync with Link apps on the network | Control tab → *Ableton Link* → *Link* (or `--link`). Palantir joins the session's tempo and bar phase; changing the BPM here (typed, tapped or from MIDI clock) changes it for every peer. Nudge and resync have no lasting effect while Link is on, because the session sets the phase. |
 | Launch on the beat or bar | *Launch quantize*: Off, Beat, or Bar. Pending cells blink until they fire. |
 
 ### Live control (MIDI, OSC, keyboard)
@@ -208,6 +209,12 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 | `--fake-ltc HH:MM:SS:FF` | Test helper: decode a synthesized LTC signal starting at that time |
 | `--ltc-channel N` | Read LTC from audio input channel N (1-based; default: all channels mixed) |
 | `--trigger-column-at N:FRAME` / `--control-tab` | Test helpers: trigger column N at frame FRAME / open the Control tab |
+
+## Licence
+
+Palantir's own code has no licence chosen yet. It links **Ableton Link** (GPLv2 or later, [github.com/Ableton/link](https://github.com/Ableton/link)), so **any build you give to others must be distributed under the GPL** (version 2 or later), with its source. Using it yourself is not affected. Ableton also sells a proprietary Link licence, which would lift this.
+
+The other bundled libraries are permissive (MIT, BSD, zlib, public domain): GLFW, Dear ImGui, nlohmann/json, Snappy, the Vidvox Hap codec, stb, miniaudio, RtMidi and Spout2.
 
 ## Tests
 

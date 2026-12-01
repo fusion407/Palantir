@@ -977,6 +977,17 @@ void ControlPanel::drawControl(const Engine& engine, ControlState& cs, std::vect
   if (cs.followMidiClock) { ImGui::SameLine(); ImGui::TextDisabled("%s", cs.midiClockStatus.c_str()); }
   if (!cs.midiStatus.empty()) ImGui::TextDisabled("%s", cs.midiStatus.c_str());
 
+  // --- Ableton Link ---
+  ImGui::SeparatorText("Ableton Link");
+  ImGui::Checkbox("Link", &cs.link);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Share tempo and beat phase with Link apps on the network (DAWs, DJ software).\nWhile on, the Link session sets the tempo; changing the BPM here changes it for everyone.");
+  if (cs.link) {
+    ImGui::SameLine();
+    if (cs.linkPeers == 0) ImGui::TextDisabled("no peers yet");
+    else ImGui::TextColored(ImVec4(1, 0.7f, 0.28f, 1), "%d %s", cs.linkPeers, cs.linkPeers == 1 ? "peer" : "peers");
+  }
+
   // --- OSC ---
   ImGui::SeparatorText("OSC");
   cs.oscRequested |= ImGui::Checkbox("Enabled", &cs.oscEnabled);
