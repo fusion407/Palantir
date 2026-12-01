@@ -16,7 +16,7 @@ namespace palantir::render {
 
 class GraphInstance {
  public:
-  GraphInstance() = default;
+  GraphInstance();
   GraphInstance(const GraphInstance&) = delete;
   GraphInstance& operator=(const GraphInstance&) = delete;
   ~GraphInstance();
@@ -59,6 +59,10 @@ class GraphInstance {
   void releasePictures();
   GLuint picture(const core::graph::Node& n, int& w, int& h);
   void renderSubgraph(const core::graph::Node& n, const core::ModContext& mod, GLuint fbo, int w, int h, GLuint vao);
+  // Depth / Segment: feeds the model and returns the latest map texture (0 until there is one).
+  GLuint mlMap(const core::graph::Node& n, GLuint input, GLuint vao);
+  struct MlState;
+  void releaseMl();
   struct Target {
     GLuint fbo[2] = {0, 0}, tex[2] = {0, 0};
     int current = 0;
@@ -74,6 +78,7 @@ class GraphInstance {
   std::filesystem::path base_;
   std::map<uint64_t, Picture> pictures_;
   std::map<uint64_t, std::unique_ptr<GraphInstance>> subs_;
+  std::map<uint64_t, std::unique_ptr<MlState>> ml_;
   std::map<uint64_t, std::string> nodeErrors_;
   std::vector<std::filesystem::path> ancestors_;  // graph files that include this one (loop guard)
 };

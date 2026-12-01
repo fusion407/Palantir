@@ -51,6 +51,7 @@
 #include "render/compositor.h"
 #include "render/gl.h"
 #include "ui/control_panel.h"
+#include "ml/model_runner.h"
 #include "sync/link_sync.h"
 #include "ui/graph_editor.h"
 
@@ -159,6 +160,7 @@ Options parseArgs(int argc, char** argv) {
   if (o.effects.empty()) o.effects = findDir(exeDir, "effects");
   if (o.media.empty()) o.media = findDir(exeDir, "media");
   if (o.graphs.empty()) o.graphs = findDir(exeDir, "graphs");
+  ml::setModelDir(exeDir / "models");  // ONNX models for the Depth / Segment graph nodes
   if (o.plugins.empty()) o.plugins = exeDir / "plugins";
   return o;
 }

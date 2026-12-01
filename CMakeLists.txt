@@ -166,7 +166,8 @@ add_library(palantir_core STATIC
   src/render/isf.cpp
   src/render/compositor.cpp
   src/render/graph_renderer.cpp
-  src/sync/link_sync.cpp)
+  src/sync/link_sync.cpp
+  src/ml/model_runner.cpp)
 target_include_directories(palantir_core PUBLIC src ${stb_SOURCE_DIR})
 if(WIN32)
   target_link_libraries(palantir_core PUBLIC spoutgl)
@@ -186,6 +187,34 @@ function(palantir_warnings target)
 endfunction()
 palantir_warnings(palantir_core)
 
+# --- ML (ONNX Runtime) for the graph's Depth / Segment nodes: on when tools/fetch-ml.ps1 has run --
+set(PALANTIR_ML_DIR ${CMAKE_SOURCE_DIR}/deps/ml)
+if(WIN32 AND EXISTS ${PALANTIR_ML_DIR}/onnxruntime/include/onnxruntime_cxx_api.h)
+  set(PALANTIR_ML ON)
+  target_include_directories(palantir_core PRIVATE ${PALANTIR_ML_DIR}/onnxruntime/include)
+  target_link_libraries(palantir_core PUBLIC ${PALANTIR_ML_DIR}/onnxruntime/lib/onnxruntime.lib)
+  target_compile_definitions(palantir_core PRIVATE PALANTIR_HAS_ML=1)
+  message(STATUS "Palantir: ML nodes enabled (ONNX Runtime in ${PALANTIR_ML_DIR})")
+else()
+  set(PALANTIR_ML OFF)
+  target_compile_definitions(palantir_core PRIVATE PALANTIR_HAS_ML=0)
+  message(STATUS "Palantir: ML nodes disabled (run tools/fetch-ml.ps1 to enable)")
+endif()
+# Copies the ONNX Runtime DLLs and the models next to a target's executable.
+function(palantir_ml_runtime target)
+  if(PALANTIR_ML)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              ${PALANTIR_ML_DIR}/onnxruntime/lib/onnxruntime.dll
+              ${PALANTIR_ML_DIR}/onnxruntime/lib/onnxruntime_providers_shared.dll
+              $<TARGET_FILE_DIR:${target}>
+      COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:${target}>/models
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              ${PALANTIR_ML_DIR}/midas-small.onnx ${PALANTIR_ML_DIR}/u2netp.onnx
+              $<TARGET_FILE_DIR:${target}>/models)
+  endif()
+endfunction()
+
 # --- app ------------------------------------------------------------------------
 add_executable(palantir src/main.cpp src/ui/control_panel.cpp src/ui/file_dialog.cpp src/ui/graph_editor.cpp)
 target_link_libraries(palantir PRIVATE palantir_core imgui glfw)
@@ -193,6 +222,7 @@ if(WIN32)
   target_link_libraries(palantir PRIVATE opengl32)
 endif()
 palantir_warnings(palantir)
+palantir_ml_runtime(palantir)
 
 # Ship the bundled shaders next to the executable.
 add_custom_command(TARGET palantir POST_BUILD
@@ -217,12 +247,13 @@ palantir_warnings(palantir_mcp)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)
 target_compile_definitions(palantir_tests PRIVATE PALANTIR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 palantir_warnings(palantir_tests)
+palantir_ml_runtime(palantir_tests)
 add_test(NAME palantir_tests COMMAND palantir_tests)
 
 # --- FFGL test plugin (Windows): built into <exe dir>/plugins -----------------------

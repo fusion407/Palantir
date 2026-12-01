@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "media/image.h"
+#include "ml/model_runner.h"
 
 namespace palantir::render {
 namespace {
@@ -189,6 +190,20 @@ void main() {
   if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) color = vec4(0.0);
   else color = texture(picture, vec2(q.x, 1.0 - q.y));  // images are stored top row first
 })"},
+    {"depth", R"(uniform sampler2D image, map;
+uniform float gamma;
+void main() {
+  float d = texture(map, vec2(uv.x, 1.0 - uv.y)).r;  // near = bright
+  color = vec4(vec3(pow(clamp(d, 0.0, 1.0), gamma)), 1.0);
+})"},
+    {"segment", R"(uniform sampler2D image, map;
+uniform float output, threshold, softness;
+void main() {
+  float m = texture(map, vec2(uv.x, 1.0 - uv.y)).r;
+  float a = smoothstep(threshold - softness * 0.5, threshold + softness * 0.5 + 1e-4, m);
+  if (output < 0.5) color = vec4(vec3(a), a);   // mask: white where the subject is, alpha too
+  else { vec4 c = texture(image, uv); color = vec4(c.rgb, c.a * a); }  // cut out
+})"},
     {"feedback", R"(uniform sampler2D image, previous;
 uniform float decay, zoom, rotate;
 void main() {
@@ -205,7 +220,7 @@ void main() {
 struct Program {
   GLuint id = 0;
   std::vector<GLint> inputLoc;  // aligned with NodeDef::inputs
-  GLint renderSize = -1, previous = -1, picture = -1, pictureSize = -1;
+  GLint renderSize = -1, previous = -1, picture = -1, pictureSize = -1, map = -1;
   bool failed = false;
 };
 std::map<std::string, Program>& programs() {
@@ -270,6 +285,7 @@ const Program* programFor(const NodeDef& def) {
   p.previous = gl::glGetUniformLocation(p.id, "previous");
   p.picture = gl::glGetUniformLocation(p.id, "picture");
   p.pictureSize = gl::glGetUniformLocation(p.id, "pictureSize");
+  p.map = gl::glGetUniformLocation(p.id, "map");
   return &p;
 }
 
@@ -306,6 +322,15 @@ void makeTarget(GLuint& fbo, GLuint& tex, int w, int h) {
 
 }  // namespace
 
+struct GraphInstance::MlState {
+  std::unique_ptr<ml::ModelRunner> runner;
+  GLuint fbo = 0, tex = 0;  // input shrunk to the model's size
+  int w = 0, h = 0;
+  GLuint map = 0;           // latest result (R32F)
+  int mapW = 0, mapH = 0;
+  std::vector<unsigned char> pixels;
+};
+
 void destroyGraphPrograms() {
   for (auto& [t, p] : programs()) if (p.id) gl::glDeleteProgram(p.id);
   programs().clear();
@@ -313,9 +338,82 @@ void destroyGraphPrograms() {
   gBlank = 0;
 }
 
+GraphInstance::GraphInstance() = default;
+
 GraphInstance::~GraphInstance() {
   releaseTargets();
   releasePictures();
+  releaseMl();
+}
+
+void GraphInstance::releaseMl() {
+  for (auto& [id, s] : ml_) {
+    if (s->fbo) gl::glDeleteFramebuffers(1, &s->fbo);
+    if (s->tex) gl::glDeleteTextures(1, &s->tex);
+    if (s->map) gl::glDeleteTextures(1, &s->map);
+  }
+  ml_.clear();
+}
+
+GLuint GraphInstance::mlMap(const core::graph::Node& n, GLuint input, GLuint vao) {
+  auto& slot = ml_[n.id];
+  if (!slot) slot = std::make_unique<MlState>();
+  MlState& s = *slot;
+  const auto kind = n.type == "depth" ? ml::ModelKind::Depth : ml::ModelKind::Segment;
+  if (!s.runner) s.runner = std::make_unique<ml::ModelRunner>(kind);
+  if (const std::string err = s.runner->error(); !err.empty()) nodeErrors_[n.id] = err;
+  else nodeErrors_.erase(n.id);
+  if (s.runner->ready() && input && !s.runner->busy()) {
+    // Shrink the input to the model's size, read it back and queue it (only when the model is free).
+    const int w = s.runner->inputWidth(), h = s.runner->inputHeight();
+    if (s.w != w || s.h != h) {
+      if (s.fbo) gl::glDeleteFramebuffers(1, &s.fbo);
+      if (s.tex) gl::glDeleteTextures(1, &s.tex);
+      makeTarget(s.fbo, s.tex, w, h);
+      s.w = w;
+      s.h = h;
+    }
+    const core::graph::NodeDef* copyDef = core::graph::findDef("output");
+    if (const Program* copy = copyDef ? programFor(*copyDef) : nullptr) {
+      gl::glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
+      gl::glViewport(0, 0, w, h);
+      gl::glUseProgram(copy->id);
+      gl::glActiveTexture(GL_TEXTURE0);
+      gl::glBindTexture(GL_TEXTURE_2D, input);
+      gl::glUniform1i(copy->inputLoc[0], 0);
+      gl::glBindVertexArray(vao);
+      gl::glDrawArrays(GL_TRIANGLES, 0, 3);
+      s.pixels.resize(static_cast<size_t>(w) * h * 4);
+      gl::glPixelStorei(GL_PACK_ALIGNMENT, 1);
+      gl::glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, s.pixels.data());
+      // GL rows are bottom-up; the model wants the top row first.
+      const size_t row = static_cast<size_t>(w) * 4;
+      for (int y = 0; y < h / 2; ++y)
+        std::swap_ranges(s.pixels.begin() + static_cast<std::ptrdiff_t>(y * row),
+                         s.pixels.begin() + static_cast<std::ptrdiff_t>((y + 1) * row),
+                         s.pixels.begin() + static_cast<std::ptrdiff_t>((h - 1 - y) * row));
+      s.runner->submit(s.pixels.data(), w, h);
+    }
+  }
+  ml::MapResult r;
+  if (s.runner->poll(r)) {
+    if (!s.map || s.mapW != r.width || s.mapH != r.height) {
+      if (s.map) gl::glDeleteTextures(1, &s.map);
+      gl::glGenTextures(1, &s.map);
+      gl::glBindTexture(GL_TEXTURE_2D, s.map);
+      gl::glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_R32F), r.width, r.height, 0, GL_RED, GL_FLOAT, nullptr);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      s.mapW = r.width;
+      s.mapH = r.height;
+    }
+    gl::glBindTexture(GL_TEXTURE_2D, s.map);
+    gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    gl::glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, r.width, r.height, GL_RED, GL_FLOAT, r.values.data());
+  }
+  return s.map;
 }
 
 void GraphInstance::releasePictures() {
@@ -334,6 +432,7 @@ bool GraphInstance::dependenciesChanged() const {
 
 void GraphInstance::reloadDependencies() {
   releasePictures();
+  releaseMl();
   subs_.clear();
   nodeErrors_.clear();
 }
@@ -444,6 +543,14 @@ bool GraphInstance::set(const core::graph::Graph& g, std::string& error) {
     }
   }
   for (auto it = subs_.begin(); it != subs_.end();) it = g.node(it->first) ? std::next(it) : subs_.erase(it);
+  for (auto it = ml_.begin(); it != ml_.end();) {
+    const auto* n = g.node(it->first);
+    if (n && (n->type == "depth" || n->type == "segment")) { ++it; continue; }
+    if (it->second->fbo) gl::glDeleteFramebuffers(1, &it->second->fbo);
+    if (it->second->tex) gl::glDeleteTextures(1, &it->second->tex);
+    if (it->second->map) gl::glDeleteTextures(1, &it->second->map);
+    it = ml_.erase(it);
+  }
   for (auto it = pictures_.begin(); it != pictures_.end();) {
     if (g.node(it->first)) { ++it; continue; }
     if (it->second.tex) gl::glDeleteTextures(1, &it->second.tex);
@@ -506,6 +613,14 @@ void GraphInstance::render(const core::ModContext& mod, const core::graph::Value
       produced_[id] = st.tex[0];
       continue;
     }
+    // ML nodes: update the map first (it renders into its own small target).
+    GLuint mlTex = 0;
+    if (n->type == "depth" || n->type == "segment") {
+      GLuint in = 0;
+      if (const auto* l = graph_.linkInto(id, "image"))
+        if (auto it = produced_.find(l->fromNode); it != produced_.end()) in = it->second;
+      mlTex = mlMap(*n, in, vao);
+    }
     const Program* prog = programFor(*def);
     const bool isOut = n->type == "output";
     const bool isFeedback = n->type == "feedback";
@@ -549,6 +664,12 @@ void GraphInstance::render(const core::ModContext& mod, const core::graph::Value
       gl::glActiveTexture(GL_TEXTURE0 + unit);
       gl::glBindTexture(GL_TEXTURE_2D, t->tex[t->current ^ 1]);
       gl::glUniform1i(prog->previous, unit);
+    }
+    if (n->type == "depth" || n->type == "segment") {
+      gl::glActiveTexture(GL_TEXTURE0 + unit);
+      gl::glBindTexture(GL_TEXTURE_2D, mlTex ? mlTex : blank);
+      gl::glUniform1i(prog->map, unit);
+      ++unit;
     }
     if (n->type == "image") {
       int pw = 0, ph = 0;

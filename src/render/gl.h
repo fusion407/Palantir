@@ -55,6 +55,8 @@ constexpr GLenum GL_DYNAMIC_DRAW = 0x88E8;
 constexpr GLenum GL_FLOAT = 0x1406;
 constexpr GLenum GL_ONE = 1;
 constexpr GLenum GL_RGBA32F = 0x8814;
+constexpr GLenum GL_R32F = 0x822E;
+constexpr GLenum GL_RED = 0x1903;
 
 // name, return type, params
 #define PALANTIR_GL_FUNCS(X)                                                        \
@@ -95,6 +97,7 @@ constexpr GLenum GL_RGBA32F = 0x8814;
   X(glActiveTexture, void, (GLenum))                                               \
   X(glTexParameteri, void, (GLenum, GLenum, GLint))                                \
   X(glTexImage2D, void, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \
+  X(glTexSubImage2D, void, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*)) \
   X(glCompressedTexImage2D, void, (GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void*)) \
   X(glCompressedTexSubImage2D, void, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLsizei, const void*)) \
   X(glGenFramebuffers, void, (GLsizei, GLuint*))                                   \

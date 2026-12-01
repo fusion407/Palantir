@@ -1,0 +1,21 @@
+{
+  "format": "palantir-graph",
+  "version": 1,
+  "nodes": [
+    {"id": 1, "type": "output", "x": 1060, "y": 160, "values": {}},
+    {"id": 2, "type": "input", "x": 40, "y": 60, "values": {}},
+    {"id": 3, "type": "segment", "x": 300, "y": 40, "values": {"output": 1.0, "softness": 0.3}},
+    {"id": 4, "type": "param", "x": 40, "y": 260, "name": "threshold", "values": {"default": 0.5, "min": 0.0, "max": 1.0}},
+    {"id": 5, "type": "lfo", "x": 40, "y": 420, "values": {"shape": 0.0, "beats": 16.0, "min": 0.0, "max": 1.0}},
+    {"id": 6, "type": "gradient", "x": 300, "y": 380, "values": {"spread": 0.4, "angle": 0.25}},
+    {"id": 7, "type": "blend", "x": 800, "y": 160, "values": {"mode": 0.0, "amount": 1.0}}
+  ],
+  "links": [
+    {"from": [2, "image"], "to": [3, "image"]},
+    {"from": [4, "out"], "to": [3, "threshold"]},
+    {"from": [5, "out"], "to": [6, "hue"]},
+    {"from": [6, "image"], "to": [7, "a"]},
+    {"from": [3, "image"], "to": [7, "b"]},
+    {"from": [7, "image"], "to": [1, "image"]}
+  ]
+}

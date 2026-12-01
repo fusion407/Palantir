@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M11**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, and a node-graph editor for building your own generators and effects. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M11**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation, MIDI / OSC / keyboard control, composition files, Spout in/out, Hap recording, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping and blending, LED pixel mapping), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -168,6 +168,7 @@ Build generators and effects by wiring nodes instead of writing shaders. *+ Grap
 - **Value nodes** (yellow pins) are computed on the CPU every frame: Constant, Param, Time, Beat, LFO, Audio, Math, Map range, Smooth.
 - **Texture nodes** (blue pins) render on the GPU: Input, Output, Solid color, Gradient, Noise, Shape, Transform, Blur, Blend, Color adjust, Kaleidoscope, Displace, Threshold, Feedback, and **Image file** (PNG, JPEG, BMP, TGA or GIF; fit, fill or stretch).
 - **Sub-graph** (green) runs another `.pgraph` as one node. Its Param nodes appear as the node's inputs (up to six, named after the params), and if it is an effect, its *image* input feeds the inner Input node. Right-click it → *Open sub-graph* to edit the inner graph. A graph cannot contain itself.
+- **AI nodes** (ONNX Runtime): *Depth* estimates distance from a single image (MiDaS small; near is bright), and *Segment* separates the main subject from the background (U²-Net-p) as a mask or a cut-out. They run on a background thread, so the result trails the image by the inference time (about 30 ms for depth and 200 ms for segmentation on a CPU). Examples: `graphs/ai-cutout.pgraph` puts the subject over a moving gradient, and `graphs/ai-depth-fog.pgraph` darkens what is far away. They need the ML files: run `tools\fetch-ml.ps1` once, then re-run CMake.
 - Image and sub-graph files are stored relative to the graph file, so a folder of graphs can be moved as a whole. Editing them reloads every graph that uses them.
 - Any unconnected value input can be typed into on the node; connect a value output to drive it instead.
 - **Param** nodes become ordinary parameters on the clip or effect, so they can be modulated, MIDI-mapped, and set over OSC or the API.
@@ -213,6 +214,8 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 ## Licence
 
 Palantir's own code has no licence chosen yet. It links **Ableton Link** (GPLv2 or later, [github.com/Ableton/link](https://github.com/Ableton/link)), so **any build you give to others must be distributed under the GPL** (version 2 or later), with its source. Using it yourself is not affected. Ableton also sells a proprietary Link licence, which would lift this.
+
+The optional ML files that `tools\fetch-ml.ps1` downloads into `deps/ml` (not in git) are: ONNX Runtime with DirectML (MIT), MiDaS v2.1 small (MIT, Intel ISL), and U²-Net-p (Apache 2.0, Xuebin Qin et al.; ONNX export from the rembg project, MIT). The script checks their SHA-256 hashes.
 
 The other bundled libraries are permissive (MIT, BSD, zlib, public domain): GLFW, Dear ImGui, nlohmann/json, Snappy, the Vidvox Hap codec, stb, miniaudio, RtMidi and Spout2.
 

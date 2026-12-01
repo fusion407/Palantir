@@ -1,0 +1,18 @@
+{
+  "format": "palantir-graph",
+  "version": 1,
+  "nodes": [
+    {"id": 1, "type": "output", "x": 820, "y": 120, "values": {}},
+    {"id": 2, "type": "input", "x": 40, "y": 60, "values": {}},
+    {"id": 3, "type": "depth", "x": 300, "y": 220, "values": {"gamma": 1.5}},
+    {"id": 4, "type": "param", "x": 40, "y": 420, "name": "fog", "values": {"default": 0.85, "min": 0.0, "max": 1.0}},
+    {"id": 5, "type": "blend", "x": 560, "y": 100, "values": {"mode": 2.0}}
+  ],
+  "links": [
+    {"from": [2, "image"], "to": [3, "image"]},
+    {"from": [2, "image"], "to": [5, "a"]},
+    {"from": [3, "image"], "to": [5, "b"]},
+    {"from": [4, "out"], "to": [5, "amount"]},
+    {"from": [5, "image"], "to": [1, "image"]}
+  ]
+}

@@ -68,6 +68,11 @@ std::vector<NodeDef> buildDefs() {
                {tex("image"), f("p1", 0.5f, 0, 1), f("p2", 0.5f, 0, 1), f("p3", 0.5f, 0, 1), f("p4", 0.5f, 0, 1),
                 f("p5", 0.5f, 0, 1), f("p6", 0.5f, 0, 1)},
                {tex("image")}, true});
+  // ---- machine learning (ONNX Runtime; results lag the image by the inference time) ----
+  d.push_back({"depth", "Depth (AI)", "AI", {tex("image"), f("gamma", 1, 0.2f, 4)}, {tex("image")}, true});
+  d.push_back({"segment", "Segment (AI)", "AI",
+               {tex("image"), choice("output", {"Mask", "Cut out"}), f("threshold", 0.5f, 0, 1), f("softness", 0.4f, 0, 1)},
+               {tex("image")}, true});
   d.push_back({"feedback", "Feedback", "Textures",
                {tex("image"), f("decay", 0.9f, 0, 1), f("zoom", 1.01f, 0.9f, 1.1f), f("rotate", 0, -0.05f, 0.05f)},
                {tex("image")}, true});

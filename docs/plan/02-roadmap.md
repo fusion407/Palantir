@@ -242,10 +242,21 @@ Used under GPLv2+, as you decided: builds that are distributed must be GPL (READ
   - Live: two Palantir instances, started at 140 and 120 BPM, found each other (1 peer each). The second took the session's 140; setting 128 on the second moved both to 128, with bar phases within 0.013 beats of each other (two separate HTTP reads).
 - Not verified: Link with a DAW or DJ app (none here). When a peer leaves, the others still count it for a few seconds until Link times it out.
 
+### M11b — AI depth and segmentation nodes — ✅ done 2026-12-01
+- ✅ `tools/fetch-ml.ps1` downloads ONNX Runtime 1.24.4 with DirectML (NuGet, MIT), MiDaS v2.1 small (MIT) and U²-Net-p (Apache 2.0) into `deps/ml`, checking SHA-256 hashes. CMake enables ML when they are there and copies the DLLs and models next to the executables.
+- ✅ `ml::ModelRunner`: loads a model on a worker thread (DirectML first, else CPU), takes the newest frame without blocking (latest wins), and returns a normalized 0..1 map.
+- ✅ Graph nodes *Depth (AI)* and *Segment (AI)* (mask or cut-out, threshold, softness). The input is shrunk to the model's size and read back only when the model is free.
+- ✅ Examples: `graphs/ai-cutout.pgraph` and `graphs/ai-depth-fog.pgraph`.
+- ✅ Verified:
+  - 96 unit tests. The real models run: segmentation scores a bright disc 1.00 inside and 0.00 outside, depth returns a finite, normalized 256×256 map, and a missing model reports an error.
+  - Both example effects on a test-card clip through the REST API, captured at 1920×1080.
+- Measured on this machine (CPU): depth about 33 ms, segmentation about 200 ms per frame. **DirectML did not load:** Windows here has DirectML 1.0 (2020), which is too old for this ONNX Runtime. The DirectML redistributable is a separate 200 MB download under Microsoft's own licence, so it was left out.
+- Not verified: a real person in front of a camera (no camera input yet; U²-Net-p finds the main subject, not people specifically), and the frame-rate cost of the readback.
+
 ### Still open
 | Item | Status |
 |---|---|
-| **ML effects** (ONNX Runtime + DirectML; depth, person segmentation) | Approved 2026-12-01: download ONNX Runtime and the models after checking each licence. In progress. |
+| **ML on the GPU** | DirectML needs the DirectML redistributable (Microsoft licence, 200 MB) on this machine. Needs your OK. A person-specific segmentation model (U²-Net human-seg, Apache 2.0, 176 MB) is another option. |
 | **NDI** in/out | Decided 2026-12-01: you install the NDI SDK (accepting its licence); Palantir builds NDI against it when found. |
 | **Capture cards** (DeckLink) and **DJ-deck sync** (TCNet / StageLinQ) | Not started. Need vendor SDKs or protocol licences. |
 

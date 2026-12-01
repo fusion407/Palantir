@@ -526,7 +526,7 @@ void GraphEditor::drawCanvas() {
   }
   if (canvasHovered && !nodeHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) selected_ = 0;
   if (ImGui::BeginPopup("##addmenu")) {
-    for (const char* cat : {"Values", "Textures", "Graphs"}) {
+    for (const char* cat : {"Values", "Textures", "Graphs", "AI"}) {
       if (!ImGui::BeginMenu(cat)) continue;
       for (auto& d : nodeDefs()) {
         if (d.category != cat) continue;
