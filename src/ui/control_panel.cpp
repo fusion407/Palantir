@@ -542,6 +542,37 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
   };
   const bool blink = std::fmod(engine.beats(), 0.5) < 0.25;
 
+  // Deck tabs: each deck is its own set of columns and clips.
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled("Decks");
+  for (int d = 0; d < static_cast<int>(comp.decks.size()); ++d) {
+    ImGui::SameLine();
+    ImGui::PushID(5000 + d);
+    const bool activeDeck = d == comp.activeDeck;
+    if (activeDeck) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.55f, 0.95f, 1));
+    if (ImGui::Button(comp.decks[static_cast<size_t>(d)].name.c_str()) && !learnClick({control::ActionKind::SelectDeck, -1, d, {}}))
+      out.push_back(SelectDeck{d});
+    if (activeDeck) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch deck: playing clips keep playing until you trigger something else. Right-click to rename or remove.");
+    if (ImGui::BeginPopupContextItem("deckctx")) {
+      if (ImGui::IsWindowAppearing()) std::snprintf(deckName_, sizeof deckName_, "%s", comp.decks[static_cast<size_t>(d)].name.c_str());
+      ImGui::SetNextItemWidth(160);
+      if (ImGui::InputText("##deckname", deckName_, sizeof deckName_, ImGuiInputTextFlags_EnterReturnsTrue)) {
+        out.push_back(RenameDeck{d, deckName_});
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Rename")) { out.push_back(RenameDeck{d, deckName_}); ImGui::CloseCurrentPopup(); }
+      ImGui::BeginDisabled(comp.decks.size() < 2);
+      if (ImGui::MenuItem("Remove deck")) out.push_back(RemoveDeck{d});
+      ImGui::EndDisabled();
+      ImGui::EndPopup();
+    }
+    ImGui::PopID();
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton("+ Deck")) out.push_back(AddDeck{""});
+
   // Column trigger row.
   ImGui::Dummy(ImVec2(kLayerPanelW, 0));
   for (int c = 0; c < nCols; ++c) {
@@ -564,6 +595,11 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
     ImGui::BeginChild("lp", ImVec2(kLayerPanelW, kCellH + 6), ImGuiChildFlags_Borders);
     if (ImGui::Selectable(layer.name.c_str(), layerSelected, 0, ImVec2(kLayerPanelW - 118, 0))) selection_ = Target::ofLayer(li);
     if (!layer.effects.empty()) { ImGui::SameLine(); ImGui::TextDisabled("fx%zu", layer.effects.size()); }
+    if (layer.activeColumn == kHeld && layer.held) {
+      ImGui::SameLine();
+      ImGui::TextColored(ImVec4(0.15f, 0.55f, 0.95f, 1), ">");
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Still playing \"%s\" from another deck", layer.held->name.c_str());
+    }
     ImGui::SameLine(kLayerPanelW - 62);
     if (ImGui::SmallButton("X") && !learnClick({control::ActionKind::ClearLayer, li, -1, {}})) out.push_back(ClearLayer{li});
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clear layer");

@@ -30,6 +30,7 @@ const char* actionName(ActionKind k) {
     case ActionKind::Resync: return "resync";
     case ActionKind::NextColumn: return "next-column";
     case ActionKind::PrevColumn: return "prev-column";
+    case ActionKind::SelectDeck: return "select-deck";
   }
   return "?";
 }
@@ -43,7 +44,8 @@ bool parseEnum(const std::string& s, E& out, const char* (*name)(E), const E (&a
 constexpr InputKind kInputs[] = {InputKind::MidiNote, InputKind::MidiCC, InputKind::Key, InputKind::Osc};
 constexpr ActionKind kActions[] = {ActionKind::Param,     ActionKind::TriggerClip, ActionKind::TriggerColumn,
                                    ActionKind::ClearLayer, ActionKind::ClearAll,   ActionKind::TapTempo,
-                                   ActionKind::Resync,    ActionKind::NextColumn,  ActionKind::PrevColumn};
+                                   ActionKind::Resync,    ActionKind::NextColumn,  ActionKind::PrevColumn,
+                                   ActionKind::SelectDeck};
 
 }  // namespace
 
@@ -80,6 +82,7 @@ std::string describe(const Action& a) {
     case ActionKind::Resync: return "Resync";
     case ActionKind::NextColumn: return "Next column";
     case ActionKind::PrevColumn: return "Previous column";
+    case ActionKind::SelectDeck: return "Select deck " + C;
   }
   return "?";
 }

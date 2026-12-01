@@ -143,6 +143,51 @@ Vec2 vec2From(const json& j, Vec2 def) {
   return j.is_array() && j.size() == 2 ? Vec2{j[0].get<float>(), j[1].get<float>()} : def;
 }
 
+json clipToJson(const Clip& cl, const fs::path& base) {
+  json params = json::array();
+  for (auto& p : cl.params) params.push_back(paramToJson(p));
+  json jc = {{"name", cl.name},
+             {"kind", kindName(cl.source.kind)},
+             {"speed", paramToJson(cl.speed)},
+             {"reverse", cl.reverse},
+             {"playMode", static_cast<int>(cl.playMode)},
+             {"cues", {cl.cues[0], cl.cues[1], cl.cues[2], cl.cues[3]}},
+             {"params", params},
+             {"effects", effectsToJson(cl.effects, base)}};
+  if (cl.source.kind == SourceKind::Spout) jc["sender"] = utf8(cl.source.path.u8string());
+  else jc["source"] = pathToJson(cl.source.path, base);
+  return jc;
+}
+
+Clip clipFromJson(const json& jc, Composition& c, const fs::path& base, std::vector<std::string>& warnings) {
+  Clip cl;
+  cl.id = c.newId();
+  cl.name = jc.value("name", "clip");
+  cl.source.kind = kindFrom(jc.value("kind", "generator"));
+  if (cl.source.kind == SourceKind::Spout) {
+    const std::string sender = jc.value("sender", "");
+    cl.source.path = fs::path(reinterpret_cast<const char8_t*>(sender.c_str()));
+  } else {
+    cl.source.path = jc.contains("source") ? pathFromJson(jc["source"], base) : fs::path();
+    std::error_code ec;
+    if (!fs::exists(cl.source.path, ec)) warnings.push_back("missing media: " + cl.source.path.string());
+  }
+  cl.speed = makeFloatParam(c.newId(), "speed", "Speed", 1.f, 0.f, 4.f);
+  if (jc.contains("speed")) applyParam(jc["speed"], cl.speed);
+  cl.reverse = jc.value("reverse", false);
+  cl.playMode = static_cast<PlayMode>(std::clamp(jc.value("playMode", 0), 0, static_cast<int>(PlayMode::Count) - 1));
+  if (jc.contains("cues") && jc["cues"].is_array())
+    for (size_t q = 0; q < static_cast<size_t>(kCueSlots) && q < jc["cues"].size(); ++q) cl.cues[q] = jc["cues"][q].get<double>();
+  if (cl.source.kind == SourceKind::Generator) {
+    IsfMeta meta;
+    std::string err;
+    if (parseIsf(cl.source.path, meta, err)) cl.params = paramsFromIsf(meta, c);
+  }
+  applyParamsByName(jc.value("params", json::array()), cl.params, warnings, "clip '" + cl.name + "'");
+  effectsFromJson(jc.value("effects", json::array()), cl.effects, c, base, warnings);
+  return cl;
+}
+
 }  // namespace
 
 json outputToJson(const OutputSetup& o) {
@@ -248,6 +293,25 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
   if (!c.output.empty()) j["output"] = outputToJson(c.output);
   j["columns"] = json::array();
   for (auto& col : c.columns) j["columns"].push_back({{"name", col.name}});
+  // Decks: the active deck's grid is "columns"/"layers[].clips"; others are stored here by layer index.
+  j["activeDeck"] = c.activeDeck;
+  j["decks"] = json::array();
+  for (size_t d = 0; d < c.decks.size(); ++d) {
+    const Deck& dk = c.decks[d];
+    json jd = {{"name", dk.name}};
+    if (static_cast<int>(d) != c.activeDeck) {
+      jd["columns"] = json::array();
+      for (auto& col : dk.columns) jd["columns"].push_back(col.name);
+      jd["layers"] = json::array();
+      for (auto& l : c.layers) {
+        json clips = json::array();
+        if (auto it = dk.clips.find(l.id); it != dk.clips.end())
+          for (auto& slot : it->second) clips.push_back(slot ? clipToJson(*slot, base) : json(nullptr));
+        jd["layers"].push_back(clips);
+      }
+    }
+    j["decks"].push_back(jd);
+  }
   j["layers"] = json::array();
   for (auto& l : c.layers) {
     json jl = {{"name", l.name},
@@ -262,23 +326,7 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
                               {"amount", l.autopilot.amount}}},
                {"effects", effectsToJson(l.effects, base)}};
     jl["clips"] = json::array();
-    for (auto& slot : l.clips) {
-      if (!slot) { jl["clips"].push_back(nullptr); continue; }
-      const Clip& cl = *slot;
-      json params = json::array();
-      for (auto& p : cl.params) params.push_back(paramToJson(p));
-      json jc = {{"name", cl.name},
-                 {"kind", kindName(cl.source.kind)},
-                 {"speed", paramToJson(cl.speed)},
-                 {"reverse", cl.reverse},
-                 {"playMode", static_cast<int>(cl.playMode)},
-                 {"cues", {cl.cues[0], cl.cues[1], cl.cues[2], cl.cues[3]}},
-                 {"params", params},
-                 {"effects", effectsToJson(cl.effects, base)}};
-      if (cl.source.kind == SourceKind::Spout) jc["sender"] = utf8(cl.source.path.u8string());
-      else jc["source"] = pathToJson(cl.source.path, base);
-      jl["clips"].push_back(jc);
-    }
+    for (auto& slot : l.clips) jl["clips"].push_back(slot ? clipToJson(*slot, base) : json(nullptr));
     j["layers"].push_back(jl);
   }
   std::error_code ec;
@@ -336,38 +384,30 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
       }
       effectsFromJson(jl.value("effects", json::array()), l.effects, c, base, warnings);
       const auto clips = jl.value("clips", json::array());
-      for (size_t m = 0; m < clips.size() && m < l.clips.size(); ++m) {
-        const json& jc = clips[m];
-        if (jc.is_null()) continue;
-        Clip cl;
-        cl.id = c.newId();
-        cl.name = jc.value("name", "clip");
-        cl.source.kind = kindFrom(jc.value("kind", "generator"));
-        if (cl.source.kind == SourceKind::Spout) {
-          const std::string sender = jc.value("sender", "");
-          cl.source.path = fs::path(reinterpret_cast<const char8_t*>(sender.c_str()));
-        } else {
-          cl.source.path = jc.contains("source") ? pathFromJson(jc["source"], base) : fs::path();
-          std::error_code ec;
-          if (!fs::exists(cl.source.path, ec)) warnings.push_back("missing media: " + cl.source.path.string());
-        }
-        cl.speed = makeFloatParam(c.newId(), "speed", "Speed", 1.f, 0.f, 4.f);
-        if (jc.contains("speed")) applyParam(jc["speed"], cl.speed);
-        cl.reverse = jc.value("reverse", false);
-        cl.playMode = static_cast<PlayMode>(std::clamp(jc.value("playMode", 0), 0, static_cast<int>(PlayMode::Count) - 1));
-        if (jc.contains("cues") && jc["cues"].is_array())
-          for (size_t q = 0; q < static_cast<size_t>(kCueSlots) && q < jc["cues"].size(); ++q) cl.cues[q] = jc["cues"][q].get<double>();
-        if (cl.source.kind == SourceKind::Generator) {
-          IsfMeta meta;
-          std::string err;
-          if (parseIsf(cl.source.path, meta, err)) cl.params = paramsFromIsf(meta, c);
-        }
-        applyParamsByName(jc.value("params", json::array()), cl.params, warnings, "clip '" + cl.name + "'");
-        effectsFromJson(jc.value("effects", json::array()), cl.effects, c, base, warnings);
-        l.clips[m] = std::move(cl);
-      }
+      for (size_t m = 0; m < clips.size() && m < l.clips.size(); ++m)
+        if (!clips[m].is_null()) l.clips[m] = clipFromJson(clips[m], c, base, warnings);
       c.layers.push_back(std::move(l));
     }
+    // Decks (older files have none: a single deck).
+    c.decks.clear();
+    const auto decks = j.value("decks", json::array());
+    c.activeDeck = std::clamp(j.value("activeDeck", 0), 0, std::max(0, static_cast<int>(decks.size()) - 1));
+    for (size_t d = 0; d < decks.size(); ++d) {
+      const json& jd = decks[d];
+      Deck dk{c.newId(), jd.value("name", "Deck " + std::to_string(d + 1)), {}, {}};
+      if (static_cast<int>(d) != c.activeDeck) {
+        for (auto& name : jd.value("columns", json::array())) dk.columns.push_back({c.newId(), name.get<std::string>()});
+        const auto layers = jd.value("layers", json::array());
+        for (size_t li = 0; li < layers.size() && li < c.layers.size(); ++li) {
+          std::vector<std::optional<Clip>> slots(dk.columns.size());
+          for (size_t m = 0; m < layers[li].size() && m < slots.size(); ++m)
+            if (!layers[li][m].is_null()) slots[m] = clipFromJson(layers[li][m], c, base, warnings);
+          dk.clips[c.layers[li].id] = std::move(slots);
+        }
+      }
+      c.decks.push_back(std::move(dk));
+    }
+    if (c.decks.empty()) { c.decks.push_back({c.newId(), "Deck 1", {}, {}}); c.activeDeck = 0; }
     if (j.contains("output")) {
       c.output = outputFromJson(j["output"]);
       for (auto& sc : c.output.screens) { sc.id = c.newId(); for (auto& sl : sc.slices) sl.id = c.newId(); }

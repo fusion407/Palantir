@@ -69,7 +69,11 @@ struct SetCrossfadeCurve { CrossfadeCurve curve; };
 struct GroupLayers { std::vector<int> layers; std::string name; };  // new group from layers
 struct SetLayerGroup { int layer; uint64_t group; };                // 0 = ungroup
 struct SetGroupBypass { uint64_t group; bool bypassed; };
-struct RemoveGroup { uint64_t group; };  // replaces the whole advanced-output setup; ids of 0 are assigned
+struct RemoveGroup { uint64_t group; };
+struct AddDeck { std::string name; };          // adds an empty deck (same column count) and switches to it
+struct SelectDeck { int deck; };               // playing clips keep playing (held) until replaced
+struct RenameDeck { int deck; std::string name; };
+struct RemoveDeck { int deck; };  // replaces the whole advanced-output setup; ids of 0 are assigned
 }  // namespace cmd
 
 using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLayer, cmd::ClearAll, cmd::SetBpm,
@@ -81,7 +85,8 @@ using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLay
                              cmd::SetQuantize, cmd::SetClipPlayMode, cmd::SetClipReverse, cmd::SetCue,
                              cmd::SetLayerTransition, cmd::SetAutopilot, cmd::SetOutput, cmd::SetLayerSolo,
                              cmd::SetLayerCrossfade, cmd::SetCrossfadeCurve, cmd::GroupLayers, cmd::SetLayerGroup,
-                             cmd::SetGroupBypass, cmd::RemoveGroup>;
+                             cmd::SetGroupBypass, cmd::RemoveGroup, cmd::AddDeck, cmd::SelectDeck,
+                             cmd::RenameDeck, cmd::RemoveDeck>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1
@@ -126,6 +131,7 @@ class Engine {
   bool startColumn(int column, double at);
   bool queueOrRun(int layer, int column);
   void runAutopilot(double now);
+  void switchDeck(int deck);
   int stepColumn(int delta) const;
   Param* findParamMut(uint64_t id);
   std::vector<Effect>* effectsOfMut(const Target& t);

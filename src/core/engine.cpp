@@ -76,11 +76,16 @@ void Engine::pushUndo(const std::string& key) {
 }
 
 void Engine::restoreKeepingPlayState(Composition from) {
-  struct Play { int col, prevCol; double trig, offset, prevTrig, prevOffset, transStart; };
+  struct Play { int col, prevCol; double trig, offset, prevTrig, prevOffset, transStart; std::optional<Clip> held; };
   std::map<uint64_t, Play> play;
-  for (auto& l : comp_.layers)
+  for (auto& l : comp_.layers) {
+    std::optional<Clip> held = l.held;
+    // A grid clip that is playing survives an undo that changes decks: hold it.
+    if (l.activeColumn >= 0 && l.activeColumn < static_cast<int>(l.clips.size()) && l.clips[static_cast<size_t>(l.activeColumn)])
+      held = *l.clips[static_cast<size_t>(l.activeColumn)];
     play[l.id] = {l.activeColumn, l.prevColumn, l.triggeredAt, l.startOffset, l.prevTriggeredAt, l.prevStartOffset,
-                  l.transitionStart};
+                  l.transitionStart, held};
+  }
   auto valid = [](const Layer& l, int col) {
     return col >= 0 && col < static_cast<int>(l.clips.size()) && l.clips[static_cast<size_t>(col)];
   };
@@ -91,11 +96,17 @@ void Engine::restoreKeepingPlayState(Composition from) {
       l.activeColumn = p.col; l.triggeredAt = p.trig; l.startOffset = p.offset;
       l.prevColumn = p.prevCol; l.prevTriggeredAt = p.prevTrig; l.prevStartOffset = p.prevOffset;
       l.transitionStart = p.transStart;
+      l.held = p.held;
+      // Same clip still at the same cell? Keep playing it from the grid; otherwise hold it.
+      if (l.activeColumn >= 0 && !(valid(l, l.activeColumn) && p.held && l.clips[static_cast<size_t>(l.activeColumn)]->id == p.held->id))
+        l.activeColumn = p.held ? kHeld : -1;
+      if (l.activeColumn >= 0) l.held.reset();
     } else {
       l.activeColumn = l.prevColumn = -1;
     }
     // A restored grid may no longer have a clip where something is playing.
-    if (!valid(l, l.activeColumn)) l.activeColumn = -1;
+    if (l.activeColumn != kHeld && !valid(l, l.activeColumn)) l.activeColumn = -1;
+    if (l.activeColumn == kHeld && !l.held) l.activeColumn = -1;
     if (!valid(l, l.prevColumn)) l.prevColumn = -1;
   }
   comp_ = std::move(from);
@@ -142,7 +153,42 @@ bool Engine::startClip(int layer, int column, double at, double offset) {
   l.activeColumn = column;
   l.triggeredAt = at;
   l.startOffset = offset;
+  l.held.reset();
   return true;
+}
+
+void Engine::switchDeck(int deck) {
+  auto& c = comp_;
+  if (deck == c.activeDeck || deck < 0 || deck >= static_cast<int>(c.decks.size())) return;
+  // Stash the active deck's grid.
+  Deck& from = c.decks[static_cast<size_t>(c.activeDeck)];
+  from.columns = c.columns;
+  from.clips.clear();
+  for (auto& l : c.layers) {
+    from.clips[l.id] = l.clips;
+    // Keep what is playing: it becomes a held clip until the layer is retriggered or cleared.
+    if (l.activeColumn >= 0 && l.activeColumn < static_cast<int>(l.clips.size()) && l.clips[static_cast<size_t>(l.activeColumn)]) {
+      l.held = *l.clips[static_cast<size_t>(l.activeColumn)];
+      l.activeColumn = kHeld;
+    }
+    l.prevColumn = -1;
+    l.transitionStart = -1;
+  }
+  // Load the target deck's grid.
+  Deck& to = c.decks[static_cast<size_t>(deck)];
+  c.columns = to.columns.empty() ? c.columns : to.columns;
+  if (to.columns.empty())  // never used: same number of fresh columns
+    for (auto& col : c.columns) col = {c.newId(), col.name};
+  for (auto& l : c.layers) {
+    auto it = to.clips.find(l.id);
+    l.clips = it != to.clips.end() ? it->second : std::vector<std::optional<Clip>>{};
+    l.clips.resize(c.columns.size());
+  }
+  to.columns.clear();
+  to.clips.clear();
+  c.activeDeck = deck;
+  pending_.clear();
+  lastColumn_ = -1;
 }
 
 int Engine::stepColumn(int delta) const {
@@ -187,7 +233,7 @@ bool Engine::startColumn(int column, double at) {
   // Arena-style: layers with a clip in this column start it; empty cells stop the layer.
   for (int i = 0; i < static_cast<int>(comp_.layers.size()); ++i) {
     if (comp_.clipAt(i, column)) startClip(i, column, at);
-    else comp_.layers[static_cast<size_t>(i)].activeColumn = -1;
+    else { comp_.layers[static_cast<size_t>(i)].activeColumn = -1; comp_.layers[static_cast<size_t>(i)].held.reset(); }
   }
   return true;
 }
@@ -235,11 +281,12 @@ bool Engine::apply(const Command& command) {
           [&](const cmd::ClearLayer& t) {
             if (!validLayer(c, t.layer)) return false;
             c.layers[static_cast<size_t>(t.layer)].activeColumn = -1;
+            c.layers[static_cast<size_t>(t.layer)].held.reset();
             std::erase_if(pending_, [&](const PendingTrigger& p) { return p.layer == t.layer; });
             return true;
           },
           [&](const cmd::ClearAll&) {
-            for (auto& l : c.layers) l.activeColumn = -1;
+            for (auto& l : c.layers) { l.activeColumn = -1; l.held.reset(); }
             pending_.clear();
             return true;
           },
@@ -487,6 +534,34 @@ bool Engine::apply(const Command& command) {
             pushUndo("");
             for (auto& l : c.layers) if (l.group == r.group) l.group = 0;
             c.groups.erase(it);
+            return true;
+          },
+          [&](const cmd::AddDeck& d) {
+            pushUndo("");
+            Deck deck{c.newId(), d.name.empty() ? "Deck " + std::to_string(c.decks.size() + 1) : d.name, {}, {}};
+            c.decks.push_back(std::move(deck));
+            switchDeck(static_cast<int>(c.decks.size()) - 1);
+            return true;
+          },
+          [&](const cmd::SelectDeck& s) {
+            if (s.deck < 0 || s.deck >= static_cast<int>(c.decks.size())) return false;
+            if (s.deck == c.activeDeck) return true;
+            pushUndo("");
+            switchDeck(s.deck);
+            return true;
+          },
+          [&](const cmd::RenameDeck& r) {
+            if (r.deck < 0 || r.deck >= static_cast<int>(c.decks.size()) || r.name.empty()) return false;
+            pushUndo("");
+            c.decks[static_cast<size_t>(r.deck)].name = r.name;
+            return true;
+          },
+          [&](const cmd::RemoveDeck& r) {
+            if (r.deck < 0 || r.deck >= static_cast<int>(c.decks.size()) || c.decks.size() < 2) return false;
+            pushUndo("");
+            if (r.deck == c.activeDeck) switchDeck(r.deck == 0 ? 1 : r.deck - 1);
+            c.decks.erase(c.decks.begin() + r.deck);
+            if (c.activeDeck > r.deck) --c.activeDeck;
             return true;
           },
           [&](const cmd::SetAutopilot& a) {

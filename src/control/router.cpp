@@ -109,6 +109,7 @@ bool Router::fire(const Mapping& m, const Event& e, const Engine& engine, std::v
     case ActionKind::Resync: out.push_back(cmd::Resync{}); break;
     case ActionKind::NextColumn: out.push_back(cmd::NextColumn{}); break;
     case ActionKind::PrevColumn: out.push_back(cmd::PrevColumn{}); break;
+    case ActionKind::SelectDeck: out.push_back(cmd::SelectDeck{a.column}); break;
     default: break;
   }
   return true;
@@ -130,6 +131,11 @@ bool Router::handleBuiltinOsc(const Event& e, const Engine& engine, std::vector<
     const int c = toIndex(parts[1]);
     if (c >= 0 && press) out.push_back(cmd::TriggerColumn{c});
     return c >= 0;
+  }
+  if (parts.size() == 3 && parts[0] == "decks" && parts[2] == "select") {
+    const int d = toIndex(parts[1]);
+    if (d >= 0 && press) out.push_back(cmd::SelectDeck{d});
+    return d >= 0;
   }
   if (parts.size() == 3 && parts[0] == "layers" && parts[2] == "clear") {
     const int l = toIndex(parts[1]);
@@ -191,8 +197,11 @@ void Router::midiFeedback(const Engine& engine, std::vector<MidiMessage>& out) {
         break;
       case ActionKind::ClearLayer:
         vel = a.layer >= 0 && a.layer < static_cast<int>(comp.layers.size()) &&
-                      comp.layers[static_cast<size_t>(a.layer)].activeColumn >= 0
+                      comp.layers[static_cast<size_t>(a.layer)].activeColumn != -1
                   ? fb.playing : fb.empty;
+        break;
+      case ActionKind::SelectDeck:
+        vel = a.column == comp.activeDeck ? fb.playing : a.column < static_cast<int>(comp.decks.size()) ? fb.loaded : fb.empty;
         break;
       case ActionKind::TapTempo:
         vel = std::fmod(engine.beats(), 1.0) < 0.15 ? fb.playing : fb.empty;  // flashes on the beat

@@ -21,7 +21,7 @@ struct Binding {
   bool operator==(const Binding&) const = default;
 };
 
-enum class ActionKind { Param, TriggerClip, TriggerColumn, ClearLayer, ClearAll, TapTempo, Resync, NextColumn, PrevColumn };
+enum class ActionKind { Param, TriggerClip, TriggerColumn, ClearLayer, ClearAll, TapTempo, Resync, NextColumn, PrevColumn, SelectDeck };
 
 struct Action {
   ActionKind kind = ActionKind::TriggerClip;

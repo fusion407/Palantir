@@ -481,9 +481,8 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
   for (size_t layerIndex = 0; layerIndex < comp.layers.size(); ++layerIndex) {
     const auto& layer = comp.layers[layerIndex];
     const float opacity = core::evaluate1(layer.opacity, mod_) * core::layerVisibility(comp, layer, mod_);
-    if (layer.activeColumn < 0 || opacity <= 0.f) continue;
-    const auto& slot = layer.clips[static_cast<size_t>(layer.activeColumn)];
-    if (!slot) continue;
+    const core::Clip* slot = comp.playingClip(layer);
+    if (!slot || opacity <= 0.f) continue;
     const double pos = advance(*slot, layer.triggeredAt, layer.startOffset, now);
     layerPlayhead_[layer.id] = pos;
     const core::Clip* prev = nullptr;
@@ -588,6 +587,7 @@ void Compositor::collect(const core::Composition& comp) {
     markFx(l.effects);
     for (auto& c : l.clips)
       if (c) { liveClips[c->id] = true; markFx(c->effects); }
+    if (l.held) { liveClips[l.held->id] = true; markFx(l.held->effects); }
   }
   for (auto it = clips_.begin(); it != clips_.end();) {
     if (liveClips.count(it->first)) { ++it; continue; }

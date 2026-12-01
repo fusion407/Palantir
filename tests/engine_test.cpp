@@ -45,7 +45,9 @@ TEST(undo_of_assign_stops_layer_playing_that_clip) {
   e.apply(cmd::TriggerClip{0, 0});
   CHECK(e.undo());
   CHECK(!e.composition().clipAt(0, 0));
-  CHECK(e.composition().layers[0].activeColumn == -1);
+  // Undo never stops a playing clip mid-show: it keeps playing as a held clip.
+  CHECK(e.composition().layers[0].activeColumn == kHeld);
+  CHECK(e.composition().playingClip(e.composition().layers[0]) != nullptr);
 }
 
 TEST(opacity_drag_coalesces_into_one_undo_step) {

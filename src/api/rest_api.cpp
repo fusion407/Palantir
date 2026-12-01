@@ -130,6 +130,9 @@ json stateObject(const Engine& engine, const std::string& file) {
   j["lastColumn"] = engine.lastColumn() >= 0 ? json(engine.lastColumn() + 1) : json(nullptr);
   j["columns"] = json::array();
   for (size_t i = 0; i < c.columns.size(); ++i) j["columns"].push_back({{"index", i + 1}, {"name", c.columns[i].name}});
+  j["activeDeck"] = c.activeDeck + 1;
+  j["decks"] = json::array();
+  for (size_t d = 0; d < c.decks.size(); ++d) j["decks"].push_back({{"index", d + 1}, {"name", c.decks[d].name}, {"active", static_cast<int>(d) == c.activeDeck}});
   j["layers"] = json::array();
   for (size_t n = 0; n < c.layers.size(); ++n) {
     const Layer& l = c.layers[n];
@@ -145,6 +148,7 @@ json stateObject(const Engine& engine, const std::string& file) {
                {"autopilot", {{"mode", kAutopilot[static_cast<int>(l.autopilot.mode)]}, {"amount", l.autopilot.amount},
                               {"unit", l.autopilot.inBeats ? "beats" : "seconds"}}},
                {"activeColumn", l.activeColumn >= 0 ? json(l.activeColumn + 1) : json(nullptr)},
+               {"holding", l.activeColumn == kHeld && l.held ? json(l.held->name) : json(nullptr)},
                {"effects", effectsJson(l.effects, idx)}};
     jl["clips"] = json::array();
     for (size_t m = 0; m < l.clips.size(); ++m) {
@@ -458,6 +462,19 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
       }
     }
 
+    // --- decks ---
+    if (p[0] == "decks") {
+      if (p.size() == 1 && m == "POST") {
+        ctx.apply(cmd::AddDeck{parseBody(req).value("name", "")});
+        return HttpResponse::json(201, json{{"deck", ctx.engine->composition().activeDeck + 1}}.dump());
+      }
+      const int d = p.size() >= 2 ? toIndex(p[1]) : -1;
+      if (d < 0 || d >= static_cast<int>(comp.decks.size())) return notFound("no such deck");
+      if (p.size() == 3 && p[2] == "select" && m == "POST") { ctx.apply(cmd::SelectDeck{d}); return ok(); }
+      if (p.size() == 2 && m == "PUT") return ctx.apply(cmd::RenameDeck{d, parseBody(req).value("name", "")}) ? ok() : bad("body needs \"name\"");
+      if (p.size() == 2 && m == "DELETE") return ctx.apply(cmd::RemoveDeck{d}) ? ok() : bad("cannot remove the last deck");
+    }
+
     // --- layer groups ---
     if (p[0] == "groups") {
       if (p.size() == 1 && m == "POST") {
@@ -530,6 +547,10 @@ std::string openApiJson() {
       {"post", "/columns/{m}/trigger", "Trigger every clip in column m (respects launch quantize).", nullptr},
       {"post", "/layers", "Add a layer.", nullptr},
       {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"solo":false,"crossfade":"a|b|none","group":1,"transition":0.5,"autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
+      {"post", "/decks", "Add a deck (a separate set of columns and clips) and switch to it.", R"({"name":"Chorus"})"},
+      {"post", "/decks/{n}/select", "Switch deck; playing clips keep playing until replaced.", nullptr},
+      {"put", "/decks/{n}", "Rename a deck.", R"({"name":"Drop"})"},
+      {"delete", "/decks/{n}", "Remove a deck (not the last one).", nullptr},
       {"post", "/groups", "Group layers; group opacity is the parameter groups/N/opacity.", R"({"layers":[1,2],"name":"Backgrounds"})"},
       {"put", "/groups/{n}", "Bypass a group.", R"({"bypassed":true})"},
       {"delete", "/groups/{n}", "Ungroup.", nullptr},

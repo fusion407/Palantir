@@ -156,20 +156,29 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - A REST-driven crossfader sweep on the running app goes from layer A only, to a mix, to layer B only.
 - ⏳ MIDI clock hasn't been tried with real hardware: there are no MIDI input ports on the dev machine.
 
+### M7b — ✅ done 2026-12-01
+- ✅ Decks: separate column and clip grids that share the composition's layers.
+  - Deck tabs above the grid, with right-click to rename or remove. The `select-deck` mapping action works from MIDI.
+  - Over OSC: `/palantir/decks/N/select`. Over REST: `/api/v1/decks…`.
+- ✅ Clips keep playing across a deck switch and across undo. They become *held* (shown as `>` on the layer) until the layer is retriggered or cleared. This keeps the "undo never stops a clip mid-show" rule.
+- ✅ Decks are saved in `.palantir` files. The active deck stays in the original fields, so older files still open.
+- ✅ Verified:
+  - 66 unit tests.
+  - On the running app, switching to an empty deck kept all three layers playing, and the output stayed live.
+
 ### Still open
 | Item | Status |
 |---|---|
 | **Ableton Link** | Needs a decision: the SDK is GPLv2 unless licensed commercially (see architecture §7). |
 | **ML effects** (ONNX Runtime + DirectML; depth, person segmentation) | Needs approval to download ONNX Runtime binaries and model weights, and a check of each model's licence. |
 | **NDI** in/out | Needs the NDI SDK, whose licence you have to accept. |
-| **Decks** (multiple clip grids per composition) | Not started. Can be done without any decision. |
 | **LTC / SMPTE timecode in** | Not started. libltc is LGPL, which is fine for dynamic linking. |
 | **Node-graph editor** for user-built effects (Wire-equivalent) | Not started. A large project of its own. |
 | **Capture cards** (DeckLink) and **DJ-deck sync** (TCNet / StageLinQ) | Not started. Need vendor SDKs or protocol licences. |
 
 ## Immediate next steps
 1. Decide on Ableton Link (GPL vs. commercial licence), ML model downloads, and the NDI SDK licence.
-2. Decks, then LTC timecode.
+2. LTC timecode in.
 3. Try MIDI control and clock on a real controller (APC mini-style template included).
 2. Scaffold M0 in this repo.
 3. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.

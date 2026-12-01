@@ -73,6 +73,12 @@ const LayerGroup* Composition::groupById(uint64_t id) const {
   return nullptr;
 }
 
+const Clip* Composition::playingClip(const Layer& l) const {
+  if (l.activeColumn == kHeld) return l.held ? &*l.held : nullptr;
+  if (l.activeColumn < 0 || l.activeColumn >= static_cast<int>(l.clips.size())) return nullptr;
+  return l.clips[static_cast<size_t>(l.activeColumn)] ? &*l.clips[static_cast<size_t>(l.activeColumn)] : nullptr;
+}
+
 bool Composition::anySolo() const {
   for (auto& l : layers) if (l.solo) return true;
   return false;
@@ -164,6 +170,7 @@ Composition makeDefaultComposition(int layers, int columns) {
   Composition c;
   c.master = makeFloatParam(c.newId(), "master", "Master", 1.f, 0.f, 1.f);
   c.crossfader = makeFloatParam(c.newId(), "crossfader", "Crossfader", 0.5f, 0.f, 1.f);
+  c.decks.push_back({c.newId(), "Deck 1", {}, {}});
   for (int i = 0; i < columns; ++i) c.columns.push_back({c.newId(), "Column " + std::to_string(i + 1)});
   for (int i = 0; i < layers; ++i)
     c.layers.push_back(makeLayer(c, "Layer " + std::to_string(i + 1), static_cast<size_t>(columns)));

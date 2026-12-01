@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -91,7 +92,8 @@ struct Layer {
   float transitionSeconds = 0.f;           // crossfade when switching clips (0 = cut)
   Autopilot autopilot;
   // --- play state (not undone) ---
-  int activeColumn = -1;                   // -1 = nothing playing
+  int activeColumn = -1;                   // -1 = nothing playing, kHeld = `held` keeps playing
+  std::optional<Clip> held;                // clip from another deck that is still playing
   double triggeredAt = 0;                  // engine time when the active clip started
   double startOffset = 0;                  // playhead (s) at triggeredAt, e.g. a cue point
   int prevColumn = -1;                     // clip fading out during a transition
@@ -112,6 +114,18 @@ struct Column {
   std::string name;
 };
 
+constexpr int kHeld = -2;  // Layer::activeColumn value: playing a clip held over from another deck
+
+// A deck is a separate set of columns and clips sharing the same layers.
+// The active deck's content lives in Composition::columns / Layer::clips;
+// inactive decks keep theirs here (keyed by layer id).
+struct Deck {
+  uint64_t id = 0;
+  std::string name;
+  std::vector<Column> columns;
+  std::map<uint64_t, std::vector<std::optional<Clip>>> clips;
+};
+
 struct Composition {
   std::string name = "Untitled";
   int width = 1920, height = 1080;
@@ -119,6 +133,8 @@ struct Composition {
   Param crossfader;  // 0 = side A, 1 = side B
   CrossfadeCurve crossfadeCurve = CrossfadeCurve::ConstantPower;
   std::vector<LayerGroup> groups;
+  std::vector<Deck> decks;  // at least one; decks[activeDeck] holds only its name while active
+  int activeDeck = 0;
   Quantize quantize = Quantize::Off;
   std::vector<Layer> layers;  // index 0 = bottom layer
   std::vector<Column> columns;
@@ -128,6 +144,8 @@ struct Composition {
 
   uint64_t newId() { return nextId++; }
   const LayerGroup* groupById(uint64_t id) const;
+  // The clip a layer is showing (grid clip, or a held clip from another deck).
+  const Clip* playingClip(const Layer& l) const;
   bool anySolo() const;
   const Clip* clipAt(int layer, int column) const;
   Clip* clipAt(int layer, int column);

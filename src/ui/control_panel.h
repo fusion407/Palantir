@@ -119,6 +119,7 @@ class ControlPanel {
   control::Router* router_ = nullptr;
   std::map<uint64_t, std::string> paths_;  // param id -> address, refreshed each frame
   char presetName_[64] = "my-controller";
+  char deckName_[64] = "";
   // Advanced output editor state.
   core::OutputSetup edit_;
   bool editing_ = false;
