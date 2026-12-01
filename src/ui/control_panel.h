@@ -63,6 +63,7 @@ struct AppState {
   std::string fileLabel = "Untitled";  // shown in the toolbar
   bool dirty = false;
   std::string fileStatus;
+  std::string perfReport;  // per-stage timing and movie decode health, refreshed every second
   // Recording.
   bool recordToggle = false;
   bool recording = false;

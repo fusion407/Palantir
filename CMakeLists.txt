@@ -170,6 +170,7 @@ add_library(palantir_core STATIC
   src/render/isf.cpp
   src/render/compositor.cpp
   src/render/graph_renderer.cpp
+  src/render/frame_timer.cpp
   src/sync/link_sync.cpp
   src/ml/model_runner.cpp)
 target_include_directories(palantir_core PUBLIC src ${stb_SOURCE_DIR})

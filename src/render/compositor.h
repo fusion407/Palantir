@@ -19,6 +19,7 @@
 #include "media/hap_player.h"
 #include "render/gl.h"
 #include "render/ffgl_host.h"
+#include "render/frame_timer.h"
 #include "render/graph_renderer.h"
 #include "render/isf.h"
 #include "video/camera_io.h"
@@ -70,6 +71,12 @@ class Compositor {
   // Drops clips and effects that failed to load, so they load again next frame
   // (after missing media reappears or is relinked).
   void retryFailed();
+  // Per-stage CPU/GPU timing (the app also times its UI and present with it).
+  FrameTimer& timer() { return timer_; }
+  // Movie frames drawn since the last call: on time (the frame the playhead asked
+  // for) or late (an older frame, because decoding had not caught up).
+  struct MovieStats { uint64_t onTime = 0, late = 0; };
+  MovieStats takeMovieStats() { MovieStats m = movieStats_; movieStats_ = {}; return m; }
 
   // Draws `tex` to the currently bound framebuffer as a fullscreen triangle.
   // `vao` must belong to the current context (VAOs are not shared).
@@ -106,6 +113,9 @@ class Compositor {
     std::string error;
     bool failed = false;
     core::ClipSource source;  // what this was loaded from: a different path reloads it
+    size_t shownFrame = SIZE_MAX;  // movie frame in hapTex
+    int lastPlayed = 0;            // frameIndex_ when last drawn for playback (not as a thumbnail)
+    bool trimmed = true;           // decoded-frame cache released
   };
   struct EffectRes {
     std::unique_ptr<isf::Shader> isf;
@@ -124,10 +134,12 @@ class Compositor {
   bool renderClip(const core::Clip& clip, ClipRes& r, double position, const RenderTarget& target);
   // Integrates a clip's playhead for one play-through (clip id + trigger time) by speed × dt.
   double advance(const core::Clip& clip, double triggeredAt, double startOffset, double now);
+  FrameTimer timer_;
+  MovieStats movieStats_;
   std::optional<double> tcSeconds_;  // incoming timecode (seconds), for clips that chase it
   double tcFps_ = 30;
   void mixInto(GLuint dry, GLuint wet, float amount, const RenderTarget& target);
-  void pumpMovie(ClipRes& r, size_t frame);
+  void pumpMovie(ClipRes& r, size_t frame, bool readAhead);
   // Runs `chain` on rts[cur]; returns the index of the target holding the result.
   int applyChain(const std::vector<core::Effect>& chain, RenderTarget* rts[3], int cur, double now);
   void drawFullscreen();

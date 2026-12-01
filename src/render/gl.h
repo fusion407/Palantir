@@ -67,6 +67,9 @@ constexpr GLenum GL_CONDITION_SATISFIED = 0x911C;
 constexpr GLenum GL_READ_FRAMEBUFFER = 0x8CA8;
 constexpr GLenum GL_DRAW_FRAMEBUFFER = 0x8CA9;
 constexpr GLenum GL_NEAREST = 0x2600;
+constexpr GLenum GL_TIMESTAMP = 0x8E28;
+constexpr GLenum GL_QUERY_RESULT = 0x8866;
+constexpr GLenum GL_QUERY_RESULT_AVAILABLE = 0x8867;
 constexpr GLenum GL_RED = 0x1903;
 
 // name, return type, params
@@ -130,7 +133,12 @@ constexpr GLenum GL_RED = 0x1903;
   X(glFenceSync, GLsync, (GLenum, GLbitfield))                                     \
   X(glClientWaitSync, GLenum, (GLsync, GLbitfield, GLuint64))                      \
   X(glDeleteSync, void, (GLsync))                                                  \
-  X(glBlitFramebuffer, void, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum))
+  X(glBlitFramebuffer, void, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum)) \
+  X(glGenQueries, void, (GLsizei, GLuint*))                                        \
+  X(glDeleteQueries, void, (GLsizei, const GLuint*))                               \
+  X(glQueryCounter, void, (GLuint, GLenum))                                        \
+  X(glGetQueryObjectiv, void, (GLuint, GLenum, GLint*))                            \
+  X(glGetQueryObjectui64v, void, (GLuint, GLenum, GLuint64*))
 
 namespace gl {
 #define PALANTIR_GL_DECLARE(name, ret, params) extern ret(PALANTIR_GLAPI* name) params;

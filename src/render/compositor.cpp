@@ -292,6 +292,7 @@ void Compositor::shutdown() {
   for (auto& [id, e] : effects_) { isf::destroyState(e.pass); if (e.isf) isf::destroy(*e.isf); }
   effects_.clear();
   destroyGraphPrograms();
+  timer_.destroy();
   for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_, &ledRT_}) t->destroy();
   for (auto& t : screens_) t.destroy();
   for (auto& [i, t] : layerOut_) t.destroy();
@@ -383,7 +384,7 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
         gl::glCompressedTexImage2D(GL_TEXTURE_2D, 0, info.alphaGlFormat, r.texW, r.texH, 0,
                                    static_cast<GLsizei>(info.alphaBytes), nullptr);
       }
-      r.hap->request(0);
+      r.hap->request(0, false);
     }
   }
   if (r.failed) std::fprintf(stderr, "[clip] %s: %s\n", clip.source.path.filename().string().c_str(), r.error.c_str());
@@ -413,11 +414,12 @@ Compositor::EffectRes& Compositor::resFor(const core::Effect& fx) {
   return r;
 }
 
-void Compositor::pumpMovie(ClipRes& r, size_t frame) {
-  r.hap->request(frame);
+void Compositor::pumpMovie(ClipRes& r, size_t frame, bool readAhead) {
+  r.hap->request(frame, readAhead);
   size_t got = 0;
   const auto& info = r.hap->info();
   if (r.hap->takeReady(r.dxt, got) && r.dxt.size() >= info.bytesPerFrame + info.alphaBytes) {
+    r.shownFrame = got;
     gl::glBindTexture(GL_TEXTURE_2D, r.hapTex);
     gl::glCompressedTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, r.texW, r.texH, info.glFormat,
                                   static_cast<GLsizei>(info.bytesPerFrame), r.dxt.data());
@@ -553,8 +555,12 @@ bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position,
   }
   if (r.hap) {
     const auto& info = r.hap->info();
-    pumpMovie(r, core::movieFrame(clip.playMode, position, info.frames, info.fps, mod_.beats));
+    const size_t want = core::movieFrame(clip.playMode, position, info.frames, info.fps, mod_.beats);
+    const bool playback = &target != &r.thumb;
+    if (playback) { r.lastPlayed = frameIndex_; r.trimmed = false; }
+    pumpMovie(r, want, playback);
     if (!r.hasFrame) return false;
+    if (&target != &r.thumb) ++(r.shownFrame == want ? movieStats_.onTime : movieStats_.late);
     bindTarget(target);
     gl::glUseProgram(movieProg_);
     gl::glActiveTexture(GL_TEXTURE0);
@@ -650,9 +656,13 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
       if (t < 1.f) prev = layer.clips[static_cast<size_t>(layer.prevColumn)] ? &*layer.clips[static_cast<size_t>(layer.prevColumn)] : nullptr;
     }
     clearTarget(scratch_);
-    if (!renderClip(*slot, resFor(*slot), pos, scratch_) && !prev) continue;
+    timer_.begin(FrameTimer::Clips);
+    const bool drew = renderClip(*slot, resFor(*slot), pos, scratch_);
+    timer_.end(FrameTimer::Clips);
+    if (!drew && !prev) continue;
 
     RenderTarget* pool[3] = {&scratch_, &fxA_, &fxB_};
+    timer_.begin(FrameTimer::LayerEffects);
     int cur = applyChain(slot->effects, pool, 0, now);
     if (prev) {
       // Crossfade: keep the incoming clip in trans_, render the outgoing clip, then mix.
@@ -667,7 +677,9 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
     }
     cur = applyChain(layer.effects, pool, cur, now);
     if (routed_[layerIndex]) mixInto(pool[cur]->tex, pool[cur]->tex, 0.f, layerOut_[static_cast<int>(layerIndex)]);
+    timer_.end(FrameTimer::LayerEffects);
 
+    timer_.begin(FrameTimer::Blend);
     bindTarget(*dst);
     gl::glUseProgram(blendProg_);
     gl::glActiveTexture(GL_TEXTURE0);
@@ -681,9 +693,11 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
     drawFullscreen();
     gl::glActiveTexture(GL_TEXTURE0);
     std::swap(src, dst);
+    timer_.end(FrameTimer::Blend);
   }
 
   // Composition effects run on the flattened layer stack.
+  timer_.begin(FrameTimer::CompEffects);
   RenderTarget* pool[3] = {src, dst, &fxA_};
   RenderTarget* result = pool[applyChain(comp.effects, pool, 0, now)];
 
@@ -695,6 +709,10 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
   gl::glUniform1f(gl::glGetUniformLocation(masterProg_, "master"), core::evaluate1(comp.master, mod_));
   drawFullscreen();
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  timer_.end(FrameTimer::CompEffects);
+  // Movies not drawn for ~2 s give back their read-ahead frames (about 12 MB each at 1080p).
+  for (auto& [id, r] : clips_)
+    if (r.hap && !r.trimmed && frameIndex_ - r.lastPlayed > 240) { r.hap->trim(); r.trimmed = true; }
   ++frameIndex_;
   lastNow_ = now;
   // Forget playheads of play-throughs that did not render this frame.
@@ -865,6 +883,8 @@ void Compositor::drawSlice(const core::Slice& sl, GLuint source, bool straightAl
 }
 
 void Compositor::renderOutputs(const core::Composition& comp) {
+  timer_.begin(FrameTimer::Outputs);
+  struct EndOutputs { FrameTimer& t; ~EndOutputs() { t.end(FrameTimer::Outputs); } } endOutputs{timer_};
   const auto& screens = comp.output.screens;
   while (screens_.size() > screens.size()) { screens_.back().destroy(); screens_.pop_back(); }
   screens_.resize(screens.size());

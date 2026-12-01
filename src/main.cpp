@@ -814,6 +814,9 @@ int main(int argc, char** argv) {
       broadcastRevision = ~0ull;  // send a full state to the next client
     }
 
+    render::FrameTimer& timer = compositor.timer();
+    timer.beginFrame();
+    timer.begin(render::FrameTimer::Ui);
     panel.draw(engine, compositor, app, fps, commands);
     if (!app.editGraph.empty()) {
       std::string gerr;
@@ -822,6 +825,7 @@ int main(int argc, char** argv) {
     }
     graphEditor->draw(app.mod, compositor.finalTexture());
     app.graphEditorFocused = graphEditor->focused();
+    timer.end(render::FrameTimer::Ui);
     if (!g_dropped.empty()) { panel.onFilesDropped(g_dropped, engine.composition(), commands); g_dropped.clear(); }
     for (auto& c : commands) engine.apply(c);
     if (app.undoRequested) engine.undo();
@@ -1001,6 +1005,7 @@ int main(int argc, char** argv) {
       });
     }
 
+    timer.begin(render::FrameTimer::Ui);
     ImGui::Render();
     int cw, ch;
     glfwGetFramebufferSize(control, &cw, &ch);
@@ -1016,9 +1021,11 @@ int main(int argc, char** argv) {
       std::printf("[capture-ui] %s\n", writePPM(opt.captureUi, rgb, cw, ch) ? "ok" : "FAILED");
     }
     glfwSwapBuffers(control);
+    timer.end(render::FrameTimer::Ui);
 
     // ---- output windows ------------------------------------------------------
     // No screens: the output window shows the composition. With screens: window i shows screen i.
+    timer.begin(render::FrameTimer::Present, false);  // other GL contexts: CPU time only
     const auto& screens = engine.composition().output.screens;
     const size_t extra = screens.size() > 1 ? screens.size() - 1 : 0;
     while (screenWindows.size() > extra) {
@@ -1075,11 +1082,38 @@ int main(int argc, char** argv) {
       }
     }
     glfwMakeContextCurrent(control);
+    timer.end(render::FrameTimer::Present, false);
 
     ++fpsFrames;
     if (now - fpsTimer >= 1.0) {
       fps = fpsFrames / (now - fpsTimer);
-      if (opt.frames > 0) std::printf("[fps] %.1f\n", fps);
+      // Where the time goes (per stage, CPU / GPU ms per frame) and whether movies keep up.
+      {
+        const auto dec = media::HapPlayer::takeDecodeStats();
+        const auto mv = compositor.takeMovieStats();
+        const uint64_t drawn = mv.onTime + mv.late;
+        const double latePct = drawn ? 100.0 * static_cast<double>(mv.late) / static_cast<double>(drawn) : 0.0;
+        char line[160];
+        std::string report;
+        std::snprintf(line, sizeof line, "Frame %.2f ms (%.0f fps)\n\nStage            CPU ms   GPU ms\n", timer.frameMs(), fps);
+        report += line;
+        for (auto& row : timer.report()) {
+          std::snprintf(line, sizeof line, "%-15s %7.2f  %7.2f\n", row.name, row.cpuMs, row.gpuMs);
+          report += line;
+        }
+        std::snprintf(line, sizeof line, "\nMovies: %llu frames decoded/s (read %.2f + decode %.2f ms each)\n%.0f%% of movie frames shown late",
+                      static_cast<unsigned long long>(dec.frames), dec.readMs, dec.decodeMs, latePct);
+        report += line;
+        app.perfReport = report;
+        if (opt.frames > 0) {
+          std::printf("[fps] %.1f\n", fps);
+          std::printf("[perf] frame %.2f ms |", timer.frameMs());
+          for (auto& row : timer.report()) std::printf(" %s %.2f/%.2f", row.name, row.cpuMs, row.gpuMs);
+          std::printf(" | hap: %llu decoded/s, read %.2f ms, decode %.2f ms, %llu/%llu drawn late (%.0f%%)\n",
+                      static_cast<unsigned long long>(dec.frames), dec.readMs, dec.decodeMs,
+                      static_cast<unsigned long long>(mv.late), static_cast<unsigned long long>(drawn), latePct);
+        }
+      }
       fpsTimer = now;
       fpsFrames = 0;
     }

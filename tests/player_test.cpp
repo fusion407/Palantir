@@ -103,3 +103,76 @@ TEST(decode_pool_serves_many_players) {
   }
   fs::remove(p);
 }
+
+// M16: read-ahead. After a frame is shown, the next ones in the direction of
+// play are decoded in the background, so asking for them is answered at once.
+TEST(player_reads_ahead_in_the_direction_of_play) {
+  std::vector<std::vector<unsigned char>> alpha;
+  const fs::path p = writeHapM("palantir_test_readahead.mov", 8, alpha);
+  {
+    HapPlayer player;
+    std::string err;
+    CHECK(player.open(p, err));
+    std::vector<uint8_t> buf;
+    size_t got = 0;
+    // Forward: 2, then 3 establishes the direction; 4 and 5 get decoded ahead.
+    player.request(2);
+    CHECK(waitFrame(player, 2, buf));
+    player.request(3);
+    CHECK(waitFrame(player, 3, buf));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // let the read-ahead finish
+    player.request(4);
+    CHECK(player.takeReady(buf, got) && got == 4);  // immediately: no waiting
+    player.request(5);
+    CHECK(player.takeReady(buf, got) && got == 5);
+    // Wrapping at the end of a loop: 7 -> 0 is "forward".
+    player.request(6);
+    CHECK(waitFrame(player, 6, buf));
+    player.request(7);
+    CHECK(waitFrame(player, 7, buf));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    player.request(0);
+    CHECK(player.takeReady(buf, got) && got == 0);
+    // Backwards (reverse playback): 5, 4 -> 3 and 2 are decoded ahead.
+    player.request(5);
+    CHECK(waitFrame(player, 5, buf));
+    player.request(4);
+    CHECK(waitFrame(player, 4, buf));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    player.request(3);
+    CHECK(player.takeReady(buf, got) && got == 3);
+    // A frame ahead of the playhead is never shown early: going back to 4 after 3
+    // shows 4 (cached) rather than anything newer.
+    player.request(4);
+    CHECK(waitFrame(player, 4, buf));
+  }
+  fs::remove(p);
+}
+
+TEST(player_without_read_ahead_and_trim) {
+  std::vector<std::vector<unsigned char>> alpha;
+  const fs::path p = writeHapM("palantir_test_trim.mov", 8, alpha);
+  {
+    HapPlayer player;
+    std::string err;
+    CHECK(player.open(p, err));
+    std::vector<uint8_t> buf;
+    size_t got = 0;
+    // A thumbnail-style request decodes only that frame (playback would decode 1 + 4 ahead).
+    HapPlayer::takeDecodeStats();  // reset the counters
+    player.request(0, false);
+    CHECK(waitFrame(player, 0, buf));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(HapPlayer::takeDecodeStats().frames == 1);
+    player.request(1);  // playback: 1 plus four ahead
+    CHECK(waitFrame(player, 1, buf));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(HapPlayer::takeDecodeStats().frames == 5);
+    CHECK(!player.takeReady(buf, got));  // nothing newer than what is shown
+    // After trim, playback starts cold but still works.
+    player.trim();
+    player.request(2);
+    CHECK(waitFrame(player, 2, buf));
+  }
+  fs::remove(p);
+}

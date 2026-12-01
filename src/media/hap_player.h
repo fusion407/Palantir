@@ -38,13 +38,20 @@ class HapPlayer {
   bool open(const std::filesystem::path& path, std::string& error);
   const HapInfo& info() const;
 
-  // Render thread: ask for a frame. Non-blocking.
-  void request(size_t frame);
+  // Render thread: ask for a frame. Non-blocking. With readAhead, the next frames in
+  // the direction of play are decoded too (playback); without, only this one (thumbnails).
+  void request(size_t frame, bool readAhead = true);
+  // Frees decoded frames (a clip that is no longer drawn). The next request starts cold.
+  void trim();
   // Render thread: if a newer decoded frame is ready, swaps it into `dxt` and returns true.
   bool takeReady(std::vector<uint8_t>& dxt, size_t& frame);
 
   // Threads in the shared decode pool (for diagnostics).
   static size_t poolThreads();
+  // Frames decoded since the last call, with the average time per frame spent
+  // reading the file and decompressing (snappy). Resets the counters.
+  struct DecodeStats { uint64_t frames = 0; double readMs = 0, decodeMs = 0; };
+  static DecodeStats takeDecodeStats();
 
   struct State;  // shared with the decode pool
 

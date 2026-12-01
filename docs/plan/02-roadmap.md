@@ -16,7 +16,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
 - ✅ UI (Dear ImGui): clip grid with live thumbnails, preview, separate output window (fullscreen on a chosen monitor), library browser, drag from library or Explorer, drag-to-move, right-click remove.
 - ✅ `hapgen` test-clip generator. Unit tests for the engine and for .mov/Hap round-trips.
 - ⏳ Not yet: clip loop modes and speed UI, a shared decode pool (currently one thread per clip), ISF hot-reload inside the grid, save/load (M4), and a 4-layer 1080p60 Hap stress test.
-- **Done when:** you can fire columns of looping Hap clips across 4 blended layers at 1080p60.
+- **Done when:** you can fire columns of looping Hap clips across 4 blended layers at 1080p60. ✅ Verified in M16 (Release build): 4 layers of 1080p60 Hap / Hap Q / Hap Alpha / Hap Q Alpha, 0% of movie frames late, about 6.5 ms per frame.
 
 ## M2 — Parameters and modulation (3 wks) · §5, §6, §7 — ✅ done 2026-11-30
 - ✅ Param system (`core/param`):
@@ -308,6 +308,25 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - 108 unit tests: a moved show with a same-named decoy, case differences, an inactive deck and an effect; undo; and REST.
   - Live: a saved show whose media folder was renamed opened with the window showing the file. Relinking over REST made the clip play in the running app (output went from black to 149/255 average) with nothing left missing.
 - Not done: relinking files used inside graphs (image and sub-graph nodes) and FFGL plugin folders; a folder picker (paths are typed, or found through *Locate…*).
+
+### M16 — Performance: 4 × 1080p60 Hap — ✅ done 2026-12-01
+- ✅ `render::FrameTimer`: per-stage CPU time (steady clock) and GPU time (GL timestamp queries, read four frames later so measuring never stalls), for clips, layer effects, blend, composition effects, outputs, UI and present. Output windows are other GL contexts, so present is CPU-only.
+- ✅ Movie health: frames decoded per second, read and decode time per frame (from the decode pool), and the share of movie frames drawn late (an older frame than the playhead asked for).
+- ✅ In the app: hover the fps readout for the per-stage table. Headless runs (`--frames`) print a `[perf]` line every second.
+- ✅ **Fix: read-ahead decoding.** Measured first: 40% of movie frames were drawn late, because a frame was only decoded once the renderer asked for it. Each player now decodes the wanted frame, then the next 4 in the direction of play (wrapping at loop ends, and backwards in reverse), into a small cache. Delivering a frame swaps buffers instead of copying (the renderer's buffer holds the previous frame, which the cache takes back), and the frame on screen counts as cached, so nothing is decoded twice. Thumbnails don't read ahead, and a movie not drawn for about 2 s releases its cache (about 12 MB at 1080p).
+- ✅ Results, Release build, 4 layers of 1080p60 (Hap, Hap Q, Hap Alpha, Hap Q Alpha; normal/add/screen blends) on this PC (165 Hz display):
+
+  | | Before | After |
+  |---|---|---|
+  | Movie frames drawn late | ~40% | **0%** (6+ s windows) |
+  | Frames decoded / s | 240 | 240 (one decode per frame) |
+  | Frame time | 6.2 ms | 6.4 ms (vsync-bound) |
+  | GPU work per frame | ~1.3 ms | ~1.4 ms |
+
+  Switching columns every 0.5 s: 1–2% late (the first frame of each newly started clip). The very first switch to never-opened files showed 41% late for one second (cold disk reads).
+- ✅ Also fixed: the NDI loopback test used a fixed sender name and could find a dead sender from the previous run. It now uses a unique name.
+- Verified: 110 unit tests, including read-ahead forward, across the loop wrap and in reverse, no read-ahead for thumbnails (exactly 1 decode), and trim.
+- Not done: preloading the first frames of every clip in a column before it is fired (would remove the late first frame on a switch); the perf tooltip was not checked by hovering (the same numbers are printed in `[perf]`).
 
 ### Still open
 | Item | Status |

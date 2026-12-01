@@ -521,6 +521,11 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   }
   ImGui::AlignTextToFramePadding();
   ImGui::TextDisabled("%.0f fps", fps);
+  if (ImGui::IsItemHovered() && !app.perfReport.empty()) {
+    ImGui::BeginTooltip();
+    ImGui::TextUnformatted(app.perfReport.c_str());
+    ImGui::EndTooltip();
+  }
   if (!app.fileStatus.empty()) { ImGui::SameLine(); ImGui::TextDisabled("  %s", app.fileStatus.c_str()); }
   endGroup();
   if (learning()) {

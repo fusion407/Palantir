@@ -27,7 +27,9 @@ TEST(ndi_loopback_send_find_receive) {
       // Smooth ramps (NDI compresses video, so sharp edges would blur); distinct per channel.
       p[0] = static_cast<unsigned char>(x * 255 / (w - 1)); p[1] = static_cast<unsigned char>(y * 255 / (h - 1)); p[2] = 60; p[3] = 255;
     }
-  const std::string name = "Palantir loopback test";
+  // Unique per run: a sender from a previous run can linger in discovery for a few seconds.
+  const std::string name = "Palantir loopback test " +
+                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count() % 100000);
   video::NdiSender sender;
   CHECK(sender.sendRGBA(name, pattern.data(), w, h, 30));
   CHECK(sender.active());
