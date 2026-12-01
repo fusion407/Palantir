@@ -462,6 +462,38 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
       }
     }
 
+    // --- timecode ---
+    if (p[0] == "timecode") {
+      auto cuesJson = [&]() {
+        json arr = json::array();
+        for (auto& cue : ctx.engine->composition().timecodeCues)
+          arr.push_back({{"at", formatTimecode(cue.at)}, {"column", cue.column + 1}, {"name", cue.name}});
+        return arr;
+      };
+      if (p.size() == 1 && m == "GET") {
+        const std::string now = ctx.timecodeNow ? ctx.timecodeNow() : "";
+        return ok({{"locked", !now.empty()}, {"timecode", now.empty() ? json(nullptr) : json(now)},
+                   {"fps", ctx.timecodeFps ? ctx.timecodeFps() : 0}, {"cues", cuesJson()}});
+      }
+      if (p.size() == 2 && p[1] == "cues" && m == "GET") return ok(cuesJson());
+      if (p.size() == 2 && p[1] == "cues" && m == "PUT") {
+        const json b = parseBody(req);
+        if (!b.is_array()) return bad("body must be an array of {at: \"HH:MM:SS:FF\", column: n, name}");
+        std::vector<TimecodeCue> cues;
+        for (auto& jc : b) {
+          TimecodeCue cue;
+          auto tc = parseTimecode(jc.value("at", ""));
+          if (!tc) return bad("bad timecode '" + jc.value("at", "") + "'");
+          cue.at = *tc;
+          cue.column = jc.value("column", 1) - 1;
+          cue.name = jc.value("name", "");
+          cues.push_back(cue);
+        }
+        ctx.apply(cmd::SetTimecodeCues{cues});
+        return ok(cuesJson());
+      }
+    }
+
     // --- decks ---
     if (p[0] == "decks") {
       if (p.size() == 1 && m == "POST") {
@@ -547,6 +579,8 @@ std::string openApiJson() {
       {"post", "/columns/{m}/trigger", "Trigger every clip in column m (respects launch quantize).", nullptr},
       {"post", "/layers", "Add a layer.", nullptr},
       {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"solo":false,"crossfade":"a|b|none","group":1,"transition":0.5,"autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
+      {"get", "/timecode", "Incoming LTC timecode (when locked), detected fps, and timecode cues.", nullptr},
+      {"put", "/timecode/cues", "Replace the timecode cues: trigger a column when timecode passes a time.", R"([{"at":"00:01:30:00","column":2,"name":"Drop"}])"},
       {"post", "/decks", "Add a deck (a separate set of columns and clips) and switch to it.", R"({"name":"Chorus"})"},
       {"post", "/decks/{n}/select", "Switch deck; playing clips keep playing until replaced.", nullptr},
       {"put", "/decks/{n}", "Rename a deck.", R"({"name":"Drop"})"},

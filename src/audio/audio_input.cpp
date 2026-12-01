@@ -15,6 +15,7 @@ struct AudioInput::Impl {
   mutable std::mutex m;
   std::vector<float> ring = std::vector<float>(16384, 0.f);
   size_t write = 0;  // next write index
+  uint64_t total = 0;  // samples written since start
 
   static void callback(ma_device* dev, void*, const void* input, ma_uint32 frames) {
     auto* self = static_cast<Impl*>(dev->pUserData);
@@ -25,6 +26,7 @@ struct AudioInput::Impl {
       self->ring[self->write] = in[i];
       self->write = (self->write + 1) % self->ring.size();
     }
+    self->total += frames;
   }
 };
 
@@ -71,6 +73,15 @@ void AudioInput::latest(size_t count, std::vector<float>& out) const {
   out.resize(n);
   size_t start = (impl_->write + impl_->ring.size() - n) % impl_->ring.size();
   for (size_t i = 0; i < n; ++i) out[i] = impl_->ring[(start + i) % impl_->ring.size()];
+}
+
+void AudioInput::readNew(std::vector<float>& out) {
+  std::lock_guard lk(impl_->m);
+  const uint64_t avail = impl_->total - readTotal_;
+  const size_t n = static_cast<size_t>(std::min<uint64_t>(avail, impl_->ring.size()));
+  const size_t start = (impl_->write + impl_->ring.size() - n) % impl_->ring.size();
+  for (size_t i = 0; i < n; ++i) out.push_back(impl_->ring[(start + i) % impl_->ring.size()]);
+  readTotal_ = impl_->total;
 }
 
 }  // namespace palantir::audio

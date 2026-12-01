@@ -3,6 +3,7 @@
 // recent samples for analysis.
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,10 +26,13 @@ class AudioInput {
 
   // Copies the most recent `count` samples (oldest first) into `out`.
   void latest(size_t count, std::vector<float>& out) const;
+  // Appends every sample received since the previous call (a gap-free stream for decoders).
+  void readNew(std::vector<float>& out);
 
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  uint64_t readTotal_ = 0;
 };
 
 }  // namespace palantir::audio

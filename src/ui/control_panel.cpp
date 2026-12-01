@@ -283,7 +283,7 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
     if (ImGui::BeginTabItem("Library")) { drawBrowser(app); ImGui::EndTabItem(); }
     const ImGuiTabItemFlags ctlFlags = app.openControlTab ? ImGuiTabItemFlags_SetSelected : 0;
     app.openControlTab = false;
-    if (ImGui::BeginTabItem("Control###control", nullptr, ctlFlags)) { drawControl(engine, app.control); ImGui::EndTabItem(); }
+    if (ImGui::BeginTabItem("Control###control", nullptr, ctlFlags)) { drawControl(engine, app.control, out); ImGui::EndTabItem(); }
     ImGui::EndTabBar();
   }
   ImGui::EndChild();
@@ -882,8 +882,7 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
   drawEffects(engine, rc, selection_, mod, out);
 }
 
-void ControlPanel::drawControl(const Engine& engine, ControlState& cs) {
-  (void)engine;
+void ControlPanel::drawControl(const Engine& engine, ControlState& cs, std::vector<Command>& out) {
   if (!cs.router) { ImGui::TextDisabled("Control unavailable"); return; }
   control::Router& r = *cs.router;
   ImGui::BeginChild("control", ImVec2(0, 0), ImGuiChildFlags_Borders);
@@ -922,6 +921,51 @@ void ControlPanel::drawControl(const Engine& engine, ControlState& cs) {
   if (ImGui::InputInt("Out port", &cs.oscOutPort, 0)) cs.oscRequested = true;
   if (!cs.oscStatus.empty()) ImGui::TextDisabled("%s", cs.oscStatus.c_str());
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Address space: /palantir/<param path>, /palantir/layers/N/clips/M/connect,\n/palantir/columns/M/connect, /palantir/tempo/tap ... (see control/router.h)");
+
+  // --- Timecode ---
+  ImGui::SeparatorText("Timecode (LTC)");
+  ImGui::Checkbox("Read LTC from audio input", &cs.readTimecode);
+  if (cs.readTimecode) {
+    ImGui::SameLine();
+    if (cs.timecode.empty()) ImGui::TextDisabled("no signal");
+    else ImGui::TextColored(ImVec4(1, 0.7f, 0.28f, 1), "%s  %d fps", cs.timecode.c_str(), cs.timecodeFps);
+  }
+  {
+    const auto& cues = engine.composition().timecodeCues;
+    std::vector<TimecodeCue> edited = cues;
+    bool changed = false;
+    int removeAt = -1;
+    for (size_t i = 0; i < edited.size(); ++i) {
+      ImGui::PushID(static_cast<int>(7000 + i));
+      char tc[16];
+      std::snprintf(tc, sizeof tc, "%s", formatTimecode(edited[i].at).c_str());
+      ImGui::SetNextItemWidth(100);
+      if (ImGui::InputText("##tc", tc, sizeof tc, ImGuiInputTextFlags_EnterReturnsTrue))
+        if (auto t = parseTimecode(tc)) { edited[i].at = *t; changed = true; }
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(110);
+      const auto& cols = engine.composition().columns;
+      const std::string colName = edited[i].column >= 0 && edited[i].column < static_cast<int>(cols.size()) ? cols[static_cast<size_t>(edited[i].column)].name : "?";
+      if (ImGui::BeginCombo("##col", colName.c_str())) {
+        for (int c = 0; c < static_cast<int>(cols.size()); ++c)
+          if (ImGui::Selectable(cols[static_cast<size_t>(c)].name.c_str(), c == edited[i].column)) { edited[i].column = c; changed = true; }
+        ImGui::EndCombo();
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("x")) removeAt = static_cast<int>(i);
+      ImGui::PopID();
+    }
+    if (removeAt >= 0) { edited.erase(edited.begin() + removeAt); changed = true; }
+    if (ImGui::SmallButton("+ Cue")) {
+      TimecodeCue cue;
+      if (auto t = parseTimecode(cs.timecode)) cue.at = *t;
+      cue.column = std::max(0, engine.lastColumn());
+      edited.push_back(cue);
+      changed = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add a cue at the current timecode: it triggers a column when timecode passes it");
+    if (changed) out.push_back(SetTimecodeCues{edited});
+  }
 
   // --- Remote API ---
   ImGui::SeparatorText("Remote API");

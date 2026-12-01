@@ -73,7 +73,8 @@ struct RemoveGroup { uint64_t group; };
 struct AddDeck { std::string name; };          // adds an empty deck (same column count) and switches to it
 struct SelectDeck { int deck; };               // playing clips keep playing (held) until replaced
 struct RenameDeck { int deck; std::string name; };
-struct RemoveDeck { int deck; };  // replaces the whole advanced-output setup; ids of 0 are assigned
+struct RemoveDeck { int deck; };
+struct SetTimecodeCues { std::vector<TimecodeCue> cues; };  // replaces the whole advanced-output setup; ids of 0 are assigned
 }  // namespace cmd
 
 using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLayer, cmd::ClearAll, cmd::SetBpm,
@@ -86,7 +87,7 @@ using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLay
                              cmd::SetLayerTransition, cmd::SetAutopilot, cmd::SetOutput, cmd::SetLayerSolo,
                              cmd::SetLayerCrossfade, cmd::SetCrossfadeCurve, cmd::GroupLayers, cmd::SetLayerGroup,
                              cmd::SetGroupBypass, cmd::RemoveGroup, cmd::AddDeck, cmd::SelectDeck,
-                             cmd::RenameDeck, cmd::RemoveDeck>;
+                             cmd::RenameDeck, cmd::RemoveDeck, cmd::SetTimecodeCues>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1

@@ -166,19 +166,34 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - 66 unit tests.
   - On the running app, switching to an empty deck kept all three layers playing, and the output stayed live.
 
+### M7c — ✅ done 2026-12-01
+- ✅ LTC timecode in (`core/ltc`): a clean-room SMPTE biphase-mark decoder and encoder, with no libltc / LGPL dependency.
+  - Adaptive bit timing and noise hysteresis. Tolerates inverted, quiet and noisy signals.
+  - Detects 24/25/30 fps.
+  - Latency: half a bit cell.
+- ✅ Timecode cues: trigger a column when incoming timecode passes a time. Cues fire only during forward play, not on jumps or dropouts.
+  - Saved with the composition and undoable.
+  - Edited in the Control tab (*+ Cue* uses the current timecode). Over REST: `GET /api/v1/timecode`, `PUT /api/v1/timecode/cues`.
+- ✅ Verified:
+  - 72 unit tests, covering round-trips at 24/25/30 fps and 44.1/48 kHz, decoding through noise and inversion, and cue logic.
+  - End to end with a synthesized LTC feed from 00:00:58:00 (`--fake-ltc`): cues fired at 00:01:00:00 → column 3 and 00:01:01:12 → column 5.
+- ⏳ Not done:
+  - LTC is read from the default input's mono mix: there's no per-channel picker yet.
+  - No clip transport that chases timecode.
+  - Not tested with a real timecode source.
+
 ### Still open
 | Item | Status |
 |---|---|
 | **Ableton Link** | Needs a decision: the SDK is GPLv2 unless licensed commercially (see architecture §7). |
 | **ML effects** (ONNX Runtime + DirectML; depth, person segmentation) | Needs approval to download ONNX Runtime binaries and model weights, and a check of each model's licence. |
 | **NDI** in/out | Needs the NDI SDK, whose licence you have to accept. |
-| **LTC / SMPTE timecode in** | Not started. libltc is LGPL, which is fine for dynamic linking. |
 | **Node-graph editor** for user-built effects (Wire-equivalent) | Not started. A large project of its own. |
 | **Capture cards** (DeckLink) and **DJ-deck sync** (TCNet / StageLinQ) | Not started. Need vendor SDKs or protocol licences. |
 
 ## Immediate next steps
 1. Decide on Ableton Link (GPL vs. commercial licence), ML model downloads, and the NDI SDK licence.
-2. LTC timecode in.
+2. Node-graph editor (a large project of its own), or the licence-gated items above.
 3. Try MIDI control and clock on a real controller (APC mini-style template included).
 2. Scaffold M0 in this repo.
 3. Collect a test-media kit: Hap-encoded loops (encode your *own* footage; the Arena demo media is licensed to Resolume) and a set of public ISF shaders.

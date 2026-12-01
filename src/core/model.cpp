@@ -52,6 +52,16 @@ const char* autopilotModeName(AutopilotMode m) {
   }
 }
 
+std::vector<int> cuesBetween(const std::vector<TimecodeCue>& cues, double prev, double cur, double fps) {
+  std::vector<int> cols;
+  if (fps <= 0 || cur <= prev || cur - prev > 2.0) return cols;
+  for (const auto& c : cues) {
+    const double t = c.at.toSeconds(fps);
+    if (t > prev && t <= cur) cols.push_back(c.column);
+  }
+  return cols;
+}
+
 const char* crossfadeSideName(CrossfadeSide s) {
   switch (s) {
     case CrossfadeSide::A: return "A";

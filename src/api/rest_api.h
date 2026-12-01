@@ -27,6 +27,8 @@ struct ApiContext {
   std::function<std::vector<LibraryItem>()> library;
   std::function<bool(const std::string& path, std::string& error)> openComposition, saveComposition;
   std::function<std::string()> currentFile;
+  std::function<std::string()> timecodeNow;  // "HH:MM:SS:FF", empty when not locked
+  std::function<int()> timecodeFps;
   std::filesystem::path webRoot;  // static files for the web remote ("/")
   double fps = 0;
 };

@@ -564,6 +564,16 @@ bool Engine::apply(const Command& command) {
             if (c.activeDeck > r.deck) --c.activeDeck;
             return true;
           },
+          [&](const cmd::SetTimecodeCues& t) {
+            if (t.cues == c.timecodeCues) return true;
+            pushUndo("tccues");
+            c.timecodeCues = t.cues;
+            for (auto& cue : c.timecodeCues) if (!cue.id) cue.id = c.newId();
+            std::sort(c.timecodeCues.begin(), c.timecodeCues.end(), [](const TimecodeCue& a, const TimecodeCue& b) {
+              return a.at.toSeconds(30) < b.at.toSeconds(30);
+            });
+            return true;
+          },
           [&](const cmd::SetAutopilot& a) {
             if (!validLayer(c, a.layer)) return false;
             pushUndo("autopilot:" + std::to_string(c.layers[static_cast<size_t>(a.layer)].id));

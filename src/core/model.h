@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/isf_meta.h"
+#include "core/ltc.h"
 #include "core/output.h"
 #include "core/param.h"
 
@@ -114,6 +115,18 @@ struct Column {
   std::string name;
 };
 
+// Fires a column when incoming timecode passes `at` (timecoded shows).
+struct TimecodeCue {
+  uint64_t id = 0;
+  Timecode at;
+  int column = 0;  // 0-based
+  std::string name;
+  bool operator==(const TimecodeCue&) const = default;
+};
+// Columns of the cues passed when timecode advances from prev to cur (seconds).
+// Jumps (backwards, or more than 2 s forwards) fire nothing.
+std::vector<int> cuesBetween(const std::vector<TimecodeCue>& cues, double prev, double cur, double fps);
+
 constexpr int kHeld = -2;  // Layer::activeColumn value: playing a clip held over from another deck
 
 // A deck is a separate set of columns and clips sharing the same layers.
@@ -139,6 +152,7 @@ struct Composition {
   std::vector<Layer> layers;  // index 0 = bottom layer
   std::vector<Column> columns;
   std::vector<Effect> effects;
+  std::vector<TimecodeCue> timecodeCues;
   OutputSetup output;  // advanced output: screens/slices and LED fixtures (empty = plain output window)
   uint64_t nextId = 1;
 

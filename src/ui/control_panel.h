@@ -42,6 +42,9 @@ struct ControlState {
   std::string lastInput;            // most recent controller input, for display
   std::string apiStatus;            // REST/WebSocket server status
   bool followMidiClock = false;     // take tempo and Start from the MIDI input's clock
+  bool readTimecode = false;        // decode LTC from the audio input
+  std::string timecode;             // current LTC ("" when not locked)
+  int timecodeFps = 0;
   std::string midiClockStatus;
 };
 
@@ -99,7 +102,7 @@ class ControlPanel {
   void drawAudio(const AppState& app);
   void drawGrid(const core::Engine& engine, render::Compositor& rc, std::vector<core::Command>& out);
   void drawBrowser(AppState& app);
-  void drawControl(const core::Engine& engine, ControlState& cs);
+  void drawControl(const core::Engine& engine, ControlState& cs, std::vector<core::Command>& out);
   void drawProperties(const core::Engine& engine, render::Compositor& rc, const core::ModContext& mod,
                       std::vector<core::Command>& out);
   void drawEffects(const core::Engine& engine, render::Compositor& rc, const core::Target& target,

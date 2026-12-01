@@ -294,6 +294,8 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
   j["columns"] = json::array();
   for (auto& col : c.columns) j["columns"].push_back({{"name", col.name}});
   // Decks: the active deck's grid is "columns"/"layers[].clips"; others are stored here by layer index.
+  j["timecodeCues"] = json::array();
+  for (auto& cue : c.timecodeCues) j["timecodeCues"].push_back({{"at", formatTimecode(cue.at)}, {"column", cue.column}, {"name", cue.name}});
   j["activeDeck"] = c.activeDeck;
   j["decks"] = json::array();
   for (size_t d = 0; d < c.decks.size(); ++d) {
@@ -387,6 +389,15 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
       for (size_t m = 0; m < clips.size() && m < l.clips.size(); ++m)
         if (!clips[m].is_null()) l.clips[m] = clipFromJson(clips[m], c, base, warnings);
       c.layers.push_back(std::move(l));
+    }
+    for (auto& jc : j.value("timecodeCues", json::array())) {
+      TimecodeCue cue;
+      cue.id = c.newId();
+      if (auto tc = parseTimecode(jc.value("at", ""))) cue.at = *tc;
+      else { warnings.push_back("bad timecode cue '" + jc.value("at", "") + "'"); continue; }
+      cue.column = jc.value("column", 0);
+      cue.name = jc.value("name", "");
+      c.timecodeCues.push_back(cue);
     }
     // Decks (older files have none: a single deck).
     c.decks.clear();

@@ -5,6 +5,7 @@
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
 //            [--record out.mov] [--spout-out] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
+//            [--fake-ltc HH:MM:SS:FF]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
 // Two windows share one GL context group: the control window (ImGui) renders
@@ -39,6 +40,7 @@
 #include "control/osc.h"
 #include "control/router.h"
 #include "core/engine.h"
+#include "core/ltc.h"
 #include "core/midi_clock.h"
 #include "core/serialize.h"
 #include "media/recorder.h"
@@ -63,6 +65,7 @@ struct Options {
   fs::path captureScreens;  // prefix for per-screen captures (tests)
   std::string outputPreset; // "blend3": three soft-edged projectors (tests/demo)
   bool outputEditor = false; // open the advanced output editor at startup
+  std::string fakeLtc;       // synthesize LTC from this timecode (tests, no audio hardware)
   int httpPort = 8080;
   std::string httpHost = "127.0.0.1";
   bool noHttp = false;
@@ -134,6 +137,7 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--capture-screens") o.captureScreens = next();
     else if (s == "--output-preset") o.outputPreset = next();
     else if (s == "--output-editor") o.outputEditor = true;
+    else if (s == "--fake-ltc") o.fakeLtc = next();
     else if (!s.empty() && s[0] != '-') o.composition = s;
     else std::fprintf(stderr, "unknown argument: %s\n", s.c_str());
   }
@@ -535,7 +539,16 @@ int main(int argc, char** argv) {
     return ok;
   };
   apiCtx.currentFile = [&]() { const auto u8 = currentFile.generic_u8string(); return std::string(reinterpret_cast<const char*>(u8.data()), u8.size()); };
+  apiCtx.timecodeNow = [&]() { return cs.timecode; };
+  apiCtx.timecodeFps = [&]() { return cs.timecodeFps; };
   apiCtx.webRoot = findDir(fs::absolute(argv[0]).parent_path(), "web");
+  core::LtcDecoder ltc(48000.f);
+  std::vector<float> ltcSamples;
+  std::optional<core::Timecode> lastTc;
+  double lastTcAt = -10, lastTcSeconds = -1;
+  double fakeLtcStart = -1;  // engine time the fake LTC began
+  std::optional<core::Timecode> fakeFrom = opt.fakeLtc.empty() ? std::nullopt : core::parseTimecode(opt.fakeLtc);
+  if (fakeFrom) cs.readTimecode = true;
   core::MidiClockFollower midiClock;
   std::vector<std::pair<uint8_t, double>> midiRealtime;
   control::DmxSender dmx;
@@ -612,6 +625,42 @@ int main(int argc, char** argv) {
       else if (b == 0xFA) midiClock.start(t);
       else if (b == 0xFB) midiClock.cont(t);
       else if (b == 0xFC) midiClock.stop();
+    }
+    // LTC timecode: decode the audio input (or a synthesized signal) and fire timecode cues.
+    if (cs.readTimecode) {
+      ltcSamples.clear();
+      if (fakeFrom) {
+        if (fakeLtcStart < 0) fakeLtcStart = now;
+        // Generate exactly the audio between the last frame and now, as an interface would deliver it.
+        static double generatedUntil = 0;
+        const double target = now - fakeLtcStart;
+        if (target > generatedUntil) {
+          const int ltcFps = 25;
+          const int startFrame = static_cast<int>(generatedUntil * ltcFps), endFrame = static_cast<int>(target * ltcFps);
+          if (endFrame > startFrame) {
+            const core::Timecode from = core::timecodeFromSeconds(fakeFrom->toSeconds(ltcFps) + static_cast<double>(startFrame) / ltcFps, ltcFps);
+            ltcSamples = core::encodeLtc(from, endFrame - startFrame, ltcFps, 48000.f);
+            generatedUntil = static_cast<double>(endFrame) / ltcFps;
+          }
+        }
+      } else if (audioIn.running()) {
+        audioIn.readNew(ltcSamples);
+      }
+      for (const auto& tc : ltc.feed(ltcSamples.data(), ltcSamples.size())) {
+        lastTc = tc;
+        lastTcAt = now;
+        const int tcFps = ltc.detectedFps() ? ltc.detectedFps() : 30;
+        const double sec = tc.toSeconds(tcFps);
+        if (lastTcSeconds >= 0)
+          for (int col : core::cuesBetween(engine.composition().timecodeCues, lastTcSeconds, sec, tcFps)) {
+            commands.push_back(core::cmd::TriggerColumn{col});
+            if (opt.frames > 0) std::printf("[timecode] cue at %s -> column %d\n", core::formatTimecode(tc).c_str(), col + 1);
+          }
+        lastTcSeconds = sec;
+      }
+      cs.timecode = lastTc && now - lastTcAt < 0.5 ? core::formatTimecode(*lastTc) : "";
+      cs.timecodeFps = ltc.detectedFps();
+      if (cs.timecode.empty()) lastTcSeconds = -1;  // after a dropout, do not fire cues for the gap
     }
     if (cs.followMidiClock) {
       if (midiClock.consumeStart()) commands.push_back(core::cmd::Resync{});
@@ -806,6 +855,7 @@ int main(int argc, char** argv) {
         std::printf("[state] layer %zu: column %d  opacity %.3f  playhead %.2f s\n", li + 1, l.activeColumn + 1,
                     l.opacity.value[0], compositor.playhead(l.id));
       }
+      if (cs.readTimecode) std::printf("[state] timecode %s (%d fps)\n", cs.timecode.empty() ? "none" : cs.timecode.c_str(), cs.timecodeFps);
       core::Composition snapshot = engine.composition();
       core::forEachParam(snapshot, [&](core::Param& p) {
         if (p.phase.kind != core::PhaseKind::Manual)
