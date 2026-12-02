@@ -147,8 +147,14 @@ float applyModifiers(const Param& p, const ModContext& ctx, float v) {
 // The source's 0..1 position (shape of time / beats, or the audio level).
 float phasePosition(const PhaseSource& s, const ModContext& ctx) {
   switch (s.kind) {
-    case PhaseKind::Timeline: return shapeValue(s.shape, s.seconds > 1e-4f ? ctx.time / s.seconds : 0.0);
-    case PhaseKind::Bpm: return shapeValue(s.shape, s.beats > 1e-4f ? ctx.beats / s.beats : 0.0);
+    case PhaseKind::Timeline: {
+      const double t = s.clipTime && ctx.clipTime >= 0 ? ctx.clipTime : ctx.time;
+      return shapeValue(s.shape, s.seconds > 1e-4f ? t / s.seconds : 0.0);
+    }
+    case PhaseKind::Bpm: {
+      const double b = s.clipTime && ctx.clipBeats >= 0 ? ctx.clipBeats : ctx.beats;
+      return shapeValue(s.shape, s.beats > 1e-4f ? b / s.beats : 0.0);
+    }
     case PhaseKind::Audio: {
       const int b = std::clamp(static_cast<int>(s.band), 0, kAudioBands - 1);
       const float level = std::clamp(ctx.bands[static_cast<size_t>(b)] * s.gain, 0.f, 1.f);

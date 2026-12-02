@@ -59,7 +59,8 @@ void serialCallback(HapDecodeWorkFunction fn, void* p, unsigned int count, void*
 // reaches a frame it is usually decoded already, instead of one render late.
 struct HapPlayer::State {
   static constexpr int kAhead = 4;  // ~67 ms of cushion at 60 fps against slow reads
-  static constexpr size_t kSlots = kAhead + 2;
+  static constexpr size_t kMaxPinned = 5;  // start frame + up to 4 cue frames
+  static constexpr size_t kSlots = kAhead + 1 + kMaxPinned;
   MovReader reader;
   HapInfo info;
   std::mutex m;  // guards everything below
@@ -67,7 +68,8 @@ struct HapPlayer::State {
   long step = 1;  // predicted direction of play (+1 / -1), from consecutive requests
   bool hasWanted = false, queued = false, busy = false;
   bool readAhead = true;  // off for thumbnails: decode only the wanted frame
-  size_t pinned = SIZE_MAX;  // preloaded start frame: never evicted or trimmed
+  std::vector<size_t> pinned;  // preloaded frames (start, cues): never evicted or trimmed
+  bool isPinned(size_t f) const { return std::find(pinned.begin(), pinned.end(), f) != pinned.end(); }
   struct Slot {
     size_t frame = SIZE_MAX;
     std::vector<uint8_t> data;
@@ -98,6 +100,8 @@ struct HapPlayer::State {
     if (!hasWanted) return SIZE_MAX;
     for (int k = 0; k <= (readAhead ? kAhead : 0); ++k)
       if (!cached(ahead(k))) return ahead(k);
+    for (size_t f : pinned)  // then preloads (cue frames)
+      if (f < frames() && !cached(f)) return f;
     return SIZE_MAX;
   }
   // Slot to overwrite: an empty one, else the frame furthest from the playhead's window.
@@ -106,7 +110,7 @@ struct HapPlayer::State {
     size_t bestScore = 0;
     for (auto& s : cache) {
       if (s.frame == SIZE_MAX) return s;
-      if (s.frame == pinned) continue;  // the preloaded start frame stays
+      if (isPinned(s.frame)) continue;  // preloaded frames stay
       size_t score = behind(s.frame);  // frames already passed score high (they are behind)
       for (int k = 0; k <= kAhead; ++k) if (s.frame == ahead(k)) score = 0;  // still useful
       if (score >= bestScore) { bestScore = score; best = &s; }
@@ -250,7 +254,7 @@ void HapPlayer::trim() {
   State& s = *state_;
   std::lock_guard lk(s.m);
   for (auto& slot : s.cache) {
-    if (slot.frame != SIZE_MAX && slot.frame == s.pinned) continue;  // keep the preloaded start frame
+    if (slot.frame != SIZE_MAX && s.isPinned(slot.frame)) continue;  // keep preloaded frames
     slot.frame = SIZE_MAX;
     std::vector<uint8_t>().swap(slot.data);  // release the memory, not just the size
   }
@@ -258,13 +262,18 @@ void HapPlayer::trim() {
   s.lastRequest = SIZE_MAX;
 }
 
-void HapPlayer::prime(size_t frame) {
+void HapPlayer::prime(const std::vector<size_t>& frames) {
+  if (frames.empty()) return;
   {
-    std::lock_guard lk(state_->m);
-    if (state_->pinned == frame && state_->cached(frame)) return;
-    state_->pinned = frame;
+    State& s = *state_;
+    std::lock_guard lk(s.m);
+    std::vector<size_t> want(frames.begin(), frames.begin() + static_cast<std::ptrdiff_t>(std::min(frames.size(), State::kMaxPinned)));
+    bool all = want == s.pinned;
+    for (size_t f : want) all = all && s.cached(f);
+    if (all) return;  // nothing to do (the common case, every frame)
+    s.pinned = std::move(want);
   }
-  request(frame, false);  // decode just that frame (it is pinned once cached)
+  request(frames.front(), false);  // the start frame first; cue frames follow (nextToDecode)
 }
 
 void HapPlayer::request(size_t frame, bool readAhead) {
@@ -302,6 +311,8 @@ bool HapPlayer::takeReady(std::vector<uint8_t>& dxt, size_t& frame) {
     if (!best || s.behind(slot.frame) < s.behind(best->frame)) best = &slot;
   }
   if (!best || best->frame == s.delivered) return false;
+  // A stand-in for a frame not decoded yet must be close: never a far-away preloaded cue frame.
+  if (s.behind(best->frame) > 8) return false;
   if (s.delivered != SIZE_MAX && s.behind(s.delivered) <= s.frames() / 2 && s.behind(best->frame) >= s.behind(s.delivered))
     return false;  // what is on screen is already as close
   // No copy: the caller's buffer holds the frame it showed before (it only ever comes from

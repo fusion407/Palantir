@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M20**: clip grid, Hap playback, ISF and FFGL effect chains, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter), MIDI / OSC / keyboard control, composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with sound, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M21**: clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter), MIDI / OSC / keyboard control, composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with sound, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 77 unit tests |
+| `palantir_tests` | 125 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -87,6 +87,9 @@ The demo grid shows off modulation:
 | Use a camera or capture card as a clip | Webcams, USB capture devices and virtual cameras appear in the library as **[CAM]**; drag one onto a grid cell. It opens at its largest mode up to 1920×1080, and several clips can share one camera. Over the API: `{"kind":"camera","sender":"Device name"}`. |
 | Use an NDI source as a clip | Live NDI sources appear in the library as **[NDI]**; drag one onto a grid cell. Over the API: `PUT /layers/{n}/clips/{m}` with `{"kind":"ndi","sender":"MACHINE (name)"}`. |
 | Sync with Link apps on the network | Control tab → *Ableton Link* → *Link* (or `--link`). Palantir joins the session's tempo and bar phase; changing the BPM here (typed, tapped or from MIDI clock) changes it for every peer. Nudge and resync have no lasting effect while Link is on, because the session sets the phase. |
+| Change how a layer moves between clips | Layer properties → *Transition* time and style: crossfade, additive, dip to black, or wipe. A clip can override it with *Own transition* (its own time and style, or a cut). |
+| Play a movie once and clear the layer | Clip play mode → *Play once & clear* |
+| Start an animation from the top each time a clip fires | On a clip's parameter driven by Timeline or BPM, tick *restart* |
 | Launch on the beat or bar | *Launch quantize*: Off, Beat, or Bar. Pending cells blink until they fire. |
 
 ### Live control (MIDI, OSC, keyboard)

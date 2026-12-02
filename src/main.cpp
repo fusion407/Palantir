@@ -926,6 +926,15 @@ int main(int argc, char** argv) {
       lastReloadCheck = now;
     }
     compositor.render(engine.composition(), now, app.mod);
+    // "Play once & clear" clips that reached their end clear their layer.
+    for (uint64_t id : compositor.takeEndedLayers()) {
+      const auto& layers = engine.composition().layers;
+      for (size_t i = 0; i < layers.size(); ++i)
+        if (layers[i].id == id && layers[i].activeColumn != -1) {
+          engine.apply(core::cmd::ClearLayer{static_cast<int>(i)});
+          if (opt.frames > 0) std::printf("[play] layer %zu: clip ended, layer cleared\n", i + 1);
+        }
+    }
     compositor.renderOutputs(engine.composition());
 
     // LED fixtures: sample the composition and send DMX at ~40 Hz.

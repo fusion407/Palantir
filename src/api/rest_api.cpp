@@ -28,7 +28,10 @@ constexpr const char* kShapes[] = {"ramp-up", "ramp-down", "triangle", "sine", "
 constexpr const char* kBands[] = {"bass", "low-mid", "mid", "high", "level"};
 constexpr const char* kBlends[] = {"normal", "add", "screen", "multiply", "overlay", "difference", "lighten", "darken", "subtract"};
 constexpr const char* kQuantize[] = {"off", "beat", "bar"};
-constexpr const char* kPlayModes[] = {"loop", "bounce", "once-hold", "random-beat"};
+constexpr const char* kTransitionStyles[] = {"crossfade", "additive", "dip", "wipe"};
+static_assert(std::size(kTransitionStyles) == static_cast<size_t>(TransitionStyle::Count), "a name per style");
+constexpr const char* kPlayModes[] = {"loop", "bounce", "once-hold", "random-beat", "once-clear"};
+static_assert(std::size(kPlayModes) == static_cast<size_t>(PlayMode::Count), "a name per play mode");
 constexpr const char* kAutopilot[] = {"off", "next", "random"};
 
 template <size_t N>
@@ -80,6 +83,7 @@ json phaseJson(const PhaseSource& p) {
           {"band", kBands[static_cast<int>(p.band)]}, {"gain", p.gain},
           {"threshold", p.threshold},                 {"from", p.from},
           {"to", p.to},                               {"fromValue", p.fromV},
+          {"restartWithClip", p.clipTime},
           {"toValue", p.toV}};
 }
 
@@ -150,6 +154,7 @@ json stateObject(const Engine& engine, const std::string& file) {
                {"crossfade", l.crossfade == CrossfadeSide::A ? "a" : l.crossfade == CrossfadeSide::B ? "b" : "none"},
                {"group", [&]() -> json { for (size_t g = 0; g < c.groups.size(); ++g) if (c.groups[g].id == l.group) return g + 1; return nullptr; }()},
                {"transition", l.transitionSeconds},
+               {"transitionStyle", kTransitionStyles[static_cast<int>(l.transitionStyle)]},
                {"autopilot", {{"mode", kAutopilot[static_cast<int>(l.autopilot.mode)]}, {"amount", l.autopilot.amount},
                               {"unit", l.autopilot.inBeats ? "beats" : "seconds"}}},
                {"activeColumn", l.activeColumn >= 0 ? json(l.activeColumn + 1) : json(nullptr)},
@@ -173,6 +178,7 @@ json stateObject(const Engine& engine, const std::string& file) {
                              {"reverse", cl.reverse},
                              {"chaseTimecode", cl.chaseTimecode},
                              {"chaseStart", formatTimecode(cl.chaseStart)},
+                             {"transition", cl.ownTransition ? json{{"seconds", cl.transitionSeconds}, {"style", kTransitionStyles[static_cast<int>(cl.transitionStyle)]}} : json(nullptr)},
                              {"cues", cues},
                              {"speed", paramJson(cl.speed, idx)},
                              {"params", params},
@@ -295,6 +301,7 @@ HttpResponse paramRoute(const HttpRequest& req, ApiContext& ctx, std::string pat
     ph.threshold = b.value("threshold", ph.threshold);
     ph.from = b.value("from", ph.from);
     ph.to = b.value("to", ph.to);
+    ph.clipTime = b.value("restartWithClip", ph.clipTime);
     // Colour / 2D params blend between two values: [r,g,b,a] or [x,y].
     for (auto [key, dst] : {std::pair{"fromValue", &ph.fromV}, std::pair{"toValue", &ph.toV}}) {
       if (!b.contains(key)) continue;
@@ -436,6 +443,11 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
           ctx.apply(cmd::SetLayerGroup{l, gid});
         }
         if (b.contains("transition")) ctx.apply(cmd::SetLayerTransition{l, b["transition"].get<float>()});
+        if (b.contains("transitionStyle")) {
+          const int st = indexOf(kTransitionStyles, b["transitionStyle"].get<std::string>());
+          if (st < 0) return bad("transitionStyle: crossfade|additive|dip|wipe");
+          ctx.apply(cmd::SetLayerTransitionStyle{l, static_cast<TransitionStyle>(st)});
+        }
         if (b.contains("autopilot")) {
           const json& a = b["autopilot"];
           Autopilot ap = comp.layers[static_cast<size_t>(l)].autopilot;
@@ -475,10 +487,25 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
           const json b = parseBody(req);
           if (b.contains("playMode")) {
             const int pm = indexOf(kPlayModes, b["playMode"].get<std::string>());
-            if (pm < 0) return bad("playMode: loop|bounce|once-hold|random-beat");
+            if (pm < 0) return bad("playMode: loop|bounce|once-hold|random-beat|once-clear");
             ctx.apply(cmd::SetClipPlayMode{l, c, static_cast<PlayMode>(pm)});
           }
           if (b.contains("reverse")) ctx.apply(cmd::SetClipReverse{l, c, b["reverse"].get<bool>()});
+          if (b.contains("transition")) {  // null: use the layer's; {"seconds":0.5,"style":"wipe"}: the clip's own
+            const Clip& cl = *comp.clipAt(l, c);
+            if (b["transition"].is_null()) {
+              ctx.apply(cmd::SetClipTransition{l, c, false, cl.transitionSeconds, cl.transitionStyle});
+            } else {
+              const json& t = b["transition"];
+              TransitionStyle style = cl.transitionStyle;
+              if (t.contains("style")) {
+                const int st = indexOf(kTransitionStyles, t["style"].get<std::string>());
+                if (st < 0) return bad("transition.style: crossfade|additive|dip|wipe");
+                style = static_cast<TransitionStyle>(st);
+              }
+              ctx.apply(cmd::SetClipTransition{l, c, true, t.value("seconds", cl.transitionSeconds), style});
+            }
+          }
           if (b.contains("chaseTimecode") || b.contains("chaseStart")) {
             const Clip& cl = *comp.clipAt(l, c);
             Timecode start = cl.chaseStart;
@@ -682,7 +709,7 @@ std::string openApiJson() {
       {"post", "/columns", "Add a column.", nullptr},
       {"post", "/columns/{m}/trigger", "Trigger every clip in column m (respects launch quantize).", nullptr},
       {"post", "/layers", "Add a layer.", nullptr},
-      {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"solo":false,"crossfade":"a|b|none","group":1,"transition":0.5,"autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
+      {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"solo":false,"crossfade":"a|b|none","group":1,"transition":0.5,"transitionStyle":"crossfade|additive|dip|wipe","autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
       {"get", "/timecode", "Incoming LTC timecode (when locked), detected fps, and timecode cues.", nullptr},
       {"put", "/timecode/cues", "Replace the timecode cues: trigger a column when timecode passes a time.", R"([{"at":"00:01:30:00","column":2,"name":"Drop"}])"},
       {"post", "/decks", "Add a deck (a separate set of columns and clips) and switch to it.", R"({"name":"Chorus"})"},
@@ -696,7 +723,7 @@ std::string openApiJson() {
       {"put", "/layers/{n}/clips/{m}", "Put a clip in a cell.", R"({"path":"C:/media/loop.mov","kind":"movie|generator|spout|ndi|camera","name":"optional"})"},
       {"delete", "/layers/{n}/clips/{m}", "Remove a clip.", nullptr},
       {"post", "/layers/{n}/clips/{m}/trigger", "Play a clip.", nullptr},
-      {"put", "/layers/{n}/clips/{m}/transport", "Play mode and direction.", R"({"playMode":"loop|bounce|once-hold|random-beat","reverse":false,"chaseTimecode":false,"chaseStart":"HH:MM:SS:FF"})"},
+      {"put", "/layers/{n}/clips/{m}/transport", "Play mode and direction.", R"({"playMode":"loop|bounce|once-hold|random-beat","reverse":false,"chaseTimecode":false,"chaseStart":"HH:MM:SS:FF","transition":{"seconds":0.5,"style":"wipe"}})"},
       {"put", "/layers/{n}/clips/{m}/cues/{q}", "Set cue q (1-4) to seconds; negative clears.", R"({"seconds":2.5})"},
       {"post", "/layers/{n}/clips/{m}/cues/{q}", "Play the clip from cue q.", nullptr},
       {"get", "/layers/{n}/clips/{m}/thumbnail.png", "Clip thumbnail (PNG).", nullptr},

@@ -190,7 +190,7 @@ TEST(player_prime_keeps_the_start_frame) {
     // Play a little, stop at 5.
     for (size_t f = 3; f <= 5; ++f) { player.request(f); CHECK(waitFrame(player, f, buf)); }
     // Idle: prime the start frame, then trim (the idle cleanup) - the start frame survives.
-    player.prime(0);
+    player.prime({0});
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     player.trim();
     HapPlayer::takeDecodeStats();
@@ -201,9 +201,35 @@ TEST(player_prime_keeps_the_start_frame) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(HapPlayer::takeDecodeStats().frames == 4);  // only the read-ahead 1..4
     // Priming again while it is already there decodes nothing.
-    player.prime(0);
+    player.prime({0});
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(HapPlayer::takeDecodeStats().frames == 0);
+  }
+  fs::remove(p);
+}
+
+// M21: cue frames are preloaded too, so a jump to a cue is answered at once.
+TEST(player_prime_preloads_cue_frames) {
+  std::vector<std::vector<unsigned char>> alpha;
+  const fs::path p = writeHapM("palantir_test_cues.mov", 40, alpha);
+  {
+    HapPlayer player;
+    std::string err;
+    CHECK(player.open(p, err));
+    std::vector<uint8_t> buf;
+    size_t got = 0;
+    player.prime({0, 30, 35});  // start frame + two cue frames
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    player.request(30);  // jump to a cue
+    CHECK(player.takeReady(buf, got) && got == 30);
+    player.trim();  // idle cleanup keeps the preloads
+    player.request(35);
+    CHECK(player.takeReady(buf, got) && got == 35);
+    // A far-away preloaded frame (0 is 20 behind, 30 is ahead) is never shown as a stand-in
+    // for a frame still decoding: either frame 20 itself, or nothing new.
+    player.request(20);
+    size_t got2 = 99;
+    if (player.takeReady(buf, got2)) CHECK(got2 == 20);
   }
   fs::remove(p);
 }

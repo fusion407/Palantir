@@ -77,6 +77,8 @@ class Compositor {
   // for) or late (an older frame, because decoding had not caught up).
   struct MovieStats { uint64_t onTime = 0, late = 0; };
   MovieStats takeMovieStats() { MovieStats m = movieStats_; movieStats_ = {}; return m; }
+  // Layers (by id) whose "play once & clear" clip ended this frame: the app clears them.
+  std::vector<uint64_t> takeEndedLayers() { return std::move(endedLayers_); }
 
   // Draws `tex` to the currently bound framebuffer as a fullscreen triangle.
   // `vao` must belong to the current context (VAOs are not shared).
@@ -160,7 +162,10 @@ class Compositor {
   std::vector<unsigned char> ledPixels_;
   double ledReadAt_ = -1;
   GLuint vao_ = 0;
-  GLuint movieProg_ = 0, blendProg_ = 0, masterProg_ = 0, blitProg_ = 0, mixProg_ = 0;
+  GLuint movieProg_ = 0, blendProg_ = 0, masterProg_ = 0, blitProg_ = 0, mixProg_ = 0, transProg_ = 0;
+  // Draws the transition from `from` to `to` at progress t (0..1) in `style` into `target`.
+  void transitionInto(GLuint from, GLuint to, float t, core::TransitionStyle style, const RenderTarget& target);
+  std::vector<uint64_t> endedLayers_;  // "play once & clear" clips that reached their end
   std::vector<std::filesystem::path> reloadedGraphs_;
   int frameIndex_ = 0;
   double lastNow_ = 0;

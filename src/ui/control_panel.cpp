@@ -241,6 +241,10 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
           if (ImGui::Selectable(d.label, std::abs(d.beats - ph.beats) < 1e-4f)) { ph.beats = d.beats; changed = true; }
         ImGui::EndCombo();
       }
+      ImGui::SameLine();
+      changed |= ImGui::Checkbox("restart##clipt", &ph.clipTime);
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("For a clip's parameters and effects: start from the beginning each time the clip is fired,\ninstead of running on the global clock");
     } else if (ph.kind == PhaseKind::Audio) {
       ImGui::SetNextItemWidth(80);
       if (ImGui::BeginCombo("##band", audioBandName(ph.band))) {
@@ -1126,7 +1130,16 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
       ImGui::SeparatorText("Transition & autopilot");
       float tr = l.transitionSeconds;
       ImGui::SetNextItemWidth(220);
-      if (ImGui::SliderFloat("Crossfade", &tr, 0.f, 5.f, tr <= 0.f ? "cut" : "%.2f s")) out.push_back(SetLayerTransition{li, tr});
+      if (ImGui::SliderFloat("Transition", &tr, 0.f, 5.f, tr <= 0.f ? "cut" : "%.2f s")) out.push_back(SetLayerTransition{li, tr});
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(120);
+      if (ImGui::BeginCombo("##trstyle", transitionStyleName(l.transitionStyle))) {
+        for (int s = 0; s < static_cast<int>(TransitionStyle::Count); ++s)
+          if (ImGui::Selectable(transitionStyleName(static_cast<TransitionStyle>(s)), s == static_cast<int>(l.transitionStyle)))
+            out.push_back(SetLayerTransitionStyle{li, static_cast<TransitionStyle>(s)});
+        ImGui::EndCombo();
+      }
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("How this layer changes clips over its transition time (clips can have their own)");
       Autopilot ap = l.autopilot;
       bool apChanged = false;
       ImGui::SetNextItemWidth(140);
@@ -1199,6 +1212,33 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
             ImGui::TextDisabled("(LTC input is off)");
           }
         }
+      }
+      // Transition into this clip: the layer's, or its own time and style.
+      {
+        bool own = c->ownTransition;
+        float secs = c->transitionSeconds;
+        TransitionStyle style = c->transitionStyle;
+        bool changed = ImGui::Checkbox("Own transition", &own);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Use this time and style when this clip is fired, instead of the layer's (%s, %s)",
+                            layer.transitionSeconds > 0.f ? (std::to_string(layer.transitionSeconds).substr(0, 4) + " s").c_str() : "cut",
+                            transitionStyleName(layer.transitionStyle));
+        if (own) {
+          ImGui::SameLine();
+          ImGui::SetNextItemWidth(130);
+          changed |= ImGui::SliderFloat("##ctr", &secs, 0.f, 5.f, secs <= 0.f ? "cut" : "%.2f s");
+          ImGui::SameLine();
+          ImGui::SetNextItemWidth(120);
+          if (ImGui::BeginCombo("##ctrstyle", transitionStyleName(style))) {
+            for (int s = 0; s < static_cast<int>(TransitionStyle::Count); ++s)
+              if (ImGui::Selectable(transitionStyleName(static_cast<TransitionStyle>(s)), s == static_cast<int>(style))) {
+                style = static_cast<TransitionStyle>(s);
+                changed = true;
+              }
+            ImGui::EndCombo();
+          }
+        }
+        if (changed) out.push_back(SetClipTransition{li, ci, own, secs, style});
       }
       if (c->source.kind == SourceKind::Generator && core::isGraphFile(c->source.path)) {
         if (ImGui::SmallButton("Edit graph") && app_) app_->editGraph = c->source.path;

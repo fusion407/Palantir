@@ -12,11 +12,22 @@ const char* blendModeName(BlendMode m) {
   return (i >= 0 && i < static_cast<int>(BlendMode::Count)) ? names[i] : "?";
 }
 
+const char* transitionStyleName(TransitionStyle s) {
+  switch (s) {
+    case TransitionStyle::Crossfade: return "Crossfade";
+    case TransitionStyle::Additive: return "Additive";
+    case TransitionStyle::Dip: return "Dip to black";
+    case TransitionStyle::Wipe: return "Wipe";
+    default: return "?";
+  }
+}
+
 const char* playModeName(PlayMode m) {
   switch (m) {
     case PlayMode::Loop: return "Loop";
     case PlayMode::Bounce: return "Bounce";
     case PlayMode::OnceHold: return "Play once & hold";
+    case PlayMode::OnceClear: return "Play once & clear";
     case PlayMode::RandomBeat: return "Random frame per beat";
     default: return "?";
   }
@@ -33,7 +44,8 @@ size_t movieFrame(PlayMode mode, double pos, size_t frames, double fps, double b
       const long long m = wrap(f, 2 * n - 2);
       return static_cast<size_t>(m < n ? m : 2 * n - 2 - m);
     }
-    case PlayMode::OnceHold: return static_cast<size_t>(std::clamp<long long>(f, 0, n - 1));
+    case PlayMode::OnceHold:
+    case PlayMode::OnceClear: return static_cast<size_t>(std::clamp<long long>(f, 0, n - 1));
     case PlayMode::RandomBeat: {
       uint64_t x = static_cast<uint64_t>(static_cast<long long>(std::floor(beats))) * 0x9E3779B97F4A7C15ull;
       x ^= x >> 29; x *= 0xBF58476D1CE4E5B9ull; x ^= x >> 32;

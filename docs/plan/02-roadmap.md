@@ -38,7 +38,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - ~~Modifier stack (envelope/LFO) on top of phase sources~~ (M19; expressions not done).
   - Audio device picker.
   - Ableton Link (M7).
-  - Per-clip transport time for Timeline sources (currently global time).
+  - ~~Per-clip transport time for Timeline sources~~ (M21: *restart with clip*).
   - ~~Modulation of Color/Point2D params~~ (M20).
 
 ## M3 — Live control (2–3 wks) · §12, §8 — 🟡 built 2026-11-30; done-when needs hardware
@@ -63,8 +63,8 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - A mid-crossfade capture shows both clips blended.
 - ⏳ **Done-when not verified:** no MIDI controller (or virtual port) on the dev machine, so MIDI input and LED feedback are tested only with synthetic events. The grid template follows the APC mini's published layout but hasn't been tried on one.
 - ⏳ Follow-ups:
-  - Clip-level transition override and transition blend modes.
-  - "Once & clear" play mode (needs clip-end events).
+  - ~~Clip-level transition override and transition blend modes~~ (M21).
+  - ~~"Once & clear" play mode~~ (M21).
   - MIDI clock in.
   - Relative / endless encoders.
   - OSC query (OSCQuery) for discovery.
@@ -329,7 +329,7 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
 - ✅ Follow-up: **preloading.** Every idle movie clip in the current deck keeps its start frame decoded and pinned (`HapPlayer::prime`; frame 0, or the last frame in reverse; skipped for random-beat and timecode-chasing clips). The read-ahead cache never evicts it and idle trimming keeps it, so firing a column shows the right frame at once. Memory: one frame per idle movie clip (about 2 MB at 1080p).
   - Measured: switching 4 × 1080p columns every 0.5 s, 24 switches. Late frames went from 1–2% to **0 of 12,524**, including the first switch, 0.5 s after the clips were loaded.
   - Tried and dropped: warming files (reading each newly opened movie once in the background). At background priority it was still running mid-show and made things worse (21% late on cold copies versus 3.8% without it). At normal priority it showed no gain, and it risks starving playback reads on a hard drive. A first pass over a never-read file can still be slow while Windows (and Defender) first reads it; a genuinely cold run could not be reproduced reliably for a better measurement.
-- Not done: the perf tooltip was not checked by hovering (the same numbers are printed in `[perf]`); cue-point starts are not preloaded (only the clip's start frame).
+- Not done: the perf tooltip was not checked by hovering (the same numbers are printed in `[perf]`); cue-point starts are not preloaded (only the clip's start frame; done in M21).
 
 ### M17 — FFGL source plugins — ✅ done 2026-12-01
 - ✅ FFGL 2 *source* (generator) plugins play as clips: the host instantiates them with no input textures, passes clip time (like ISF and graph generators), and maps their parameters by name, so they work with modulation, MIDI, OSC and the API. Mixers are refused with a clear error.
@@ -383,6 +383,20 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - Live render: an ISF generator's `color` driven to (0.1, 0.3, 0.9) rendered as (25, 76, 229), i.e. 0.1 / 0.3 / 0.9 × 255 within rounding.
   - A UI capture shows the colour row (live swatch, from/to, modifier) and a driven point.
 - Not done: blending in HSV (hue rotation) rather than RGB; colours from graph Param nodes (graph params are numbers only).
+
+### M21 — Live transport — ✅ done 2026-12-01
+- ✅ **Transition styles** per layer: crossfade, additive (both at full strength mid-way, then the old one fades), dip to black, and a left-to-right wipe with a soft edge.
+- ✅ **Per-clip transition:** a clip can have its own time and style (*Own transition*), used when it is fired instead of its layer's; a time of 0 makes it a cut. The running transition's time and style are kept with the play state, so undo doesn't change a fade in progress.
+- ✅ **Play once & clear:** a movie plays once, then its layer is cleared (also in reverse, from its end to the start).
+- ✅ **Restart with clip:** a Timeline or BPM source on a clip's parameter or effect can count from when the clip was fired (seconds or beats) instead of the global clock. Layer and composition parameters keep the global clock.
+- ✅ **Cue preloading:** idle movie clips keep their cue-point frames decoded as well as the start frame (up to 5 pinned frames per clip). A pinned frame far from the playhead (more than 8 frames behind) is never shown as a stand-in for a frame still decoding.
+- ✅ Saved in compositions. REST: layer `transitionStyle`, clip transport `transition` (`null` or `{"seconds","style"}`), play mode `once-clear`, phase `restartWithClip`.
+- ✅ Verified:
+  - 125 unit tests: which transition a trigger uses (clip's own, layer's, a cut), undo during a fade, once & clear frame mapping, clip-relative time and beats, cue frames answered at once after trim, file and REST round trips.
+  - Live renders, red clip into blue over 30 s, captured about a quarter of the way in: crossfade (193, 0, 62); additive (255, 0, 126), the old clip still at full strength; dip (66, 0, 0), fading to black with no blue yet; wipe blue at the left edge, red in the centre and right.
+  - Once & clear on a 3.0 s Hap movie: the layer cleared 3.08 s after the trigger.
+  - Restart with clip, a 60 s colour ramp: 6.1 s along on the global clock, 1.4 s along on the clip's clock (fired about 1.5 s before the capture).
+- Not done: the UI controls were not checked in a capture; the dip and wipe captures checked one point of the transition, not the whole curve.
 
 ### Still open
 | Item | Status |

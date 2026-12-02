@@ -43,9 +43,10 @@ class HapPlayer {
   void request(size_t frame, bool readAhead = true);
   // Frees decoded frames (a clip that is no longer drawn), except a primed frame.
   void trim();
-  // Preloads `frame` (an idle clip's start frame) and keeps it cached, so the clip
-  // shows it at once when fired. Call while the clip is not playing; cheap if done.
-  void prime(size_t frame);
+  // Preloads `frames` (an idle clip's start frame, then cue frames; up to 5) and keeps
+  // them cached, so the clip shows them at once when fired or jumped to a cue.
+  // Call while the clip is not playing; cheap when already done.
+  void prime(const std::vector<size_t>& frames);
   // Render thread: if a newer decoded frame is ready, swaps it into `dxt` and returns true.
   bool takeReady(std::vector<uint8_t>& dxt, size_t& frame);
 

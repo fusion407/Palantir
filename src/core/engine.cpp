@@ -78,7 +78,7 @@ void Engine::pushUndo(const std::string& key) {
 }
 
 void Engine::restoreKeepingPlayState(Composition from) {
-  struct Play { int col, prevCol; double trig, offset, prevTrig, prevOffset, transStart; std::optional<Clip> held; };
+  struct Play { int col, prevCol; double trig, offset, prevTrig, prevOffset, transStart; float fadeSec; TransitionStyle fadeStyle; std::optional<Clip> held; };
   std::map<uint64_t, Play> play;
   for (auto& l : comp_.layers) {
     std::optional<Clip> held = l.held;
@@ -86,7 +86,7 @@ void Engine::restoreKeepingPlayState(Composition from) {
     if (l.activeColumn >= 0 && l.activeColumn < static_cast<int>(l.clips.size()) && l.clips[static_cast<size_t>(l.activeColumn)])
       held = *l.clips[static_cast<size_t>(l.activeColumn)];
     play[l.id] = {l.activeColumn, l.prevColumn, l.triggeredAt, l.startOffset, l.prevTriggeredAt, l.prevStartOffset,
-                  l.transitionStart, held};
+                  l.transitionStart, l.fadeSeconds, l.fadeStyle, held};
   }
   auto valid = [](const Layer& l, int col) {
     return col >= 0 && col < static_cast<int>(l.clips.size()) && l.clips[static_cast<size_t>(col)];
@@ -98,6 +98,8 @@ void Engine::restoreKeepingPlayState(Composition from) {
       l.activeColumn = p.col; l.triggeredAt = p.trig; l.startOffset = p.offset;
       l.prevColumn = p.prevCol; l.prevTriggeredAt = p.prevTrig; l.prevStartOffset = p.prevOffset;
       l.transitionStart = p.transStart;
+      l.fadeSeconds = p.fadeSec;
+      l.fadeStyle = p.fadeStyle;
       l.held = p.held;
       // Same clip still at the same cell? Keep playing it from the grid; otherwise hold it.
       if (l.activeColumn >= 0 && !(valid(l, l.activeColumn) && p.held && l.clips[static_cast<size_t>(l.activeColumn)]->id == p.held->id))
@@ -140,14 +142,19 @@ bool Engine::redo() {
 // ---- triggering ---------------------------------------------------------------
 
 bool Engine::startClip(int layer, int column, double at, double offset) {
-  if (!comp_.clipAt(layer, column)) return false;
+  const Clip* incoming = comp_.clipAt(layer, column);
+  if (!incoming) return false;
   auto& l = comp_.layers[static_cast<size_t>(layer)];
-  // Crossfade from the clip that is playing, if the layer has a transition time.
-  if (l.transitionSeconds > 0.f && l.activeColumn >= 0 && l.activeColumn != column) {
+  // The transition into this clip: its own, or the layer's.
+  const float secs = incoming->ownTransition ? incoming->transitionSeconds : l.transitionSeconds;
+  const TransitionStyle style = incoming->ownTransition ? incoming->transitionStyle : l.transitionStyle;
+  if (secs > 0.f && l.activeColumn >= 0 && l.activeColumn != column) {
     l.prevColumn = l.activeColumn;
     l.prevTriggeredAt = l.triggeredAt;
     l.prevStartOffset = l.startOffset;
     l.transitionStart = at;
+    l.fadeSeconds = secs;
+    l.fadeStyle = style;
   } else {
     l.prevColumn = -1;
     l.transitionStart = -1;
@@ -493,6 +500,24 @@ bool Engine::apply(const Command& command) {
             if (!validLayer(c, t.layer)) return false;
             pushUndo("transition:" + std::to_string(c.layers[static_cast<size_t>(t.layer)].id));
             c.layers[static_cast<size_t>(t.layer)].transitionSeconds = std::clamp(t.seconds, 0.f, 30.f);
+            return true;
+          },
+          [&](const cmd::SetLayerTransitionStyle& t) {
+            if (!validLayer(c, t.layer) || c.layers[static_cast<size_t>(t.layer)].transitionStyle == t.style) return false;
+            pushUndo("");
+            c.layers[static_cast<size_t>(t.layer)].transitionStyle = t.style;
+            return true;
+          },
+          [&](const cmd::SetClipTransition& t) {
+            Clip* clip = c.clipAt(t.layer, t.column);
+            if (!clip) return false;
+            const float secs = std::clamp(t.seconds, 0.f, 30.f);
+            if (clip->ownTransition == t.own && clip->transitionSeconds == secs && clip->transitionStyle == t.style) return false;
+            pushUndo("cliptrans:" + std::to_string(clip->id));  // slider drags merge
+            clip = c.clipAt(t.layer, t.column);
+            clip->ownTransition = t.own;
+            clip->transitionSeconds = secs;
+            clip->transitionStyle = t.style;
             return true;
           },
           [&](const cmd::SetOutput& o) {

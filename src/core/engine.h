@@ -66,6 +66,9 @@ struct SyncClock { double bpm, beats; };
 struct RelinkMedia { std::map<std::filesystem::path, std::filesystem::path> map; };  // external clock (Ableton Link): tempo and beat position now
 struct SetClipChase { int layer, column; bool enabled; Timecode start; };  // follow LTC from `start`  // seconds < 0 clears the cue
 struct SetLayerTransition { int layer; float seconds; };
+struct SetLayerTransitionStyle { int layer; TransitionStyle style; };
+// A clip's own transition (time and style), used instead of its layer's when `own`.
+struct SetClipTransition { int layer, column; bool own; float seconds; TransitionStyle style; };
 struct SetAutopilot { int layer; Autopilot autopilot; };
 struct SetOutput { OutputSetup output; };
 struct SetLayerSolo { int layer; bool solo; };
@@ -95,7 +98,7 @@ using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLay
                              cmd::SetLayerCrossfade, cmd::SetCrossfadeCurve, cmd::GroupLayers, cmd::SetLayerGroup,
                              cmd::SetGroupBypass, cmd::RemoveGroup, cmd::AddDeck, cmd::SelectDeck,
                              cmd::RenameDeck, cmd::RemoveDeck, cmd::SetTimecodeCues,
-                             cmd::RefreshSourceParams, cmd::SetClipChase, cmd::SyncClock, cmd::RelinkMedia, cmd::SetModifiers>;
+                             cmd::RefreshSourceParams, cmd::SetClipChase, cmd::SyncClock, cmd::RelinkMedia, cmd::SetModifiers, cmd::SetLayerTransitionStyle, cmd::SetClipTransition>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1

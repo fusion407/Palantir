@@ -93,6 +93,28 @@ void main() {
   color = vec4(texture(tex, s).rgb, 1.0);
 })";
 
+// Clip-to-clip transition: t = 0 shows `from`, t = 1 shows `to`.
+constexpr const char* kTransitionFS = R"(#version 410 core
+in vec2 uv;
+out vec4 color;
+uniform sampler2D from;
+uniform sampler2D to;
+uniform float t;
+uniform int style;  // 0 crossfade, 1 additive, 2 dip to black, 3 wipe
+void main() {
+  vec4 a = texture(from, uv), b = texture(to, uv);
+  if (style == 1) {         // both at full strength mid-way, then the old one fades
+    color = a * clamp(2.0 - 2.0 * t, 0.0, 1.0) + b * clamp(2.0 * t, 0.0, 1.0);
+  } else if (style == 2) {  // out to black, then in
+    color = t < 0.5 ? a * (1.0 - 2.0 * t) : b * (2.0 * t - 1.0);
+  } else if (style == 3) {  // left to right, soft edge
+    const float w = 0.04;
+    color = mix(a, b, smoothstep(uv.x, uv.x + w, t * (1.0 + w)));
+  } else {
+    color = mix(a, b, t);
+  }
+})";
+
 // Dry/wet crossfade between an effect's input and output.
 constexpr const char* kMixFS = R"(#version 410 core
 in vec2 uv;
@@ -260,7 +282,7 @@ void RenderTarget::destroy() {
 bool Compositor::init(std::string& error) {
   struct { GLuint* prog; const char* src; const char* name; } progs[] = {
       {&movieProg_, kMovieFS, "movie"}, {&blendProg_, kBlendFS, "blend"}, {&masterProg_, kMasterFS, "master"},
-      {&blitProg_, kBlitFS, "blit"},    {&mixProg_, kMixFS, "mix"}};
+      {&blitProg_, kBlitFS, "blit"},    {&mixProg_, kMixFS, "mix"},       {&transProg_, kTransitionFS, "transition"}};
   for (auto& p : progs) {
     *p.prog = makeProgram(p.src, error);
     if (!*p.prog) { error = std::string(p.name) + " shader: " + error; return false; }
@@ -296,7 +318,7 @@ void Compositor::shutdown() {
   for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_, &ledRT_}) t->destroy();
   for (auto& t : screens_) t.destroy();
   for (auto& [i, t] : layerOut_) t.destroy();
-  for (GLuint p : {movieProg_, blendProg_, masterProg_, blitProg_, mixProg_, sliceProg_}) if (p) gl::glDeleteProgram(p);
+  for (GLuint p : {movieProg_, blendProg_, masterProg_, blitProg_, mixProg_, transProg_, sliceProg_}) if (p) gl::glDeleteProgram(p);
   if (sliceVao_) gl::glDeleteVertexArrays(1, &sliceVao_);
   if (sliceVbo_) gl::glDeleteBuffers(1, &sliceVbo_);
   if (vao_) gl::glDeleteVertexArrays(1, &vao_);
@@ -497,6 +519,21 @@ double Compositor::advance(const core::Clip& clip, double triggeredAt, double st
   return ps.pos;
 }
 
+void Compositor::transitionInto(GLuint from, GLuint to, float t, core::TransitionStyle style, const RenderTarget& target) {
+  bindTarget(target);
+  gl::glUseProgram(transProg_);
+  gl::glActiveTexture(GL_TEXTURE0);
+  gl::glBindTexture(GL_TEXTURE_2D, from);
+  gl::glActiveTexture(GL_TEXTURE0 + 1);
+  gl::glBindTexture(GL_TEXTURE_2D, to);
+  gl::glUniform1i(gl::glGetUniformLocation(transProg_, "from"), 0);
+  gl::glUniform1i(gl::glGetUniformLocation(transProg_, "to"), 1);
+  gl::glUniform1f(gl::glGetUniformLocation(transProg_, "t"), t);
+  gl::glUniform1i(gl::glGetUniformLocation(transProg_, "style"), static_cast<int>(style));
+  drawFullscreen();
+  gl::glActiveTexture(GL_TEXTURE0);
+}
+
 void Compositor::mixInto(GLuint dry, GLuint wet, float amount, const RenderTarget& target) {
   bindTarget(target);
   gl::glUseProgram(mixProg_);
@@ -665,30 +702,43 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
     layerPlayhead_[layer.id] = pos;
     const core::Clip* prev = nullptr;
     float t = 1.f;
-    if (layer.prevColumn >= 0 && layer.transitionStart >= 0 && layer.transitionSeconds > 0.f) {
-      t = static_cast<float>((now - layer.transitionStart) / layer.transitionSeconds);
+    if (layer.prevColumn >= 0 && layer.transitionStart >= 0 && layer.fadeSeconds > 0.f) {
+      t = static_cast<float>((now - layer.transitionStart) / layer.fadeSeconds);
       if (t < 1.f) prev = layer.clips[static_cast<size_t>(layer.prevColumn)] ? &*layer.clips[static_cast<size_t>(layer.prevColumn)] : nullptr;
     }
+    // "Play once & clear": a movie that reached its end (either direction) clears its layer.
+    if (slot->playMode == core::PlayMode::OnceClear && slot->source.kind == core::SourceKind::Movie) {
+      const double dur = clipDuration(*slot);
+      if (dur > 0 && now - layer.triggeredAt > 0.05 && (slot->reverse ? pos <= 0.0 : pos >= dur)) endedLayers_.push_back(layer.id);
+    }
+    // A clip's params and effects can count time from when it was fired ("restart with clip").
+    auto clipClock = [&](double triggeredAt) {
+      mod_.clipTime = std::max(0.0, now - triggeredAt);
+      mod_.clipBeats = mod_.clipTime * mod_.bpm / 60.0;
+    };
+    clipClock(layer.triggeredAt);
     clearTarget(scratch_);
     timer_.begin(FrameTimer::Clips);
     const bool drew = renderClip(*slot, resFor(*slot), pos, scratch_);
     timer_.end(FrameTimer::Clips);
-    if (!drew && !prev) continue;
+    if (!drew && !prev) { mod_.clipTime = mod_.clipBeats = -1; continue; }
 
     RenderTarget* pool[3] = {&scratch_, &fxA_, &fxB_};
     timer_.begin(FrameTimer::LayerEffects);
     int cur = applyChain(slot->effects, pool, 0, now);
     if (prev) {
-      // Crossfade: keep the incoming clip in trans_, render the outgoing clip, then mix.
+      // Transition: keep the incoming clip in trans_, render the outgoing clip, then combine.
       mixInto(pool[cur]->tex, pool[cur]->tex, 0.f, trans_);
+      clipClock(layer.prevTriggeredAt);
       const double prevPos = advance(*prev, layer.prevTriggeredAt, layer.prevStartOffset, now);
       clearTarget(scratch_);
       renderClip(*prev, resFor(*prev), prevPos, scratch_);
       const int pc = applyChain(prev->effects, pool, 0, now);
       const int out = (pc + 1) % 3;
-      mixInto(pool[pc]->tex, trans_.tex, std::clamp(t, 0.f, 1.f), *pool[out]);
+      transitionInto(pool[pc]->tex, trans_.tex, std::clamp(t, 0.f, 1.f), layer.fadeStyle, *pool[out]);
       cur = out;
     }
+    mod_.clipTime = mod_.clipBeats = -1;  // layer effects run on global time
     cur = applyChain(layer.effects, pool, cur, now);
     if (routed_[layerIndex]) mixInto(pool[cur]->tex, pool[cur]->tex, 0.f, layerOut_[static_cast<int>(layerIndex)]);
     timer_.end(FrameTimer::LayerEffects);
@@ -735,8 +785,13 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
       if (slot->chaseTimecode || slot->playMode == core::PlayMode::RandomBeat) continue;  // start frame unknown
       ClipRes& r = resFor(*slot);
       if (!r.hap) continue;
-      const size_t frames = r.hap->info().frames;
-      r.hap->prime(slot->reverse && frames ? frames - 1 : 0);
+      const auto& info = r.hap->info();
+      const size_t frames = info.frames;
+      // The start frame, then the frames at the clip's cue points (jumps land on them).
+      std::vector<size_t> pin{slot->reverse && frames ? frames - 1 : 0};
+      for (double cue : slot->cues)
+        if (cue >= 0) pin.push_back(core::movieFrame(slot->playMode, cue, frames, info.fps, 0.0));
+      r.hap->prime(pin);
     }
   }
   // Movies not drawn for ~2 s give back their read-ahead frames (about 12 MB each at 1080p).

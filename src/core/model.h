@@ -37,7 +37,12 @@ enum class SourceKind { Generator, Movie, Spout, Ndi, Camera };
 inline bool isLiveSource(SourceKind k) { return k == SourceKind::Spout || k == SourceKind::Ndi || k == SourceKind::Camera; }
 
 // How a clip's playhead maps to movie frames.
-enum class PlayMode : int { Loop, Bounce, OnceHold, RandomBeat, Count };
+// OnceClear: a movie plays once, then its layer clears (stored as an int: append only).
+enum class PlayMode : int { Loop, Bounce, OnceHold, RandomBeat, OnceClear, Count };
+
+// How a layer changes from one clip to the next over its transition time.
+enum class TransitionStyle : int { Crossfade, Additive, Dip, Wipe, Count };
+const char* transitionStyleName(TransitionStyle s);
 const char* playModeName(PlayMode m);
 // Frame index for a playhead position (seconds). RandomBeat jumps to a pseudo-random
 // frame on every beat. Pure function, used by the renderer and tests.
@@ -81,6 +86,10 @@ struct Clip {
   // Clip time 0 is at `chaseStart`; before it the clip holds its first frame.
   bool chaseTimecode = false;
   Timecode chaseStart;
+  // Transition into this clip: its own time and style instead of the layer's.
+  bool ownTransition = false;
+  float transitionSeconds = 0.5f;
+  TransitionStyle transitionStyle = TransitionStyle::Crossfade;
   std::vector<Param> params;  // generator inputs (ISF); empty for movies
   std::vector<Effect> effects;
 };
@@ -97,6 +106,7 @@ struct Layer {
   std::vector<std::optional<Clip>> clips;  // one slot per column
   std::vector<Effect> effects;
   float transitionSeconds = 0.f;           // crossfade when switching clips (0 = cut)
+  TransitionStyle transitionStyle = TransitionStyle::Crossfade;
   Autopilot autopilot;
   // --- play state (not undone) ---
   int activeColumn = -1;                   // -1 = nothing playing, kHeld = `held` keeps playing
@@ -106,6 +116,8 @@ struct Layer {
   int prevColumn = -1;                     // clip fading out during a transition
   double prevTriggeredAt = 0, prevStartOffset = 0;
   double transitionStart = -1;             // engine time the crossfade began
+  float fadeSeconds = 0.f;                 // the running transition's time and style (the
+  TransitionStyle fadeStyle = TransitionStyle::Crossfade;  // incoming clip's, or the layer's)
 };
 
 // Layers can be grouped: the group's opacity and bypass apply to all members.

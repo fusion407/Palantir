@@ -38,6 +38,8 @@ struct PhaseSource {
   float gain = 1.f;      // Audio: level multiplier
   float threshold = 0.f; // Audio: levels below this map to `from`
   float from = 0.f, to = 1.f;  // output range (param units)
+  // Timeline / BPM on a clip's params: count from when the clip was fired, not global time.
+  bool clipTime = false;
   // Colour / 2D params: the source blends from fromV to toV (RGBA, or x, y).
   std::array<float, 4> fromV{0.f, 0.f, 0.f, 1.f}, toV{1.f, 1.f, 1.f, 1.f};
 };
@@ -97,6 +99,8 @@ struct ModContext {
   std::array<float, kAudioBands> bands{};  // 0..1 smoothed levels
   double clock = 0;           // engine seconds, never replaced by clip time: drives Smooth / Envelope / Jitter
   ModState* state = nullptr;  // null: Smooth and Envelope pass the value through
+  // While a clip and its effects render: seconds and beats since it was fired (else < 0).
+  double clipTime = -1, clipBeats = -1;
 };
 
 float shapeValue(Shape s, double phase);  // phase in [0,1) -> [0,1]

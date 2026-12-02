@@ -20,6 +20,7 @@ json phaseToJson(const PhaseSource& p) {
   return {{"kind", static_cast<int>(p.kind)}, {"shape", static_cast<int>(p.shape)}, {"seconds", p.seconds},
           {"beats", p.beats},                 {"band", static_cast<int>(p.band)},   {"gain", p.gain},
           {"threshold", p.threshold},         {"from", p.from},                     {"to", p.to},
+          {"clipTime", p.clipTime},
           {"fromV", p.fromV},                 {"toV", p.toV}};
 }
 
@@ -37,6 +38,7 @@ void phaseFromJson(const json& j, PhaseSource& p) {
     if (!j.contains(key) || !j[key].is_array()) return;
     for (size_t i = 0; i < 4 && i < j[key].size(); ++i) v[i] = j[key][i].get<float>();
   };
+  p.clipTime = j.value("clipTime", false);
   vec("fromV", p.fromV);
   vec("toV", p.toV);
 }
@@ -188,6 +190,9 @@ json clipToJson(const Clip& cl, const fs::path& base) {
              {"cues", {cl.cues[0], cl.cues[1], cl.cues[2], cl.cues[3]}},
              {"chaseTimecode", cl.chaseTimecode},
              {"chaseStart", formatTimecode(cl.chaseStart)},
+             {"ownTransition", cl.ownTransition},
+             {"transitionSeconds", cl.transitionSeconds},
+             {"transitionStyle", static_cast<int>(cl.transitionStyle)},
              {"params", params},
              {"effects", effectsToJson(cl.effects, base)}};
   if (isLiveSource(cl.source.kind)) jc["sender"] = utf8(cl.source.path.u8string());
@@ -215,6 +220,9 @@ Clip clipFromJson(const json& jc, Composition& c, const fs::path& base, std::vec
   if (jc.contains("cues") && jc["cues"].is_array())
     for (size_t q = 0; q < static_cast<size_t>(kCueSlots) && q < jc["cues"].size(); ++q) cl.cues[q] = jc["cues"][q].get<double>();
   cl.chaseTimecode = jc.value("chaseTimecode", false);
+  cl.ownTransition = jc.value("ownTransition", false);
+  cl.transitionSeconds = std::clamp(jc.value("transitionSeconds", 0.5f), 0.f, 30.f);
+  cl.transitionStyle = static_cast<TransitionStyle>(std::clamp(jc.value("transitionStyle", 0), 0, static_cast<int>(TransitionStyle::Count) - 1));
   if (auto tc = parseTimecode(jc.value("chaseStart", "00:00:00:00"))) cl.chaseStart = *tc;
   else warnings.push_back("bad chase timecode '" + jc.value("chaseStart", "") + "' on clip " + cl.name);
   if (cl.source.kind == SourceKind::Generator) {
@@ -388,6 +396,7 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
                {"crossfade", static_cast<int>(l.crossfade)},
                {"group", [&] { for (size_t g = 0; g < c.groups.size(); ++g) if (c.groups[g].id == l.group) return static_cast<int>(g); return -1; }()},
                {"transition", l.transitionSeconds},
+               {"transitionStyle", static_cast<int>(l.transitionStyle)},
                {"autopilot", {{"mode", static_cast<int>(l.autopilot.mode)}, {"inBeats", l.autopilot.inBeats},
                               {"amount", l.autopilot.amount}}},
                {"effects", effectsToJson(l.effects, base)}};
@@ -442,6 +451,7 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
       l.crossfade = static_cast<CrossfadeSide>(std::clamp(jl.value("crossfade", 0), 0, static_cast<int>(CrossfadeSide::Count) - 1));
       if (const int gi = jl.value("group", -1); gi >= 0 && gi < static_cast<int>(c.groups.size())) l.group = c.groups[static_cast<size_t>(gi)].id;
       l.transitionSeconds = jl.value("transition", 0.f);
+      l.transitionStyle = static_cast<TransitionStyle>(std::clamp(jl.value("transitionStyle", 0), 0, static_cast<int>(TransitionStyle::Count) - 1));
       if (jl.contains("autopilot")) {
         const auto& ja = jl["autopilot"];
         l.autopilot.mode = static_cast<AutopilotMode>(std::clamp(ja.value("mode", 0), 0, static_cast<int>(AutopilotMode::Count) - 1));
