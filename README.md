@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M25**: clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter, expressions), MIDI / OSC / keyboard control (endless encoders, OSCQuery discovery), composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with stereo sound, ISF shaders that draw the audio (waveform and spectrum inputs), NDI® output with sound, a REST / WebSocket API (with an optional access token) with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, AI depth and segmentation nodes, and log files, crash reports and crash recovery. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M25**: clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, FFGL mixer plugins as blend modes, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter, expressions), MIDI / OSC / keyboard control (endless encoders, OSCQuery discovery), composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with stereo sound, ISF shaders that draw the audio (waveform and spectrum inputs), NDI® output with sound, a REST / WebSocket API (with an optional access token) with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, AI depth and segmentation nodes, and log files, crash reports and crash recovery. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 142 unit tests |
+| `palantir_tests` | 144 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -42,6 +42,7 @@ The library panel lists these kinds of item:
 | **[MOV]** | Hap movie | `media/` |
 | **[FFGL]** | FFGL 2 effect plugin (`.dll`) | `plugins/` next to the exe |
 | **[FFGL GEN]** | FFGL 2 source (generator) plugin (`.dll`): plays as a clip | `plugins/` next to the exe |
+| **[FFGL MIX]** | FFGL 2 mixer plugin (`.dll`): a layer blend mode, picked in the layer's blend list | `plugins/` next to the exe |
 | **[GRAPH]** / **[FX GRAPH]** | Node graph (`.pgraph`): a generator, or an effect if it has an *Input* node | `graphs/` |
 | **[SPOUT]** | Live Spout sender from another app. The list refreshes every 2 s. | — |
 
@@ -90,6 +91,8 @@ The demo grid shows off modulation:
 | Change how a layer moves between clips | Layer properties → *Transition* time and style: crossfade, additive, dip to black, or wipe. A clip can override it with *Own transition* (its own time and style, or a cut). |
 | Play a movie once and clear the layer | Clip play mode → *Play once & clear* |
 | Start an animation from the top each time a clip fires | On a clip's parameter driven by Timeline or BPM, tick *restart* |
+| Blend a layer with an FFGL mixer | The layer's blend list shows the mixer plugins found in `plugins/` under *FFGL mixers*. The mixer gets the layers below and this layer; the layer's opacity fades its result in. Its parameters appear in the layer's properties and at `layers/N/blend/<name>` (OSC, MIDI learn, REST). Over REST: `PUT /layers/{n}` with `{"blendPlugin":"C:/.../mixer.dll"}` (or `null`). |
+| Send one group of layers to its own output | *Output setup* → a slice → *Source* → *Group: …*. That slice shows only the group's layers, blended together on their own (with their opacities and the group's), for example the band's backdrop on one projector and the full mix on another. |
 | Shape a value with a formula | On any parameter: *Add modifier* → *Expression*, then type a formula of `x` (the value so far, 0..1), `t`, `beat`, `bpm`, `bass`, `lowmid`, `mid`, `high`, `level`, for example `x * (0.5 + 0.5 * sin(beat * pi))` or `bass > 0.6 ? 1 : x`. Hover the field for the full list. A mistake is shown in red and the value passes through. |
 | Fade colours through the rainbow | On a colour driven by a source, tick *via hue*: red to blue then passes through magenta instead of a dull purple. |
 | Choose a camera's resolution and rate | Select the camera clip → *Camera mode*. The list shows what the device offers once it is open; *Automatic* is the largest picture up to 1920×1080. The choice is per device and is remembered. |

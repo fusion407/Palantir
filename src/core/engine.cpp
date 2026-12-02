@@ -377,6 +377,26 @@ bool Engine::apply(const Command& command) {
             c.layers[static_cast<size_t>(s.layer)].blend = s.mode;
             return true;
           },
+          [&](const cmd::SetLayerBlendPlugin& s) {
+            if (!validLayer(c, s.layer)) return false;
+            Layer& l = c.layers[static_cast<size_t>(s.layer)];
+            if (l.blendPlugin == s.plugin) return false;
+            std::vector<Param> params;
+            if (!s.plugin.empty()) {
+              FfglInfo info;
+              std::string err;
+              if (!queryFfgl(s.plugin, info, err) || info.type != ffgl::FF_MIXER) return false;
+              params = paramsFromFfgl(info, c);
+              for (auto& p : params)  // switching between versions of a plugin keeps matching settings
+                for (auto& old : l.blendParams)
+                  if (old.name == p.name && old.type == p.type) { std::copy(old.value, old.value + 4, p.value); p.phase = old.phase; p.modifiers = old.modifiers; }
+            }
+            pushUndo("");
+            Layer& layer = c.layers[static_cast<size_t>(s.layer)];
+            layer.blendPlugin = s.plugin;
+            layer.blendParams = std::move(params);
+            return true;
+          },
           [&](const cmd::SetLayerBypass& s) {
             if (!validLayer(c, s.layer)) return false;
             pushUndo("");

@@ -719,7 +719,8 @@ int main(int argc, char** argv) {
         if (!e.is_regular_file()) continue;
         const ui::LibKind k = ui::classifyFile(e.path());
         const char* kind = k == ui::LibKind::Movie ? "movie" : k == ui::LibKind::Generator ? "generator"
-                         : k == ui::LibKind::Effect ? (e.path().extension() == ".dll" ? "ffgl" : "effect") : nullptr;
+                         : k == ui::LibKind::Effect ? (e.path().extension() == ".dll" ? "ffgl" : "effect")
+                         : k == ui::LibKind::Mixer ? "ffgl-mixer" : nullptr;
         const auto u8 = e.path().generic_u8string();
         if (kind) items.push_back({kind, e.path().filename().string(), std::string(reinterpret_cast<const char*>(u8.data()), u8.size())});
       }

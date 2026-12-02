@@ -43,6 +43,8 @@ class Compositor {
   // Renders the whole composition at engine time `now` into finalTexture().
   void render(const core::Composition& comp, double now, const core::ModContext& mod);
   GLuint finalTexture() const { return final_.tex; }
+  // Why a layer's FFGL mixer plugin can't be used ("" if fine or none).
+  std::string mixerError(uint64_t layerId) const;
   // This frame's audio for ISF `audio` / `audioFFT` inputs: interleaved stereo samples
   // (-1..1, oldest first) and spectrum levels (0..1, low to high).
   void setAudio(const std::vector<float>& stereo, const std::vector<float>& spectrum);
@@ -161,6 +163,22 @@ class Compositor {
   RenderTarget compA_, compB_, scratch_, fxA_, fxB_, trans_, final_, ledRT_;
   std::vector<RenderTarget> screens_;
   std::map<int, RenderTarget> layerOut_;  // per-layer images for slices that route a single layer
+  // Per-group composites for slices that route a layer group (ping-pong pair).
+  struct GroupOut {
+    RenderTarget t[2];
+    int front = 0;
+  };
+  std::map<uint64_t, GroupOut> groupOut_;
+  // FFGL mixer plugins used as layer blend modes, by layer id.
+  struct MixerRes {
+    std::unique_ptr<FfglInstance> ffgl;
+    std::filesystem::path path;
+    std::string error;
+  };
+  std::map<uint64_t, MixerRes> mixers_;
+  RenderTarget mixOut_;
+  // Blends `layerTex` over `base` into `dst` with the layer's blend mode or FFGL mixer.
+  void blendLayer(const core::Layer& layer, GLuint base, GLuint layerTex, float opacity, const RenderTarget& dst);
   std::vector<bool> routed_;              // which layers some slice routes this frame
   GLuint sliceProg_ = 0, sliceVao_ = 0, sliceVbo_ = 0;
   std::vector<float> sliceVerts_;

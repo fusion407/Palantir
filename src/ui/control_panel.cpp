@@ -66,7 +66,8 @@ LibKind classifyFile(const std::filesystem::path& p) {
     FfglInfo info;
     std::string err;
     if (!queryFfgl(p, info, err)) return LibKind::Unsupported;
-    return info.type == ffgl::FF_EFFECT ? LibKind::Effect : info.type == ffgl::FF_SOURCE ? LibKind::Generator : LibKind::Unsupported;
+    return info.type == ffgl::FF_EFFECT ? LibKind::Effect : info.type == ffgl::FF_SOURCE ? LibKind::Generator
+           : info.type == ffgl::FF_MIXER ? LibKind::Mixer : LibKind::Unsupported;
   }
   if (ext == ".pgraph") {
     core::graph::Graph g;
@@ -874,6 +875,7 @@ void ControlPanel::drawBrowser(AppState& app) {
     const auto& e = entries_[i];
     const bool isGraph = e.path.extension() == ".pgraph";
     const char* tag = isGraph ? (e.kind == LibKind::Effect ? "[FX GRAPH] " : "[GRAPH] ")
+                      : e.kind == LibKind::Mixer ? "[FFGL MIX] "
                       : e.kind == LibKind::Movie ? "[MOV] "
                       : e.kind != LibKind::Effect ? (e.path.extension() == ".dll" ? "[FFGL GEN] " : "[GEN] ")
                       : e.path.extension() == ".dll" ? "[FFGL] " : "[FX]  ";
@@ -882,10 +884,11 @@ void ControlPanel::drawBrowser(AppState& app) {
     if (isGraph && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) app.editGraph = e.path;
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s\n%s%s", e.path.string().c_str(),
-                        e.kind == LibKind::Effect ? "Drag onto a clip, a layer panel, or the preview (composition)"
-                                                  : "Drag onto a grid cell",
+                        e.kind == LibKind::Effect   ? "Drag onto a clip, a layer panel, or the preview (composition)"
+                        : e.kind == LibKind::Mixer ? "A blend mode: pick it in a layer's blend list"
+                                                   : "Drag onto a grid cell",
                         isGraph ? "\nDouble-click to edit the graph" : "");
-    if (ImGui::BeginDragDropSource()) {
+    if (e.kind != LibKind::Mixer && ImGui::BeginDragDropSource()) {
       const size_t idx = i;
       ImGui::SetDragDropPayload(kFilePayload, &idx, sizeof idx);
       ImGui::Text("%s", e.label.c_str());
@@ -998,11 +1001,26 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
       if (ImGui::SliderFloat("##op", &op, 0.f, 1.f, "Opacity %.2f")) out.push_back(SetLayerOpacity{li, op});
     }
     ImGui::SetNextItemWidth(kLayerPanelW - 76);
-    if (ImGui::BeginCombo("##blend", blendModeName(layer.blend))) {
+    const std::string blendLabel = layer.blendPlugin.empty() ? blendModeName(layer.blend) : "FFGL: " + layer.blendPlugin.stem().string();
+    if (ImGui::BeginCombo("##blend", blendLabel.c_str())) {
       for (int m = 0; m < static_cast<int>(BlendMode::Count); ++m)
-        if (ImGui::Selectable(blendModeName(static_cast<BlendMode>(m)), m == static_cast<int>(layer.blend)))
+        if (ImGui::Selectable(blendModeName(static_cast<BlendMode>(m)), layer.blendPlugin.empty() && m == static_cast<int>(layer.blend))) {
+          if (!layer.blendPlugin.empty()) out.push_back(SetLayerBlendPlugin{li, {}});
           out.push_back(SetLayerBlend{li, static_cast<BlendMode>(m)});
+        }
+      bool anyMixer = false;
+      for (const auto& e : entries_) {
+        if (e.kind != LibKind::Mixer) continue;
+        if (!anyMixer) ImGui::SeparatorText("FFGL mixers");
+        anyMixer = true;
+        if (ImGui::Selectable(e.label.c_str(), layer.blendPlugin == e.path)) out.push_back(SetLayerBlendPlugin{li, e.path});
+      }
       ImGui::EndCombo();
+    }
+    if (!layer.blendPlugin.empty() && ImGui::IsItemHovered()) {
+      const std::string err = rc.mixerError(layer.id);
+      ImGui::SetTooltip("FFGL mixer %s%s%s\nIts parameters are under the layer (layers/%d/blend/...)", layer.blendPlugin.string().c_str(),
+                        err.empty() ? "" : "\nCan't be used: ", err.c_str(), li + 1);
     }
     ImGui::SameLine();
     if (layer.solo) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.9f, 0.75f, 0.1f, 1));
@@ -1173,6 +1191,12 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
       const auto& l = comp.layers[static_cast<size_t>(li)];
       ImGui::TextDisabled("LAYER  %s", l.name.c_str());
       drawParamRow(l.opacity, mod, out);
+      if (!l.blendPlugin.empty()) {
+        ImGui::SeparatorText(("Blend: " + l.blendPlugin.stem().string()).c_str());
+        if (const std::string err = rc.mixerError(l.id); !err.empty()) ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "%s", err.c_str());
+        for (const auto& p : l.blendParams) drawParamRow(p, mod, out);
+        if (l.blendParams.empty()) ImGui::TextDisabled("(this mixer has no parameters)");
+      }
       ImGui::SeparatorText("Group");
       {
         const LayerGroup* g = comp.groupById(l.group);
@@ -1713,13 +1737,20 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
   }
   if (sl) {
     ImGui::Checkbox("Enabled##sl", &sl->enabled);
-    const std::string src = sl->sourceLayer < 0 ? "Composition" : "Layer " + std::to_string(sl->sourceLayer + 1);
+    std::string src = sl->sourceLayer < 0 ? "Composition" : "Layer " + std::to_string(sl->sourceLayer + 1);
+    for (auto& g : comp.groups)
+      if (g.id == sl->sourceGroup) src = "Group: " + g.name;
     if (ImGui::BeginCombo("Source", src.c_str())) {
-      if (ImGui::Selectable("Composition", sl->sourceLayer < 0)) sl->sourceLayer = -1;
+      if (ImGui::Selectable("Composition", sl->sourceLayer < 0 && !sl->sourceGroup)) { sl->sourceLayer = -1; sl->sourceGroup = 0; }
       for (int l = 0; l < static_cast<int>(comp.layers.size()); ++l)
-        if (ImGui::Selectable(comp.layers[static_cast<size_t>(l)].name.c_str(), l == sl->sourceLayer)) sl->sourceLayer = l;
+        if (ImGui::Selectable(comp.layers[static_cast<size_t>(l)].name.c_str(), !sl->sourceGroup && l == sl->sourceLayer)) { sl->sourceLayer = l; sl->sourceGroup = 0; }
+      if (!comp.groups.empty()) ImGui::SeparatorText("Layer groups");
+      for (auto& g : comp.groups)
+        if (ImGui::Selectable(("Group: " + g.name).c_str(), g.id == sl->sourceGroup)) { sl->sourceGroup = g.id; sl->sourceLayer = -1; }
       ImGui::EndCombo();
     }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("What this slice shows: the whole composition, one layer, or one layer group (its layers blended on their own)");
     float in[4] = {sl->inX, sl->inY, sl->inW, sl->inH};
     if (ImGui::DragFloat4("Input x y w h", in, 0.002f, 0.f, 1.f, "%.3f")) { sl->inX = in[0]; sl->inY = in[1]; sl->inW = std::max(0.01f, in[2]); sl->inH = std::max(0.01f, in[3]); }
     int grid[2] = {sl->gridCols, sl->gridRows};

@@ -16,7 +16,7 @@
 
 namespace palantir::ui {
 
-enum class LibKind { Unsupported, Generator, Movie, Effect };
+enum class LibKind { Unsupported, Generator, Movie, Effect, Mixer };  // Mixer: an FFGL mixer, used as a blend mode
 
 // Classifies a file for the library / drag-and-drop (parses ISF headers).
 LibKind classifyFile(const std::filesystem::path& p);

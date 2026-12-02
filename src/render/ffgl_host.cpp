@@ -18,7 +18,10 @@ FfglInstance::~FfglInstance() {
 bool FfglInstance::create(const std::filesystem::path& dll, int width, int height, std::string& error) {
   lib_ = core::FfglLibrary::load(dll, error);
   if (!lib_) return false;
-  if (lib_->info().type != FF_EFFECT && lib_->info().type != FF_SOURCE) { error = "FFGL mixers are not supported"; return false; }
+  if (lib_->info().type != FF_EFFECT && lib_->info().type != FF_SOURCE && lib_->info().type != FF_MIXER) {
+    error = "unknown FFGL plugin type";
+    return false;
+  }
   static const SetHostinfoStruct host{"Palantir", "0.4"};
   lib_->call(FF_SET_HOSTINFO, mixedP(const_cast<SetHostinfoStruct*>(&host)));
   FFGLViewportStruct vp{0, 0, static_cast<unsigned>(width), static_cast<unsigned>(height)};
@@ -31,9 +34,21 @@ bool FfglInstance::create(const std::filesystem::path& dll, int width, int heigh
 }
 
 bool FfglInstance::isSource() const { return lib_ && lib_->info().type == FF_SOURCE; }
+bool FfglInstance::isMixer() const { return lib_ && lib_->info().type == FF_MIXER; }
 
 void FfglInstance::process(GLuint inputTex, int width, int height, GLuint targetFbo,
                            const std::vector<core::Param>& params, const core::ModContext& mod) {
+  run(&inputTex, inputTex ? 1u : 0u, width, height, targetFbo, params, mod);  // a source gets no inputs
+}
+
+void FfglInstance::processMix(GLuint a, GLuint b, int width, int height, GLuint targetFbo,
+                              const std::vector<core::Param>& params, const core::ModContext& mod) {
+  const GLuint inputs[2] = {a, b};
+  run(inputs, 2, width, height, targetFbo, params, mod);
+}
+
+void FfglInstance::run(const GLuint* inputTexs, unsigned count, int width, int height, GLuint targetFbo,
+                       const std::vector<core::Param>& params, const core::ModContext& mod) {
   if (!inst_) return;
   if (width != w_ || height != h_) {
     FFGLViewportStruct vp{0, 0, static_cast<unsigned>(width), static_cast<unsigned>(height)};
@@ -59,10 +74,11 @@ void FfglInstance::process(GLuint inputTex, int width, int height, GLuint target
     }
   }
 
-  FFGLTextureStruct tex{static_cast<FFUInt32>(width), static_cast<FFUInt32>(height), static_cast<FFUInt32>(width),
-                        static_cast<FFUInt32>(height), inputTex};
-  FFGLTextureStruct* inputs[1] = {&tex};
-  ProcessOpenGLStruct pgl{inputTex ? 1u : 0u, inputTex ? inputs : nullptr, targetFbo};  // a source gets no inputs
+  FFGLTextureStruct tex[2];
+  FFGLTextureStruct* inputs[2] = {&tex[0], &tex[1]};
+  for (unsigned i = 0; i < count && i < 2; ++i)
+    tex[i] = {static_cast<FFUInt32>(width), static_cast<FFUInt32>(height), static_cast<FFUInt32>(width), static_cast<FFUInt32>(height), inputTexs[i]};
+  ProcessOpenGLStruct pgl{count, count ? inputs : nullptr, targetFbo};
   gl::glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
   gl::glViewport(0, 0, width, height);
   gl::glActiveTexture(GL_TEXTURE0);

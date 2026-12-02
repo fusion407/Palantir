@@ -32,6 +32,7 @@ struct Slice {
   std::string name = "Slice";
   bool enabled = true;
   int sourceLayer = -1;  // -1 = whole composition, else a layer index (0-based)
+  uint64_t sourceGroup = 0;  // a LayerGroup id: just that group's layers, blended (wins over sourceLayer)
   float inX = 0, inY = 0, inW = 1, inH = 1;  // input rect in the composition
   int gridCols = 1, gridRows = 1;            // warp grid cells
   std::vector<Vec2> points;                  // (cols+1)*(rows+1), row-major from the top-left

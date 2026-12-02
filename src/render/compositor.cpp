@@ -328,7 +328,52 @@ void Compositor::setAudio(const std::vector<float>& stereo, const std::vector<fl
   isf::setAudioTextures(audioWaveTex_, audioFftTex_);
 }
 
+void Compositor::blendLayer(const core::Layer& layer, GLuint base, GLuint layerTex, float opacity, const RenderTarget& dst) {
+  GLuint over = layerTex;
+  int mode = static_cast<int>(layer.blend);
+  if (!layer.blendPlugin.empty()) {
+    MixerRes& m = mixers_[layer.id];
+    if (m.path != layer.blendPlugin) {  // (re)load
+      m.path = layer.blendPlugin;
+      m.error.clear();
+      m.ffgl = std::make_unique<FfglInstance>();
+      std::string err;
+      if (!m.ffgl->create(layer.blendPlugin, dst.w, dst.h, err)) { m.error = err; m.ffgl.reset(); }
+      else if (!m.ffgl->isMixer()) { m.error = "this FFGL plugin is not a mixer"; m.ffgl.reset(); }
+      if (!m.error.empty()) std::fprintf(stderr, "[ffgl] mixer %s: %s\n", layer.blendPlugin.string().c_str(), m.error.c_str());
+    }
+    if (m.ffgl) {
+      // The plugin mixes the layers below with this layer; opacity then fades its result in.
+      clearTarget(mixOut_);
+      m.ffgl->processMix(base, layerTex, mixOut_.w, mixOut_.h, mixOut_.fbo, layer.blendParams, mod_);
+      over = mixOut_.tex;
+      mode = 0;  // Normal
+    }
+  }
+  bindTarget(dst);
+  gl::glUseProgram(blendProg_);
+  gl::glActiveTexture(GL_TEXTURE0);
+  gl::glBindTexture(GL_TEXTURE_2D, base);
+  gl::glActiveTexture(GL_TEXTURE0 + 1);
+  gl::glBindTexture(GL_TEXTURE_2D, over);
+  gl::glUniform1i(gl::glGetUniformLocation(blendProg_, "base"), 0);
+  gl::glUniform1i(gl::glGetUniformLocation(blendProg_, "layer"), 1);
+  gl::glUniform1f(gl::glGetUniformLocation(blendProg_, "opacity"), opacity);
+  gl::glUniform1i(gl::glGetUniformLocation(blendProg_, "mode"), mode);
+  drawFullscreen();
+  gl::glActiveTexture(GL_TEXTURE0);
+}
+
+std::string Compositor::mixerError(uint64_t layerId) const {
+  auto it = mixers_.find(layerId);
+  return it == mixers_.end() ? std::string() : it->second.error;
+}
+
 void Compositor::shutdown() {
+  mixers_.clear();
+  for (auto& [id, g] : groupOut_) { g.t[0].destroy(); g.t[1].destroy(); }
+  groupOut_.clear();
+  mixOut_.destroy();
   if (audioWaveTex_) gl::glDeleteTextures(1, &audioWaveTex_);
   if (audioFftTex_) gl::glDeleteTextures(1, &audioFftTex_);
   audioWaveTex_ = audioFftTex_ = 0;
@@ -704,7 +749,35 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
   mod_ = mod;
   layerPlayhead_.clear();
   if (final_.w != comp.width || final_.h != comp.height) {
-    for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_}) { t->destroy(); t->create(comp.width, comp.height); }
+    for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_, &mixOut_}) { t->destroy(); t->create(comp.width, comp.height); }
+  }
+  // Layer groups routed to a slice get their own composite.
+  std::vector<uint64_t> routedGroups;
+  for (auto& sc : comp.output.screens)
+    for (auto& sl : sc.slices)
+      if (sc.enabled && sl.enabled && sl.sourceGroup && std::find(routedGroups.begin(), routedGroups.end(), sl.sourceGroup) == routedGroups.end())
+        routedGroups.push_back(sl.sourceGroup);
+  for (auto it = groupOut_.begin(); it != groupOut_.end();) {
+    if (std::find(routedGroups.begin(), routedGroups.end(), it->first) == routedGroups.end()) {
+      it->second.t[0].destroy();
+      it->second.t[1].destroy();
+      it = groupOut_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (uint64_t g : routedGroups) {
+    GroupOut& go = groupOut_[g];
+    for (auto& t : go.t)
+      if (t.w != comp.width || t.h != comp.height) { t.destroy(); t.create(comp.width, comp.height); }
+    go.front = 0;
+    clearTarget(go.t[0]);
+  }
+  // Mixer plugins of layers that no longer use one are released.
+  for (auto it = mixers_.begin(); it != mixers_.end();) {
+    const bool used = std::any_of(comp.layers.begin(), comp.layers.end(),
+                                  [&](const core::Layer& l) { return l.id == it->first && !l.blendPlugin.empty(); });
+    it = used ? std::next(it) : mixers_.erase(it);
   }
   gl::glDisable(GL_BLEND);
   gl::glDisable(GL_SCISSOR_TEST);
@@ -774,19 +847,14 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
     timer_.end(FrameTimer::LayerEffects);
 
     timer_.begin(FrameTimer::Blend);
-    bindTarget(*dst);
-    gl::glUseProgram(blendProg_);
-    gl::glActiveTexture(GL_TEXTURE0);
-    gl::glBindTexture(GL_TEXTURE_2D, src->tex);
-    gl::glActiveTexture(GL_TEXTURE0 + 1);
-    gl::glBindTexture(GL_TEXTURE_2D, pool[cur]->tex);
-    gl::glUniform1i(gl::glGetUniformLocation(blendProg_, "base"), 0);
-    gl::glUniform1i(gl::glGetUniformLocation(blendProg_, "layer"), 1);
-    gl::glUniform1f(gl::glGetUniformLocation(blendProg_, "opacity"), opacity);
-    gl::glUniform1i(gl::glGetUniformLocation(blendProg_, "mode"), static_cast<int>(layer.blend));
-    drawFullscreen();
-    gl::glActiveTexture(GL_TEXTURE0);
+    blendLayer(layer, src->tex, pool[cur]->tex, opacity, *dst);
     std::swap(src, dst);
+    if (layer.group)  // also into its group's own composite, if a slice shows that group
+      if (auto g = groupOut_.find(layer.group); g != groupOut_.end()) {
+        GroupOut& go = g->second;
+        blendLayer(layer, go.t[go.front].tex, pool[cur]->tex, opacity, go.t[1 - go.front]);
+        go.front = 1 - go.front;
+      }
     timer_.end(FrameTimer::Blend);
   }
 
@@ -1012,6 +1080,11 @@ void Compositor::renderOutputs(const core::Composition& comp) {
     gl::glBlendFunc(GL_ONE, GL_ONE);  // overlapping slices in one screen add up (soft edges sum to 1)
     for (const auto& sl : sc.slices) {
       if (!sl.enabled) continue;
+      if (sl.sourceGroup) {  // one layer group, blended on its own (opacities already applied)
+        auto it = groupOut_.find(sl.sourceGroup);
+        if (it != groupOut_.end()) drawSlice(sl, it->second.t[it->second.front].tex, false, sl.brightness);
+        continue;
+      }
       if (sl.sourceLayer >= 0) {
         auto it = layerOut_.find(sl.sourceLayer);
         if (sl.sourceLayer >= static_cast<int>(comp.layers.size()) || it == layerOut_.end()) continue;

@@ -99,6 +99,10 @@ struct Layer {
   std::string name;
   Param opacity;
   BlendMode blend = BlendMode::Normal;
+  // An FFGL mixer plugin (.dll) used as the blend mode instead of `blend` (empty = built-in).
+  // It gets the layers below and this layer as its two inputs; its parameters are blendParams.
+  std::filesystem::path blendPlugin;
+  std::vector<Param> blendParams;
   bool bypassed = false;
   bool solo = false;                       // when any layer is solo, only solo layers show
   CrossfadeSide crossfade = CrossfadeSide::None;
@@ -208,6 +212,7 @@ void forEachParam(Composition& c, Fn&& fn) {
   effects(c.effects);
   for (auto& l : c.layers) {
     fn(l.opacity);
+    for (auto& p : l.blendParams) fn(p);
     effects(l.effects);
     for (auto& slot : l.clips)
       if (slot) { fn(slot->speed); for (auto& p : slot->params) fn(p); effects(slot->effects); }

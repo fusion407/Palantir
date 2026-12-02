@@ -46,6 +46,8 @@ struct RemoveClip { int layer, column; };
 struct MoveClip { int fromLayer, fromColumn, toLayer, toColumn; };
 struct SetLayerOpacity { int layer; float value; };
 struct SetLayerBlend { int layer; BlendMode mode; };
+// An FFGL mixer plugin as the layer's blend mode; an empty path goes back to the built-in mode.
+struct SetLayerBlendPlugin { int layer; std::filesystem::path plugin; };
 struct SetLayerBypass { int layer; bool bypassed; };
 struct SetMasterOpacity { float value; };
 struct AddLayer {};
@@ -98,7 +100,7 @@ using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLay
                              cmd::SetLayerCrossfade, cmd::SetCrossfadeCurve, cmd::GroupLayers, cmd::SetLayerGroup,
                              cmd::SetGroupBypass, cmd::RemoveGroup, cmd::AddDeck, cmd::SelectDeck,
                              cmd::RenameDeck, cmd::RemoveDeck, cmd::SetTimecodeCues,
-                             cmd::RefreshSourceParams, cmd::SetClipChase, cmd::SyncClock, cmd::RelinkMedia, cmd::SetModifiers, cmd::SetLayerTransitionStyle, cmd::SetClipTransition>;
+                             cmd::RefreshSourceParams, cmd::SetClipChase, cmd::SyncClock, cmd::RelinkMedia, cmd::SetModifiers, cmd::SetLayerTransitionStyle, cmd::SetClipTransition, cmd::SetLayerBlendPlugin>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1

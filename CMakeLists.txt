@@ -282,7 +282,7 @@ palantir_warnings(palantir_mcp)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp tests/ndi_test.cpp tests/camera_test.cpp tests/artnet_test.cpp tests/media_test.cpp tests/transport_test.cpp tests/control_api_test.cpp tests/robustness_test.cpp tests/audio_test.cpp tests/polish_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp tests/ndi_test.cpp tests/camera_test.cpp tests/artnet_test.cpp tests/media_test.cpp tests/transport_test.cpp tests/control_api_test.cpp tests/robustness_test.cpp tests/audio_test.cpp tests/polish_test.cpp tests/mixer_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)
@@ -311,6 +311,16 @@ if(WIN32)
     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/Release/plugins)
   palantir_warnings(palantir_test_gradient)
   add_dependencies(palantir_tests palantir_test_gradient)
-  add_dependencies(palantir palantir_test_gradient palantir_test_invert)
+  # A mixer plugin (two inputs), used as a layer blend mode.
+  add_library(palantir_test_mixer SHARED tests/ffgl_test_mixer.cpp src/render/gl.cpp)
+  target_include_directories(palantir_test_mixer PRIVATE src)
+  target_link_libraries(palantir_test_mixer PRIVATE opengl32)
+  set_target_properties(palantir_test_mixer PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/Debug/plugins
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/Release/plugins)
+  palantir_warnings(palantir_test_mixer)
+  add_dependencies(palantir_tests palantir_test_mixer)
+  target_compile_definitions(palantir_tests PRIVATE PALANTIR_TEST_MIXER="$<TARGET_FILE:palantir_test_mixer>")
+  add_dependencies(palantir palantir_test_gradient palantir_test_invert palantir_test_mixer)
   target_compile_definitions(palantir_tests PRIVATE PALANTIR_TEST_SOURCE="$<TARGET_FILE:palantir_test_gradient>")
 endif()

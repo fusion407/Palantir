@@ -157,6 +157,7 @@ json stateObject(const Engine& engine, const std::string& file) {
                {"group", [&]() -> json { for (size_t g = 0; g < c.groups.size(); ++g) if (c.groups[g].id == l.group) return g + 1; return nullptr; }()},
                {"transition", l.transitionSeconds},
                {"transitionStyle", kTransitionStyles[static_cast<int>(l.transitionStyle)]},
+               {"blendPlugin", l.blendPlugin.empty() ? json(nullptr) : json(utf8(l.blendPlugin))},
                {"autopilot", {{"mode", kAutopilot[static_cast<int>(l.autopilot.mode)]}, {"amount", l.autopilot.amount},
                               {"unit", l.autopilot.inBeats ? "beats" : "seconds"}}},
                {"activeColumn", l.activeColumn >= 0 ? json(l.activeColumn + 1) : json(nullptr)},
@@ -454,6 +455,11 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
           ctx.apply(cmd::SetLayerGroup{l, gid});
         }
         if (b.contains("transition")) ctx.apply(cmd::SetLayerTransition{l, b["transition"].get<float>()});
+        if (b.contains("blendPlugin")) {  // an FFGL mixer .dll as the blend mode; null = the built-in mode
+          const std::filesystem::path plug = b["blendPlugin"].is_null() ? std::filesystem::path() : fromUtf8(b["blendPlugin"].get<std::string>());
+          if (plug != comp.layers[static_cast<size_t>(l)].blendPlugin && !ctx.apply(cmd::SetLayerBlendPlugin{l, plug}))
+            return bad("blendPlugin: not an FFGL mixer plugin (or it could not be loaded)");
+        }
         if (b.contains("transitionStyle")) {
           const int st = indexOf(kTransitionStyles, b["transitionStyle"].get<std::string>());
           if (st < 0) return bad("transitionStyle: crossfade|additive|dip|wipe");
@@ -758,7 +764,7 @@ std::string openApiJson() {
       {"post", "/columns", "Add a column.", nullptr},
       {"post", "/columns/{m}/trigger", "Trigger every clip in column m (respects launch quantize).", nullptr},
       {"post", "/layers", "Add a layer.", nullptr},
-      {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"solo":false,"crossfade":"a|b|none","group":1,"transition":0.5,"transitionStyle":"crossfade|additive|dip|wipe","autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
+      {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"solo":false,"crossfade":"a|b|none","group":1,"transition":0.5,"transitionStyle":"crossfade|additive|dip|wipe","blendPlugin":"C:/plugins/mixer.dll","autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
       {"get", "/timecode", "Incoming LTC timecode (when locked), detected fps, and timecode cues.", nullptr},
       {"put", "/timecode/cues", "Replace the timecode cues: trigger a column when timecode passes a time.", R"([{"at":"00:01:30:00","column":2,"name":"Drop"}])"},
       {"post", "/decks", "Add a deck (a separate set of columns and clips) and switch to it.", R"({"name":"Chorus"})"},

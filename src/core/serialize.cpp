@@ -252,7 +252,7 @@ json outputToJson(const OutputSetup& o) {
     for (auto& sl : sc.slices) {
       json pts = json::array();
       for (auto& p : sl.points) pts.push_back(vec2Json(p));
-      js["slices"].push_back({{"id", sl.id}, {"name", sl.name}, {"enabled", sl.enabled}, {"sourceLayer", sl.sourceLayer},
+      js["slices"].push_back({{"id", sl.id}, {"name", sl.name}, {"enabled", sl.enabled}, {"sourceLayer", sl.sourceLayer}, {"sourceGroup", sl.sourceGroup},
                               {"input", {sl.inX, sl.inY, sl.inW, sl.inH}}, {"grid", {sl.gridCols, sl.gridRows}},
                               {"points", pts}, {"smooth", sl.smooth}, {"brightness", sl.brightness},
                               {"mask", [&] { json m = json::array(); for (auto& p : sl.mask) m.push_back(vec2Json(p)); return m; }()},
@@ -296,6 +296,7 @@ OutputSetup outputFromJson(const json& j) {
       sl.name = jl.value("name", sl.name);
       sl.enabled = jl.value("enabled", true);
       sl.sourceLayer = jl.value("sourceLayer", -1);
+      sl.sourceGroup = jl.value("sourceGroup", uint64_t{0});  // an id from the saved file; remapped on load
       if (jl.contains("input") && jl["input"].size() == 4) {
         sl.inX = jl["input"][0]; sl.inY = jl["input"][1]; sl.inW = jl["input"][2]; sl.inH = jl["input"][3];
       }
@@ -365,7 +366,7 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
   j["crossfader"] = paramToJson(c.crossfader);
   j["crossfadeCurve"] = static_cast<int>(c.crossfadeCurve);
   j["groups"] = json::array();
-  for (auto& g : c.groups) j["groups"].push_back({{"name", g.name}, {"opacity", paramToJson(g.opacity)}, {"bypassed", g.bypassed}});
+  for (auto& g : c.groups) j["groups"].push_back({{"id", g.id}, {"name", g.name}, {"opacity", paramToJson(g.opacity)}, {"bypassed", g.bypassed}});
   j["effects"] = effectsToJson(c.effects, base);
   if (!c.output.empty()) j["output"] = outputToJson(c.output);
   j["columns"] = json::array();
@@ -396,6 +397,8 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
     json jl = {{"name", l.name},
                {"opacity", paramToJson(l.opacity)},
                {"blend", static_cast<int>(l.blend)},
+               {"blendPlugin", l.blendPlugin.empty() ? json(nullptr) : pathToJson(l.blendPlugin, base)},
+               {"blendParams", [&] { json a = json::array(); for (auto& p : l.blendParams) a.push_back(paramToJson(p)); return a; }()},
                {"bypassed", l.bypassed},
                {"solo", l.solo},
                {"crossfade", static_cast<int>(l.crossfade)},
@@ -437,8 +440,10 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
     c.crossfader = makeFloatParam(c.newId(), "crossfader", "Crossfader", 0.5f, 0.f, 1.f);
     if (j.contains("crossfader")) applyParam(j["crossfader"], c.crossfader);
     c.crossfadeCurve = static_cast<CrossfadeCurve>(std::clamp(j.value("crossfadeCurve", 1), 0, static_cast<int>(CrossfadeCurve::Count) - 1));
+    std::map<uint64_t, uint64_t> groupIds;  // saved id -> new id (slices refer to groups by id)
     for (auto& jg : j.value("groups", json::array())) {
       LayerGroup g = makeGroup(c, jg.value("name", "Group"));
+      if (jg.contains("id")) groupIds[jg["id"].get<uint64_t>()] = g.id;
       if (jg.contains("opacity")) applyParam(jg["opacity"], g.opacity);
       g.bypassed = jg.value("bypassed", false);
       c.groups.push_back(std::move(g));
@@ -451,6 +456,12 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
       Layer l = makeLayer(c, jl.value("name", "Layer"), c.columns.size());
       if (jl.contains("opacity")) applyParam(jl["opacity"], l.opacity);
       l.blend = static_cast<BlendMode>(std::clamp(jl.value("blend", 0), 0, static_cast<int>(BlendMode::Count) - 1));
+      if (jl.contains("blendPlugin") && jl["blendPlugin"].is_object()) {
+        l.blendPlugin = pathFromJson(jl["blendPlugin"], base);
+        std::string err;
+        if (!sourceParams(l.blendPlugin, c, l.blendParams, false, err)) warnings.push_back("layer '" + l.name + "' blend plugin: " + err);
+        applyParamsByName(jl.value("blendParams", json::array()), l.blendParams, warnings, "layer '" + l.name + "' blend");
+      }
       l.bypassed = jl.value("bypassed", false);
       l.solo = jl.value("solo", false);
       l.crossfade = static_cast<CrossfadeSide>(std::clamp(jl.value("crossfade", 0), 0, static_cast<int>(CrossfadeSide::Count) - 1));
@@ -502,6 +513,11 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
       c.output = outputFromJson(j["output"]);
       for (auto& sc : c.output.screens) { sc.id = c.newId(); for (auto& sl : sc.slices) sl.id = c.newId(); }
       for (auto& f : c.output.fixtures) f.id = c.newId();
+      for (auto& sc : c.output.screens)
+        for (auto& sl : sc.slices) {
+          auto it = groupIds.find(sl.sourceGroup);
+          sl.sourceGroup = it == groupIds.end() ? 0 : it->second;
+        }
     }
     out.comp = std::move(c);
     out.bpm = std::clamp(j.value("bpm", 120.0), 20.0, 400.0);

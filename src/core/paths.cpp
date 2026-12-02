@@ -23,6 +23,7 @@ std::vector<ParamRef> listParams(const Composition& c) {
     const Layer& l = c.layers[n];
     const std::string lp = "layers/" + std::to_string(n + 1) + "/";
     out.push_back({lp + "opacity", &l.opacity});
+    for (auto& p : l.blendParams) out.push_back({lp + "blend/" + p.name, &p});
     addEffects(out, lp, l.effects);
     for (size_t m = 0; m < l.clips.size(); ++m) {
       if (!l.clips[m]) continue;
