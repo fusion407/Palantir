@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <string>
 #include <vector>
 
 #include "core/model.h"
@@ -15,10 +16,12 @@ namespace palantir::core {
 struct MissingFile {
   std::filesystem::path path;
   int clips = 0, effects = 0;  // how many use it
+  std::vector<std::filesystem::path> graphs;  // node graphs (.pgraph) whose nodes use it
 };
 
 // Every file a clip (generator, movie) or effect (ISF, FFGL, graph) uses that does not
-// exist, across all decks, held clips and effect chains. Sorted by path.
+// exist, across all decks, held clips and effect chains, and the pictures and sub-graphs
+// used inside the node graphs they use (recursively). Sorted by path.
 std::vector<MissingFile> findMissingMedia(const Composition& c);
 
 // Looks for missing files by name under `folder` (recursively, case-insensitive),
@@ -31,6 +34,12 @@ std::map<std::filesystem::path, std::filesystem::path> searchFolder(const std::v
 
 // Rewrites paths (old -> new) in clips and effects everywhere. Returns how many were changed.
 int relinkMedia(Composition& c, const std::map<std::filesystem::path, std::filesystem::path>& map);
+
+// Rewrites file references inside the node graphs the composition uses (images, sub-graphs),
+// saving each changed .pgraph file. This changes files on disk and is not undoable.
+// Returns how many node references were changed; `error` gets the first save failure.
+int relinkGraphFiles(const Composition& c, const std::map<std::filesystem::path, std::filesystem::path>& map,
+                     std::string* error = nullptr);
 
 // Calls fn(Clip&) for every clip: grid clips of the active deck, held clips, inactive decks.
 void forEachClip(Composition& c, const std::function<void(Clip&)>& fn);

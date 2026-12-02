@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M24** (with M23): clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter), MIDI / OSC / keyboard control (endless encoders, OSCQuery discovery), composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with stereo sound, ISF shaders that draw the audio (waveform and spectrum inputs), NDI® output with sound, a REST / WebSocket API (with an optional access token) with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, AI depth and segmentation nodes, and log files, crash reports and crash recovery. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M25**: clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter, expressions), MIDI / OSC / keyboard control (endless encoders, OSCQuery discovery), composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with stereo sound, ISF shaders that draw the audio (waveform and spectrum inputs), NDI® output with sound, a REST / WebSocket API (with an optional access token) with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, AI depth and segmentation nodes, and log files, crash reports and crash recovery. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 137 unit tests |
+| `palantir_tests` | 142 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -81,8 +81,8 @@ The demo grid shows off modulation:
 | Run a timecoded show | Control tab → *Read LTC from audio input*. Add cues (*+ Cue* takes the current timecode) that trigger columns as timecode passes them. If LTC is on one channel of a multi-channel interface, choose it under *LTC channel*. |
 | Lock a clip to timecode | Select the clip → *Chase timecode*, and set the timecode where the clip starts (*Set to current* takes the incoming one). The playhead then follows LTC, including jumps and rewinds; with no signal the clip holds its frame. |
 | Sync to a DJ mixer or DAW | Control tab → *Follow MIDI clock*. MIDI Start resyncs the bar. |
-| Send the output over the network | Toolbar → *NDI®* (or `--ndi-out`, `--ndi-name NAME`). Other NDI apps see it as "MACHINE (Palantir)". It sends up to 60 frames a second, read back from the GPU without stalling rendering. The audio input goes with it as stereo sound (untick *sound* next to NDI® to send picture only). |
-| Open a show whose media moved | A red *Missing media (N)* button and window appear. *Locate…* one file (the rest are looked for in the same place), or type a folder and *Search folder*. Over the API: `POST /media/relink {"folder":"D:/Show"}`. |
+| Send the output over the network | Toolbar → *NDI®* (or `--ndi-out`, `--ndi-name NAME`). Other NDI apps see it as "MACHINE (Palantir)". It sends up to 60 frames a second, read back from the GPU without stalling rendering. The audio input goes with it as stereo sound (untick *sound* next to NDI® to send picture only). The frame rate is chosen next to it (24–60, or `--ndi-fps N`). |
+| Open a show whose media moved | A red *Missing media (N)* button and window appear. *Locate…* one file (the rest are looked for in the same place), or pick a folder (*Browse…*) and *Search folder*. Pictures and sub-graphs used inside node graphs are found and fixed too (the `.pgraph` files are updated). Over the API: `POST /media/relink {"folder":"D:/Show"}`. |
 | Fire columns without a stutter | Movie clips keep their first frame decoded while idle, and decode ahead while playing, so a fired column shows the right frame at once. Hover the fps readout to see per-stage timing and how many movie frames were late. |
 | Use a camera or capture card as a clip | Webcams, USB capture devices and virtual cameras appear in the library as **[CAM]**; drag one onto a grid cell. It opens at its largest mode up to 1920×1080, and several clips can share one camera. Over the API: `{"kind":"camera","sender":"Device name"}`. |
 | Use an NDI source as a clip | Live NDI sources appear in the library as **[NDI]**; drag one onto a grid cell. Over the API: `PUT /layers/{n}/clips/{m}` with `{"kind":"ndi","sender":"MACHINE (name)"}`. |
@@ -90,6 +90,9 @@ The demo grid shows off modulation:
 | Change how a layer moves between clips | Layer properties → *Transition* time and style: crossfade, additive, dip to black, or wipe. A clip can override it with *Own transition* (its own time and style, or a cut). |
 | Play a movie once and clear the layer | Clip play mode → *Play once & clear* |
 | Start an animation from the top each time a clip fires | On a clip's parameter driven by Timeline or BPM, tick *restart* |
+| Shape a value with a formula | On any parameter: *Add modifier* → *Expression*, then type a formula of `x` (the value so far, 0..1), `t`, `beat`, `bpm`, `bass`, `lowmid`, `mid`, `high`, `level`, for example `x * (0.5 + 0.5 * sin(beat * pi))` or `bass > 0.6 ? 1 : x`. Hover the field for the full list. A mistake is shown in red and the value passes through. |
+| Fade colours through the rainbow | On a colour driven by a source, tick *via hue*: red to blue then passes through magenta instead of a dull purple. |
+| Choose a camera's resolution and rate | Select the camera clip → *Camera mode*. The list shows what the device offers once it is open; *Automatic* is the largest picture up to 1920×1080. The choice is per device and is remembered. |
 | Draw the sound | Add **audio_scope** from the library: the spectrum and both channels' waveforms. Your own ISF shaders can take `"TYPE": "audio"` (the waveform: one row per channel, left then right, 512 samples, 0.5 = silence) and `"TYPE": "audioFFT"` (1024 linear frequency bins, 0..1) inputs. |
 | Launch on the beat or bar | *Launch quantize*: Off, Beat, or Bar. Pending cells blink until they fire. |
 

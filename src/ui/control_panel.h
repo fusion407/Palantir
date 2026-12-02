@@ -77,6 +77,7 @@ struct AppState {
   bool spoutRefresh = true;
   bool ndiOut = false;              // send the output over NDI
   bool ndiAudio = true;             // ... with the audio input as its sound
+  int ndiFps = 60;                  // ... at this many frames a second
   char ndiName[64] = "Palantir";
   std::vector<std::string> ndiSources;
   bool ndiAvailable = false;
@@ -107,6 +108,7 @@ struct AppState {
   std::vector<core::MissingFile> missingMedia;
   bool showMissing = false;  // the relink window
   // Crash recovery: shown while non-empty; the window sets recoveryAction (1 open, 2 discard).
+  bool cameraModesChanged = false;  // a camera mode was picked: the app saves them
   std::string recoveryText;
   int recoveryAction = 0;
   bool artnetDiscover = false;

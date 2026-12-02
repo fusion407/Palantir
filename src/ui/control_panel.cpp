@@ -9,12 +9,14 @@
 #include <imgui.h>
 
 #include "control/mapping.h"
+#include "core/expr.h"
 #include "core/ffgl_meta.h"
 #include "core/isf_meta.h"
 #include "core/graph.h"
 #include "core/sources.h"
 #include "ui/file_dialog.h"
 #include "ui/graph_editor.h"
+#include "video/camera_io.h"
 #include "core/paths.h"
 
 namespace palantir::ui {
@@ -272,6 +274,9 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
       ImGui::TextDisabled("to");
       ImGui::SameLine();
       changed |= ImGui::ColorEdit4("##to", ph.toV.data(), ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+      ImGui::SameLine();
+      changed |= ImGui::Checkbox("via hue##hue", &ph.hueBlend);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Go round the colour wheel (red, yellow, green ...) instead of straight across");
     } else if (p.type == ParamType::Point2D) {
       const float pl = lo < hi ? lo : 0.f, phi = lo < hi ? hi : 1.f;
       ImGui::SameLine();
@@ -340,6 +345,19 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
           drag("##a", &m.a, 0.005f, 0.f, 1.f, "amount %.2f");
           drag("##b", &m.b, 0.1f, 0.1f, 60.f, "%.1f Hz");
           break;
+        case ModifierKind::Expression: {
+          char buf[256];
+          std::snprintf(buf, sizeof buf, "%s", m.expr.c_str());
+          ImGui::SetNextItemWidth(260);
+          if (ImGui::InputText("##expr", buf, sizeof buf)) { m.expr = buf; changed = true; }
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A formula for the new value (0..1). Names: x (the value so far), t (seconds), beat, bpm,\n"
+                              "bass, lowmid, mid, high, level, pi. Operators: + - * / %% ^ < > <= >= == != && || ! a ? b : c\n"
+                              "Functions: %s\nExamples:  x * (0.5 + 0.5 * sin(beat * pi))    bass > 0.6 ? 1 : x    smoothstep(0.2, 0.8, x)",
+                              Expr::functionList());
+          ImGui::SameLine();
+          break;
+        }
         default: break;
       }
       ImGui::BeginDisabled(i == 0);
@@ -349,6 +367,10 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
       ImGui::SameLine();
       if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove");
+      if (m.kind == ModifierKind::Expression) {
+        std::string err;
+        if (!Expr::cached(m.expr, &err)) ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "%s (the value passes through)", err.c_str());
+      }
       ImGui::PopID();
     }
     if (!modulated && !p.isVector()) {  // a manual value: show what the modifiers make of it
@@ -477,6 +499,12 @@ void ControlPanel::drawMissingMedia(AppState& app, std::vector<Command>& out) {
   ImGui::SetNextItemWidth(420);
   ImGui::InputTextWithHint("##relinkfolder", "Folder to search, e.g. D:\\Show", relinkFolder_, sizeof relinkFolder_);
   ImGui::SameLine();
+  if (ImGui::Button("Browse...##relink"))
+    if (auto dir = folderDialog("Folder to search for the missing files")) {
+      const auto u8 = dir->u8string();
+      std::snprintf(relinkFolder_, sizeof relinkFolder_, "%s", reinterpret_cast<const char*>(u8.c_str()));
+    }
+  ImGui::SameLine();
   ImGui::BeginDisabled(relinkFolder_[0] == 0);
   if (ImGui::Button("Search folder")) {
     const auto found = core::searchFolder(all, std::filesystem::path(reinterpret_cast<const char8_t*>(relinkFolder_)));
@@ -503,6 +531,15 @@ void ControlPanel::drawMissingMedia(AppState& app, std::vector<Command>& out) {
       ImGui::TableNextColumn();
       if (m.clips) ImGui::Text("%d clip%s", m.clips, m.clips == 1 ? "" : "s");
       if (m.effects) { if (m.clips) ImGui::SameLine(); ImGui::Text("%d effect%s", m.effects, m.effects == 1 ? "" : "s"); }
+      if (!m.graphs.empty()) {
+        if (m.clips || m.effects) ImGui::SameLine();
+        ImGui::Text("%d graph%s", static_cast<int>(m.graphs.size()), m.graphs.size() == 1 ? "" : "s");
+        if (ImGui::IsItemHovered()) {
+          std::string names;
+          for (auto& g : m.graphs) names += g.filename().string() + "\n";
+          ImGui::SetTooltip("Used inside these node graphs (relinking updates the .pgraph files):\n%s", names.c_str());
+        }
+      }
       ImGui::TableNextColumn();
       if (ImGui::SmallButton("Locate...")) {
         std::string ext = m.path.extension().string();
@@ -637,6 +674,15 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
     ImGui::SameLine();
     ImGui::Checkbox("sound##ndiaudio", &app.ndiAudio);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Send the audio input (stereo) with the NDI\xC2\xAE picture");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(70);
+    static constexpr int kNdiRates[] = {24, 25, 30, 50, 60};
+    if (ImGui::BeginCombo("##ndifps", (std::to_string(app.ndiFps) + " fps").c_str())) {
+      for (int r : kNdiRates)
+        if (ImGui::Selectable((std::to_string(r) + " fps").c_str(), r == app.ndiFps)) app.ndiFps = r;
+      ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Frames per second sent over NDI\xC2\xAE (match the receiving system: 25/50 for PAL, 30/60 otherwise)");
   }
   if (ndiHovered)
     ImGui::SetTooltip("%s\nNDI\xC2\xAE is a registered trademark of Vizrt NDI AB. More at https://ndi.video/",
@@ -1231,6 +1277,30 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
             ImGui::SameLine();
             ImGui::TextDisabled("(LTC input is off)");
           }
+        }
+      }
+      // Camera / capture card: which of its formats to capture in (per device, shared by its clips).
+      if (c->source.kind == SourceKind::Camera) {
+        const std::string dev = c->source.path.string();
+        const video::CameraStatus st = video::cameraStatus(dev);
+        const video::CameraMode cur = video::cameraMode(dev);
+        ImGui::SetNextItemWidth(220);
+        if (ImGui::BeginCombo("Camera mode", video::describe(cur).c_str())) {
+          if (ImGui::Selectable("Automatic", cur.automatic())) { video::setCameraMode(dev, {}); if (app_) app_->cameraModesChanged = true; }
+          for (const auto& m : st.modes)
+            if (ImGui::Selectable(video::describe(m).c_str(), m == cur)) { video::setCameraMode(dev, m); if (app_) app_->cameraModesChanged = true; }
+          if (st.modes.empty()) ImGui::TextDisabled("(the modes show once the camera is open)");
+          ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("Automatic picks the largest picture up to 1920x1080, then the highest rate.\n"
+                            "Changing it restarts this device for every clip that uses it.");
+        if (st.open) {
+          ImGui::SameLine();
+          ImGui::TextDisabled("%dx%d, %.1f fps", st.width, st.height, st.fps);
+        } else if (!st.error.empty()) {
+          ImGui::SameLine();
+          ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "%s", st.error.c_str());
         }
       }
       // Transition into this clip: the layer's, or its own time and style.

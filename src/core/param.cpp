@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+
+#include "core/expr.h"
 
 namespace palantir::core {
 
@@ -28,7 +31,8 @@ const char* audioBandName(AudioBand b) {
 }
 
 const char* modifierName(ModifierKind k) {
-  static constexpr const char* n[] = {"Smooth", "Envelope", "LFO", "Curve", "Steps", "Invert", "Jitter"};
+  static constexpr const char* n[] = {"Smooth", "Envelope", "LFO", "Curve", "Steps", "Invert", "Jitter", "Expression"};
+  static_assert(std::size(n) == static_cast<size_t>(ModifierKind::Count), "a name per modifier");
   const int i = static_cast<int>(k);
   return i >= 0 && i < static_cast<int>(ModifierKind::Count) ? n[i] : "?";
 }
@@ -44,6 +48,7 @@ Modifier makeModifier(ModifierKind k) {
     case ModifierKind::Steps: m.a = 4.f; break;
     case ModifierKind::Invert: break;
     case ModifierKind::Jitter: m.a = 0.1f; m.b = 8.f; break;
+    case ModifierKind::Expression: m.expr = "x"; break;
     default: break;
   }
   return m;
@@ -125,6 +130,19 @@ float applyModifiersU(const Param& p, const ModContext& ctx, float u) {
       case ModifierKind::Invert:
         u = 1.f - u;
         break;
+      case ModifierKind::Expression: {
+        // A mistake in the formula leaves the value as it is.
+        if (const auto e = Expr::cached(m.expr)) {
+          ExprInputs in;
+          in[ExprVar::X] = u;
+          in[ExprVar::T] = ctx.clock;
+          in[ExprVar::Beat] = ctx.beats;
+          in[ExprVar::Bpm] = ctx.bpm;
+          for (int b = 0; b < kAudioBands; ++b) in.v[static_cast<int>(ExprVar::Bass) + b] = ctx.bands[static_cast<size_t>(b)];
+          u = static_cast<float>(e->eval(in));
+        }
+        break;
+      }
       case ModifierKind::Jitter: {
         const auto step = static_cast<uint64_t>(std::max(0.0, std::floor(ctx.clock * std::max(m.b, 0.01f))));
         u += m.a * 0.5f * hashNoise(p.id * 16 + i, step);
@@ -167,6 +185,31 @@ float phasePosition(const PhaseSource& s, const ModContext& ctx) {
 
 }  // namespace
 
+void rgbToHsv(const float rgb[3], float hsv[3]) {
+  const float r = rgb[0], g = rgb[1], b = rgb[2];
+  const float mx = std::max({r, g, b}), mn = std::min({r, g, b}), d = mx - mn;
+  float h = 0.f;
+  if (d > 1e-6f) {
+    if (mx == r) h = (g - b) / d;
+    else if (mx == g) h = 2.f + (b - r) / d;
+    else h = 4.f + (r - g) / d;
+    h /= 6.f;
+    if (h < 0.f) h += 1.f;
+  }
+  hsv[0] = h;
+  hsv[1] = mx > 1e-6f ? d / mx : 0.f;
+  hsv[2] = mx;
+}
+
+void hsvToRgb(const float hsv[3], float rgb[3]) {
+  const float h = (hsv[0] - std::floor(hsv[0])) * 6.f, s = hsv[1], v = hsv[2];
+  const int i = static_cast<int>(h) % 6;
+  const float f = h - std::floor(h);
+  const float p = v * (1 - s), q = v * (1 - s * f), u = v * (1 - s * (1 - f));
+  const float table[6][3] = {{v, u, p}, {q, v, p}, {p, v, u}, {p, q, v}, {u, p, v}, {v, p, q}};
+  for (int k = 0; k < 3; ++k) rgb[k] = table[i][k];
+}
+
 void evaluate(const Param& p, const ModContext& ctx, float out[4]) {
   for (int i = 0; i < 4; ++i) out[i] = p.value[i];
   if (p.isVector()) {
@@ -175,6 +218,25 @@ void evaluate(const Param& p, const ModContext& ctx, float out[4]) {
     float t = phasePosition(p.phase, ctx);
     if (!p.modifiers.empty()) t = applyModifiersU(p, ctx, t);
     const int n = p.type == ParamType::Point2D ? 2 : 4;
+    if (p.type == ParamType::Color && p.phase.hueBlend) {
+      float a[3], b[3], h[3];
+      rgbToHsv(p.phase.fromV.data(), a);
+      rgbToHsv(p.phase.toV.data(), b);
+      float dh = b[0] - a[0];
+      if (dh > 0.5f) dh -= 1.f;  // the shorter way round
+      if (dh < -0.5f) dh += 1.f;
+      // A grey end has no hue of its own: take the other end's, so only brightness/saturation change.
+      if (a[1] < 1e-4f) a[0] = b[0], dh = 0.f;
+      else if (b[1] < 1e-4f) dh = 0.f;
+      h[0] = a[0] + dh * t;
+      h[0] -= std::floor(h[0]);
+      h[1] = a[1] + (b[1] - a[1]) * t;
+      h[2] = a[2] + (b[2] - a[2]) * t;
+      hsvToRgb(h, out);
+      out[3] = p.phase.fromV[3] + (p.phase.toV[3] - p.phase.fromV[3]) * t;
+      for (int i = 0; i < 4; ++i) out[i] = std::clamp(out[i], 0.f, 1.f);
+      return;
+    }
     for (int i = 0; i < n; ++i) out[i] = p.phase.fromV[static_cast<size_t>(i)] + (p.phase.toV[static_cast<size_t>(i)] - p.phase.fromV[static_cast<size_t>(i)]) * t;
     if (p.type == ParamType::Color)
       for (int i = 0; i < 4; ++i) out[i] = std::clamp(out[i], 0.f, 1.f);

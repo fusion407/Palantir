@@ -4,7 +4,7 @@
 //            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
-//            [--record out.mov] [--spout-out] [--ndi-out] [--ndi-name NAME] [--http-port 8080] [--http-host 127.0.0.1] [--no-http] [--api-token TOKEN]
+//            [--record out.mov] [--spout-out] [--ndi-out] [--ndi-name NAME] [--ndi-fps 60] [--http-port 8080] [--http-host 127.0.0.1] [--no-http] [--api-token TOKEN]
 //            [--no-log] [--recover] [--autosave-seconds 60]
 //            [--fake-ltc HH:MM:SS:FF] [--ltc-channel N] [--audio-device NAME] [--link] [--artnet-discover]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
@@ -54,6 +54,7 @@
 #include "media/recorder.h"
 #include "ui/file_dialog.h"
 #include "video/camera_io.h"
+#include <nlohmann/json.hpp>
 #include "video/ndi_io.h"
 #include "video/spout_io.h"
 #include "stb_image_write.h"
@@ -79,6 +80,7 @@ struct Options {
   bool spoutOut = false;
   bool ndiOut = false;       // send the output over NDI at startup
   std::string ndiName;       // NDI sender name (default "Palantir")
+  int ndiFps = 60;
   fs::path captureScreens;  // prefix for per-screen captures (tests)
   std::string outputPreset; // "blend3": three soft-edged projectors (tests/demo)
   bool outputEditor = false; // open the advanced output editor at startup
@@ -163,6 +165,7 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--spout-out") o.spoutOut = true;
     else if (s == "--ndi-out") o.ndiOut = true;
     else if (s == "--ndi-name") o.ndiName = next();
+    else if (s == "--ndi-fps") o.ndiFps = std::clamp(std::stoi(next()), 1, 120);
     else if (s == "--http-port") o.httpPort = std::stoi(next());
     else if (s == "--http-host") o.httpHost = next();
     else if (s == "--no-http") o.noHttp = true;
@@ -491,6 +494,24 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "[audio] %s\n", aerr.c_str());
   }
 
+  // Camera modes chosen in earlier sessions (per device name).
+  {
+    std::ifstream f(cfg / "cameras.json");
+    if (f) {
+      try {
+        const auto j = nlohmann::json::parse(f);
+        for (auto& [dev, m] : j.items())
+          video::setCameraMode(dev, {m.value("width", 0), m.value("height", 0), m.value("fps", 0.0)});
+      } catch (...) {
+        std::fprintf(stderr, "[camera] cameras.json could not be read\n");
+      }
+    }
+  }
+  auto saveCameraModes = [&] {
+    nlohmann::json j = nlohmann::json::object();
+    for (auto& [dev, m] : video::cameraModes()) j[dev] = {{"width", m.width}, {"height", m.height}, {"fps", m.fps}};
+    std::ofstream(cfg / "cameras.json") << j.dump(2);
+  };
   // Crash handler: dump + log + emergency save of the composition (best effort).
   sys::installCrashHandler({cfg / "crashes",
                             [&](const std::string&) {
@@ -597,6 +618,7 @@ int main(int argc, char** argv) {
     app.ndiAvailable = video::ndiAvailable(&why);
     app.ndiStatus = why;
     app.ndiOut = opt.ndiOut && app.ndiAvailable;
+    app.ndiFps = opt.ndiFps;
     if (!opt.ndiName.empty()) std::snprintf(app.ndiName, sizeof app.ndiName, "%s", opt.ndiName.c_str());
     std::printf("[ndi] %s\n", app.ndiAvailable ? "runtime loaded" : why.c_str());
   }
@@ -977,7 +999,15 @@ int main(int argc, char** argv) {
     app.graphEditorFocused = graphEditor->focused();
     timer.end(render::FrameTimer::Ui);
     if (!g_dropped.empty()) { panel.onFilesDropped(g_dropped, engine.composition(), commands); g_dropped.clear(); }
-    for (auto& c : commands) engine.apply(c);
+    for (auto& c : commands) {
+      // Relinking also fixes pictures and sub-graphs inside node graphs (saved to their files).
+      if (const auto* r = std::get_if<core::cmd::RelinkMedia>(&c)) {
+        std::string gerr;
+        if (const int n = core::relinkGraphFiles(engine.composition(), r->map, &gerr)) std::printf("[relink] %d reference(s) inside node graphs updated\n", n);
+        if (!gerr.empty()) app.fileStatus = "relink: " + gerr;
+      }
+      engine.apply(c);
+    }
     if (app.undoRequested) engine.undo();
     if (app.redoRequested) engine.redo();
     app.undoRequested = app.redoRequested = false;
@@ -1117,7 +1147,7 @@ int main(int argc, char** argv) {
     if (app.spoutOut) spoutOut.send(app.spoutName, compositor.finalTexture(), compositor.width(), compositor.height());
     else if (spoutOut.active()) spoutOut.release();
     if (app.ndiOut) {
-      ndiOut.send(app.ndiName, compositor.finalTexture(), compositor.width(), compositor.height());
+      ndiOut.send(app.ndiName, compositor.finalTexture(), compositor.width(), compositor.height(), app.ndiFps);
       // Sound: what arrived from the audio input since the last frame (stereo), or the synthetic kick.
       const bool wantAudio = app.ndiAudio && ndiOut.active();
       if (!wantAudio || !ndiAudioLive) {  // (re)start: from now on, not from the start of the input
@@ -1321,6 +1351,7 @@ int main(int argc, char** argv) {
         }
       }
     }
+    if (app.cameraModesChanged) { saveCameraModes(); app.cameraModesChanged = false; }
     if (app.recoveryAction != 0) { finishRecovery(app.recoveryAction == 1); app.recoveryAction = 0; }
     if (opt.crashAtFrame >= 0 && frame >= opt.crashAtFrame) sys::crashForTest(opt.crashTest);
 

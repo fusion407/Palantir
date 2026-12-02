@@ -428,6 +428,18 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - The CI build, reproduced locally: a fresh configure of exactly the files git tracks, with NDI and ONNX Runtime off, fetched every dependency, built Release with no errors, and passed all 134 tests (the ML and NDI tests skipped themselves).
 - Not done: the workflow has not run on GitHub (this repository has no remote yet); the dumps were not opened in a debugger; a hang (as opposed to a crash) is not detected.
 
+### M25 — Polish — ✅ done 2026-12-02
+- ✅ **Expression modifier:** a formula as a modifier (`core/expr`): numbers, `+ - * / % ^`, comparisons, `&& || !`, `a ? b : c`, 24 functions (`sin`, `clamp`, `mix`, `smoothstep`, …), and the names `x` (the value so far, 0..1), `t`, `beat`, `bpm`, the five audio bands and `pi`. Compiled once to a small stack program (cached by text) and never giving NaN or infinity; a mistake is reported with its position, shown in red under the field, and the value passes through. Saved in compositions; the REST API refuses a broken formula with the reason.
+- ✅ **Hue blending:** a colour driven by a source can blend round the colour wheel (*via hue*, REST `"blend":"hue"`), the shorter way; a grey end takes the other end's hue so only saturation and brightness change.
+- ✅ **NDI® frame rate:** 24, 25, 30, 50 or 60 frames a second next to the NDI® toggle, or `--ndi-fps N`.
+- ✅ **Relinking:** a *Browse…* folder picker in the *Missing media* window. Pictures and sub-graphs used inside node graphs (recursively) are listed with the graphs that use them, and relinking rewrites those `.pgraph` files with paths relative to each graph (not undoable: they are files on disk). REST `/media/missing` lists the graphs and `/media/relink` reports `graphReferences`.
+- ✅ **Camera modes:** a capture device's native modes are listed once it is open; choosing one (per device, shared by its clips, saved in `cameras.json`) restarts the capture in it, waiting for the old capture to release the device.
+- ✅ Verified:
+  - 142 unit tests: the expression language (precedence, right-associative `^`, the ternary, functions, errors with their messages, no NaN), the modifier on a param (clamping, a broken formula passing the value through, saving, REST refusing a broken one); RGB↔HSV and hue blends (red→blue through magenta, red→green through yellow, grey ends); missing pictures and sub-graphs inside a graph found, searched for and relinked in the file; camera mode bookkeeping.
+  - Opt-in camera test on the USB webcam (frame sizes only): 48 modes listed, and choosing 1184×656 reopened it at 1184×656.
+  - Live, Release: a layer opacity driven by the expression `0.25` read back as 0.25 and drew a quarter-strength picture; a red→blue colour ramp 40% of the way along rendered (37, 0, 27) blended in RGB and (64, 0, 54) via hue, i.e. full strength on the magenta side.
+- Not done: the NDI frame rate was not measured at a receiver; the folder picker and camera mode list were not checked in a capture; FFGL mixer plugins and routing layer groups to separate outputs are still open.
+
 ### Still open
 | Item | Status |
 |---|---|

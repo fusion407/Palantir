@@ -20,7 +20,7 @@ json phaseToJson(const PhaseSource& p) {
   return {{"kind", static_cast<int>(p.kind)}, {"shape", static_cast<int>(p.shape)}, {"seconds", p.seconds},
           {"beats", p.beats},                 {"band", static_cast<int>(p.band)},   {"gain", p.gain},
           {"threshold", p.threshold},         {"from", p.from},                     {"to", p.to},
-          {"clipTime", p.clipTime},
+          {"clipTime", p.clipTime},           {"hueBlend", p.hueBlend},
           {"fromV", p.fromV},                 {"toV", p.toV}};
 }
 
@@ -39,14 +39,18 @@ void phaseFromJson(const json& j, PhaseSource& p) {
     for (size_t i = 0; i < 4 && i < j[key].size(); ++i) v[i] = j[key][i].get<float>();
   };
   p.clipTime = j.value("clipTime", false);
+  p.hueBlend = j.value("hueBlend", false);
   vec("fromV", p.fromV);
   vec("toV", p.toV);
 }
 
 json modifiersToJsonImpl(const std::vector<Modifier>& mods) {
   json arr = json::array();
-  for (auto& m : mods)
-    arr.push_back({{"kind", modifierName(m.kind)}, {"enabled", m.enabled}, {"a", m.a}, {"b", m.b}, {"shape", static_cast<int>(m.shape)}});
+  for (auto& m : mods) {
+    json j = {{"kind", modifierName(m.kind)}, {"enabled", m.enabled}, {"a", m.a}, {"b", m.b}, {"shape", static_cast<int>(m.shape)}};
+    if (m.kind == ModifierKind::Expression) j["expr"] = m.expr;
+    arr.push_back(std::move(j));
+  }
   return arr;
 }
 
@@ -65,6 +69,7 @@ std::vector<Modifier> modifiersFromJsonImpl(const json& arr) {
     m.a = j.value("a", m.a);
     m.b = j.value("b", m.b);
     m.shape = static_cast<Shape>(std::clamp(j.value("shape", static_cast<int>(m.shape)), 0, static_cast<int>(Shape::Count) - 1));
+    if (m.kind == ModifierKind::Expression) m.expr = j.value("expr", m.expr);
     out.push_back(m);
   }
   return out;

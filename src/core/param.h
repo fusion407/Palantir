@@ -42,9 +42,14 @@ struct PhaseSource {
   bool clipTime = false;
   // Colour / 2D params: the source blends from fromV to toV (RGBA, or x, y).
   std::array<float, 4> fromV{0.f, 0.f, 0.f, 1.f}, toV{1.f, 1.f, 1.f, 1.f};
+  // Colour: blend through the hue wheel (the shorter way round) instead of straight across RGB.
+  bool hueBlend = false;
 };
+// Colour conversion used by the hue blend (all components 0..1; hue 0..1 around the wheel).
+void rgbToHsv(const float rgb[3], float hsv[3]);
+void hsvToRgb(const float hsv[3], float rgb[3]);
 
-enum class ModifierKind { Smooth, Envelope, Lfo, Curve, Steps, Invert, Jitter, Count };
+enum class ModifierKind { Smooth, Envelope, Lfo, Curve, Steps, Invert, Jitter, Expression, Count };
 const char* modifierName(ModifierKind k);
 
 // One step in a param's modifier stack. `a` and `b` mean, per kind:
@@ -52,11 +57,14 @@ const char* modifierName(ModifierKind k);
 //   Lfo      a = depth (share of the range), b = period (beats), shape = waveform
 //   Curve    a = gamma (<1 lifts, >1 sinks)  Steps    a = number of levels
 //   Jitter   a = amount (share of the range), b = rate (Hz)        Invert: none
+//   Expression  expr = a formula of x (the value so far, 0..1), t, beat, bpm and the
+//               audio bands (see core/expr.h); its result, clamped to 0..1, is the new value
 struct Modifier {
   ModifierKind kind = ModifierKind::Smooth;
   bool enabled = true;
   float a = 0.2f, b = 0.5f;
   Shape shape = Shape::Sine;
+  std::string expr;  // Expression only
   bool operator==(const Modifier&) const = default;
 };
 Modifier makeModifier(ModifierKind k);  // with sensible defaults

@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "core/expr.h"
 #include "core/media_relink.h"
 #include "core/paths.h"
 #include "core/serialize.h"
@@ -84,6 +85,7 @@ json phaseJson(const PhaseSource& p) {
           {"threshold", p.threshold},                 {"from", p.from},
           {"to", p.to},                               {"fromValue", p.fromV},
           {"restartWithClip", p.clipTime},
+          {"blend", p.hueBlend ? "hue" : "rgb"},
           {"toValue", p.toV}};
 }
 
@@ -268,7 +270,11 @@ HttpResponse paramRoute(const HttpRequest& req, ApiContext& ctx, std::string pat
       const std::string kind = m.value("kind", "");
       bool known = false;
       for (int i = 0; i < static_cast<int>(ModifierKind::Count); ++i) known |= kind == modifierName(static_cast<ModifierKind>(i));
-      if (!known) return bad("kind: Smooth|Envelope|LFO|Curve|Steps|Invert|Jitter");
+      if (!known) return bad("kind: Smooth|Envelope|LFO|Curve|Steps|Invert|Jitter|Expression");
+      if (kind == "Expression") {
+        std::string err;
+        if (!Expr::compile(m.value("expr", std::string("x")), err)) return bad("expr: " + err);
+      }
     }
     if (b.size() > kMaxModifiers) return bad("at most 8 modifiers");
     const auto list = modifiersFromJson(b);
@@ -302,6 +308,11 @@ HttpResponse paramRoute(const HttpRequest& req, ApiContext& ctx, std::string pat
     ph.from = b.value("from", ph.from);
     ph.to = b.value("to", ph.to);
     ph.clipTime = b.value("restartWithClip", ph.clipTime);
+    if (b.contains("blend")) {  // colours: "rgb" (straight) or "hue" (round the colour wheel)
+      const std::string bl = b["blend"].get<std::string>();
+      if (bl != "rgb" && bl != "hue") return bad("blend: rgb|hue");
+      ph.hueBlend = bl == "hue";
+    }
     // Colour / 2D params blend between two values: [r,g,b,a] or [x,y].
     for (auto [key, dst] : {std::pair{"fromValue", &ph.fromV}, std::pair{"toValue", &ph.toV}}) {
       if (!b.contains(key)) continue;
@@ -622,7 +633,11 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
     // --- missing media ---
     if (rest == "media/missing" && m == "GET") {
       json list = json::array();
-      for (auto& f : findMissingMedia(comp)) list.push_back({{"path", utf8(f.path)}, {"clips", f.clips}, {"effects", f.effects}});
+      for (auto& f : findMissingMedia(comp)) {
+        json graphs = json::array();
+        for (auto& g : f.graphs) graphs.push_back(utf8(g));
+        list.push_back({{"path", utf8(f.path)}, {"clips", f.clips}, {"effects", f.effects}, {"graphs", graphs}});
+      }
       return ok({{"missing", list}});
     }
     if (rest == "media/relink" && m == "POST") {
@@ -638,10 +653,14 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
       if (map.empty() && !b.contains("folder")) return bad("body needs \"folder\" or \"map\": [{\"from\",\"to\"}]");
       json done = json::array();
       for (auto& [from, to] : map) done.push_back({{"from", utf8(from)}, {"to", utf8(to)}});
-      if (!map.empty()) ctx.apply(cmd::RelinkMedia{map});
+      int inGraphs = 0;
+      if (!map.empty()) {
+        inGraphs = relinkGraphFiles(comp, map);  // pictures / sub-graphs inside node graphs (files on disk)
+        ctx.apply(cmd::RelinkMedia{map});
+      }
       json still = json::array();
       for (auto& f : findMissingMedia(ctx.engine->composition())) still.push_back(utf8(f.path));
-      return ok({{"relinked", done}, {"stillMissing", still}});
+      return ok({{"relinked", done}, {"graphReferences", inGraphs}, {"stillMissing", still}});
     }
     if (rest == "output/artnet") {
       if (!ctx.artnetNodes) return notFound("Art-Net discovery is not available");

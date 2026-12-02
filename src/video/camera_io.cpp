@@ -1,6 +1,8 @@
 #include "video/camera_io.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -99,8 +101,19 @@ DeviceList& deviceList() {
 
 // The capture thread owns its Feed (shared_ptr) and is detached: ReadSample blocks
 // until the next frame, so closing never waits on a camera that stopped sending.
+std::mutex gModesMutex;
+std::map<std::string, CameraMode> gModes;
+
+CameraMode wantedMode(const std::string& device) {
+  std::lock_guard lk(gModesMutex);
+  auto it = gModes.find(device);
+  return it == gModes.end() ? CameraMode{} : it->second;
+}
+
 struct Feed : std::enable_shared_from_this<Feed> {
   std::string device;
+  CameraMode mode = wantedMode(device);  // what this capture was opened with
+  std::shared_ptr<Feed> previous;        // a capture of the same device being replaced: it must let go first
   std::atomic<bool> stop{false}, done{false};
   std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
   mutable std::mutex m;
@@ -124,6 +137,10 @@ struct Feed : std::enable_shared_from_this<Feed> {
   }
 
   void run() {
+    if (previous) {  // the device can be open only once: wait (up to 3 s) for the old capture to close it
+      for (int i = 0; i < 300 && !previous->done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      previous.reset();
+    }
     MfThread mf;
     ComPtr<IMFMediaSource> source;
     forEachDevice([&](const std::string& n, IMFActivate* a) {
@@ -140,20 +157,30 @@ struct Feed : std::enable_shared_from_this<Feed> {
       return;
     }
     constexpr DWORD kStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
-    // Pick the native format: the largest frame up to 1920x1080, then the highest frame rate.
-    ComPtr<IMFMediaType> best;
+    // Pick the native format: the chosen mode if the device has it, else the largest frame
+    // up to 1920x1080, then the highest frame rate.
+    ComPtr<IMFMediaType> best, chosen;
     uint64_t bestScore = 0;
+    std::vector<CameraMode> modes;
     for (DWORD i = 0;; ++i) {
       ComPtr<IMFMediaType> t;
       if (FAILED(reader->GetNativeMediaType(kStream, i, &t))) break;
       UINT32 w = 0, h = 0, num = 0, den = 1;
       MFGetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, &w, &h);
       MFGetAttributeRatio(t.Get(), MF_MT_FRAME_RATE, &num, &den);
+      const double rate = den ? static_cast<double>(num) / den : 0;
+      const CameraMode cm{static_cast<int>(w), static_cast<int>(h), std::round(rate * 100) / 100};
+      if (std::find(modes.begin(), modes.end(), cm) == modes.end()) modes.push_back(cm);
+      if (!mode.automatic() && !chosen && cm.width == mode.width && cm.height == mode.height && std::abs(cm.fps - mode.fps) < 0.05) chosen = t;
       const uint64_t pixels = std::min<uint64_t>(static_cast<uint64_t>(w) * h, 1920ull * 1080);
       const uint64_t fps = den ? std::min<uint64_t>(num / den, 60) : 0;
       const uint64_t score = pixels * 100 + fps + (static_cast<uint64_t>(w) * h <= 1920ull * 1080 ? 1ull << 40 : 0);
       if (score > bestScore) { bestScore = score; best = t; }
     }
+    std::sort(modes.begin(), modes.end(), [](const CameraMode& a, const CameraMode& b) {
+      return a.width * a.height != b.width * b.height ? a.width * a.height > b.width * b.height : a.fps > b.fps;
+    });
+    if (chosen) best = chosen;
     if (best) reader->SetCurrentMediaType(kStream, nullptr, best.Get());
     ComPtr<IMFMediaType> out;
     MFCreateMediaType(&out);
@@ -175,6 +202,7 @@ struct Feed : std::enable_shared_from_this<Feed> {
       status.error.clear();
       status.width = static_cast<int>(w);
       status.height = static_cast<int>(h);
+      status.modes = modes;
     }
     std::vector<unsigned char> rgba(static_cast<size_t>(w) * h * 4);
     auto rateStart = std::chrono::steady_clock::now();
@@ -243,10 +271,12 @@ std::shared_ptr<FeedHandle> feedFor(const std::string& device) {
   if (auto h = gFeeds[device].lock()) {
     // A capture that ended with an error (unplugged, busy) is retried after a few seconds.
     const bool failed = h->feed->done && std::chrono::steady_clock::now() - h->feed->started > std::chrono::seconds(3);
-    if (!failed) return h;
+    const bool modeChanged = !(h->feed->mode == wantedMode(device));  // reopen in the new mode
+    if (!failed && !modeChanged) return h;
     auto fresh = std::make_shared<Feed>(device);
-    fresh->start();
     h->feed->stop = true;
+    fresh->previous = h->feed;
+    fresh->start();
     h->feed = fresh;
     return h;
   }
@@ -258,6 +288,36 @@ std::shared_ptr<FeedHandle> feedFor(const std::string& device) {
 }
 
 }  // namespace
+
+std::string describe(const CameraMode& m) {
+  if (m.automatic()) return "Automatic";
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%dx%d @ %g", m.width, m.height, m.fps);
+  return buf;
+}
+
+void setCameraMode(const std::string& device, const CameraMode& mode) {
+  std::lock_guard lk(gModesMutex);
+  if (mode.automatic()) gModes.erase(device);
+  else gModes[device] = mode;
+}
+
+CameraMode cameraMode(const std::string& device) { return wantedMode(device); }
+
+std::vector<std::pair<std::string, CameraMode>> cameraModes() {
+  std::lock_guard lk(gModesMutex);
+  return {gModes.begin(), gModes.end()};
+}
+
+CameraStatus cameraStatus(const std::string& device) {
+  std::lock_guard lk(gFeedsMutex);
+  auto it = gFeeds.find(device);
+  if (it == gFeeds.end()) return {};
+  auto h = it->second.lock();
+  if (!h) return {};
+  std::lock_guard lk2(h->feed->m);
+  return h->feed->status;
+}
 
 std::vector<std::string> cameraDevices() {
   DeviceList& d = deviceList();
@@ -307,7 +367,8 @@ bool CameraReceiver::receiveRGBA(const std::string& device, std::vector<unsigned
   const auto now = std::chrono::steady_clock::now();
   // (Re)acquire the device; a failed capture is retried through feedFor() every few seconds.
   if (!impl_->handle || impl_->device != device ||
-      (impl_->handle->feed->done && now - impl_->lastCheck > std::chrono::seconds(3))) {
+      (impl_->handle->feed->done && now - impl_->lastCheck > std::chrono::seconds(3)) ||
+      !(impl_->handle->feed->mode == wantedMode(device))) {  // another mode was chosen
     impl_->handle = feedFor(device);
     impl_->device = device;
     impl_->lastCheck = now;
@@ -331,6 +392,11 @@ CameraStatus CameraReceiver::status() const {
 
 #else  // not Windows
 
+std::string describe(const CameraMode& m) { return m.automatic() ? "Automatic" : std::to_string(m.width) + "x" + std::to_string(m.height); }
+void setCameraMode(const std::string&, const CameraMode&) {}
+CameraMode cameraMode(const std::string&) { return {}; }
+std::vector<std::pair<std::string, CameraMode>> cameraModes() { return {}; }
+CameraStatus cameraStatus(const std::string&) { return {}; }
 std::vector<std::string> cameraDevices() { return {}; }
 void refreshCameraDevices() {}
 struct CameraReceiver::Impl {

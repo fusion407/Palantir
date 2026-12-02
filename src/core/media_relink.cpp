@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <cctype>
 #include <set>
+
+#include "core/graph.h"
+#include "core/sources.h"
 #include <string>
 
 namespace fs = std::filesystem;
 
 namespace palantir::core {
+using namespace palantir::core::graph;
 namespace {
 
 std::string lower(std::string s) {
@@ -26,6 +30,40 @@ int sharedParents(const fs::path& a, const fs::path& b) {
          pa[pa.size() - 1 - n] == pb[pb.size() - 1 - n])
     ++n;
   return n;
+}
+
+// The graph files the composition uses directly (clips and effects), that exist.
+std::vector<fs::path> graphFilesOf(Composition& c) {
+  std::set<fs::path> out;
+  std::error_code ec;
+  auto add = [&](const fs::path& p) { if (isGraphFile(p) && fs::exists(p, ec)) out.insert(p); };
+  forEachClip(c, [&](Clip& cl) { if (cl.source.kind == SourceKind::Generator) add(cl.source.path); });
+  auto fxs = [&](std::vector<Effect>& fx) { for (auto& e : fx) add(e.path); };
+  fxs(c.effects);
+  for (auto& l : c.layers) fxs(l.effects);
+  forEachClip(c, [&](Clip& cl) { fxs(cl.effects); });
+  return {out.begin(), out.end()};
+}
+
+// Walks graph files and the sub-graphs they use (each once): fn(graphFile, graph).
+void forEachGraph(const std::vector<fs::path>& roots, const std::function<void(const fs::path&, Graph&)>& fn) {
+  std::set<fs::path> seen;
+  std::vector<fs::path> todo = roots;
+  std::error_code ec;
+  while (!todo.empty()) {
+    const fs::path file = todo.back();
+    todo.pop_back();
+    if (!seen.insert(file).second) continue;
+    Graph g;
+    std::string err;
+    if (!loadGraph(file, g, err)) continue;
+    fn(file, g);
+    for (auto& n : g.nodes)
+      if (n.type == "subgraph" && !n.file.empty()) {
+        const fs::path sub = resolveNodeFile(file, n.file);
+        if (fs::exists(sub, ec)) todo.push_back(sub);
+      }
+  }
 }
 
 bool fileBased(const Clip& c) { return c.source.kind == SourceKind::Generator || c.source.kind == SourceKind::Movie; }
@@ -79,6 +117,17 @@ std::vector<MissingFile> findMissingMedia(const Composition& comp) {
         ++m.effects;
       }
   });
+  // Inside node graphs: pictures and sub-graphs.
+  forEachGraph(graphFilesOf(c), [&](const fs::path& file, Graph& g) {
+    for (auto& n : g.nodes) {
+      if (n.file.empty()) continue;
+      const fs::path p = resolveNodeFile(file, n.file);
+      if (!missing(p)) continue;
+      auto& m = out[p];
+      m.path = p;
+      if (std::find(m.graphs.begin(), m.graphs.end(), file) == m.graphs.end()) m.graphs.push_back(file);
+    }
+  });
   std::vector<MissingFile> list;
   for (auto& [p, m] : out) list.push_back(m);
   return list;
@@ -119,6 +168,26 @@ std::map<fs::path, fs::path> searchFolder(const std::vector<fs::path>& missing, 
     folderMoves.emplace(m.parent_path(), best->parent_path());
   }
   return found;
+}
+
+int relinkGraphFiles(const Composition& comp, const std::map<fs::path, fs::path>& map, std::string* error) {
+  int changed = 0;
+  Composition& c = const_cast<Composition&>(comp);  // read-only walk
+  forEachGraph(graphFilesOf(c), [&](const fs::path& file, Graph& g) {
+    int here = 0;
+    for (auto& n : g.nodes) {
+      if (n.file.empty()) continue;
+      auto it = map.find(resolveNodeFile(file, n.file));
+      if (it == map.end()) continue;
+      n.file = relativeNodeFile(file, it->second);
+      ++here;
+    }
+    if (here == 0) return;
+    std::string err;
+    if (saveGraph(g, file, err)) changed += here;
+    else if (error && error->empty()) *error = err;
+  });
+  return changed;
 }
 
 int relinkMedia(Composition& c, const std::map<fs::path, fs::path>& map) {

@@ -86,4 +86,25 @@ TEST(camera_devices_list_and_optional_capture) {
   std::printf("  %s: %dx%d, %.1f fps captured, %d new frames seen, mean brightness %.0f/255, error \"%s\"\n", want, w, h, st.fps, got,
               mean, st.error.c_str());
   CHECK(st.error.empty() && got > 10 && w > 0 && h > 0);
+
+  // M25: the device's modes are listed, and choosing another one reopens it in that mode.
+  const auto shared = video::cameraStatus(want);
+  std::printf("  %zu mode(s) offered:", shared.modes.size());
+  for (auto& m : shared.modes) std::printf(" %s;", video::describe(m).c_str());
+  std::printf("\n");
+  CHECK(!shared.modes.empty());
+  video::CameraMode other;
+  for (auto& m : shared.modes)
+    if (m.width != w || m.height != h) { other = m; break; }
+  if (other.automatic()) { std::printf("  (only one frame size offered: mode switch not tested)\n"); return; }
+  video::setCameraMode(want, other);
+  int w2 = 0, h2 = 0;
+  const auto t1 = std::chrono::steady_clock::now();
+  while (!(w2 == other.width && h2 == other.height) && std::chrono::steady_clock::now() - t1 < std::chrono::seconds(8)) {
+    cam.receiveRGBA(want, px, w2, h2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  std::printf("  switched to %s: now %dx%d\n", video::describe(other).c_str(), w2, h2);
+  CHECK(w2 == other.width && h2 == other.height);
+  video::setCameraMode(want, {});
 }
