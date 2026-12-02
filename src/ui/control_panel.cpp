@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <chrono>
+#include <future>
 #include <thread>
 
 #include <imgui.h>
@@ -100,22 +102,43 @@ void ControlPanel::setLibrary(LibraryDirs dirs) {
   libraryChangedOnDisk();  // take the current state as the baseline
 }
 
-bool ControlPanel::libraryChangedOnDisk() {
-  uint64_t h = 1469598103934665603ull;  // FNV-1a over names, sizes and times
+namespace {
+// A fingerprint of the library folders: every file's name, size and time, and every folder.
+uint64_t librarySignature(const std::vector<std::filesystem::path>& dirs) {
+  uint64_t h = 1469598103934665603ull;  // FNV-1a
   auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
-  for (auto& d : dirs_) {
+  for (auto& d : dirs) {
     std::error_code ec;
     for (auto it = std::filesystem::recursive_directory_iterator(d, ec); !ec && it != std::filesystem::recursive_directory_iterator();
          it.increment(ec)) {
-      if (!it->is_regular_file(ec)) continue;
       mix(std::hash<std::wstring>{}(it->path().native()));
+      if (!it->is_regular_file(ec)) continue;
       mix(static_cast<uint64_t>(it->file_size(ec)));
       mix(static_cast<uint64_t>(it->last_write_time(ec).time_since_epoch().count()));
     }
   }
+  return h;
+}
+}  // namespace
+
+bool ControlPanel::libraryChangedOnDisk() {
+  const uint64_t h = librarySignature(dirs_);
   const bool changed = libSignature_ != 0 && h != libSignature_;
   libSignature_ = h;
   return changed;
+}
+
+void ControlPanel::pollLibraryOnDisk() {
+  // The folder walk runs on another thread: a big library must not hold up the frame.
+  if (libScan_.valid() && libScan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    const uint64_t h = libScan_.get();
+    if (libSignature_ != 0 && h != libSignature_) rescan();
+    libSignature_ = h;
+  }
+  if (!libScan_.valid() && ImGui::GetTime() >= nextLibCheck_) {
+    nextLibCheck_ = ImGui::GetTime() + 2.0;
+    libScan_ = std::async(std::launch::async, [dirs = dirs_] { return librarySignature(dirs); });
+  }
 }
 
 struct ControlPanel::ImportJob {
@@ -1164,9 +1187,8 @@ void ControlPanel::drawLibraryFolder(LibKind kind, const std::filesystem::path& 
 
 void ControlPanel::drawBrowser(const Composition& comp, AppState& app, std::vector<Command>& out) {
   for (auto& msg : pollImports()) libStatus_ = msg;
-  if (ImGui::GetTime() >= nextLibCheck_) {  // files added or removed in the folders (e.g. in Explorer)
-    nextLibCheck_ = ImGui::GetTime() + 2.0;
-    if (libraryChangedOnDisk()) rescan();
+  pollLibraryOnDisk();  // files added or removed in the folders (e.g. in Explorer)
+  {
     for (auto it = pendingDeletes_.begin(); it != pendingDeletes_.end();) {  // moved files that were open
       std::error_code ec;
       std::filesystem::remove(*it, ec);
@@ -1358,6 +1380,28 @@ void ControlPanel::drawPreviewAndOutput(const Engine& engine, render::Compositor
                       previewFrom_ == PreviewFrom::Library ? "Library file: drag it from the library onto a grid cell to use it"
                                                            : "Selected clip (not live): fire it to send it to the output",
                       err.empty() ? "" : ("\n" + err).c_str());
+  }
+  // Preview sound: volume, and whether it stays muted while the output plays sound.
+  {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor((availW - w) / 2));
+    const float x0 = ImGui::GetCursorPosX();
+    ImGui::AlignTextToFramePadding();
+    const bool muted = app.previewMutedByOutput && app.previewHasSound;
+    ImGui::TextDisabled("Sound");
+    ImGui::SameLine();
+    const float checkW = ImGui::CalcTextSize("Mute while output plays").x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+    ImGui::SetNextItemWidth(std::max(60.f, w - (ImGui::GetCursorPosX() - x0) - checkW - ImGui::GetStyle().ItemSpacing.x));
+    if (muted) ImGui::BeginDisabled();
+    ImGui::SliderFloat("##prevvol", &app.previewVolume, 0.f, 1.f,
+                       muted ? "muted: output playing" : app.previewVolume <= 0.f ? "Muted" : "Vol %.2f");
+    if (muted) ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      ImGui::SetTooltip("%s", muted ? "The output is playing sound, so the preview is muted.\nUntick \"Mute while output plays\" to hear both."
+                                    : !app.previewHasSound ? "Preview volume (this clip has no sound)" : "Preview volume");
+    ImGui::SameLine();
+    ImGui::Checkbox("Mute while output plays", &app.previewAutoMute);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("On: the preview is heard only while no output clip is playing sound,\nso preview and output sounds never mix.");
   }
   ImGui::EndGroup();
   ImGui::Spacing();

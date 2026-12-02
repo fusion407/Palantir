@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 150 unit tests |
+| `palantir_tests` | 152 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -199,9 +199,17 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 ### Sound
 
 - **Sound out** (right column, *AUDIO*) plays the sound tracks of movie clips: `.mp4` and other files Windows decodes (AAC, MP3, PCM, ...), and Hap `.mov` files with PCM sound. Pick the output device (or *Default output*, which follows Windows) and the volume; the bar under it is the level.
-- Sound and picture are controlled separately: **Opacity** (and the master) is the picture only; **Vol** next to it in each layer panel is the layer's sound (`layers/N/volume` for OSC, MIDI, REST and modulation), and each movie clip has its own *Volume* too (`layers/N/clips/M/volume`). A bypassed layer is silent, and with solo on only solo layers play. The sound follows the clip's playhead: transitions (the outgoing clip fades out as the incoming one fades in), loops, cue jumps and speed (which also changes the pitch). Reverse, bounce going backwards and random-beat play silently. The preview is silent.
+- Sound and picture are controlled separately: **Opacity** (and the master) is the picture only; **Vol** next to it in each layer panel is the layer's sound (`layers/N/volume` for OSC, MIDI, REST and modulation), and each movie clip has its own *Volume* too (`layers/N/clips/M/volume`). A bypassed layer is silent, and with solo on only solo layers play. The sound follows the clip's playhead: transitions (the outgoing clip fades out as the incoming one fades in), loops, cue jumps and speed (which also changes the pitch). Reverse, bounce going backwards and random-beat play silently.
+- **The preview has sound too**, with its own volume under the preview player. With *Mute while output plays* ticked (the default) it is heard only while no output clip is playing sound, so preview and output never mix; untick it to hear both.
 - **Listen to** is what audio-reactive parameters follow: a microphone or line input, or an output's *"... - what's playing"*, which follows everything Windows plays through it (music from another app, or Palantir's own clips).
 - Both choices and the volume are remembered (`audio.json` in the settings folder).
+
+### Smooth playback
+
+- Ordinary video files are decoded on their own threads into NV12 (what the decoder produces) and turned into RGB on the GPU. Full HD and bigger use the GPU's decoder (Direct3D 11) when it can; smaller ones decode on the CPU, which is quicker per frame for them. `PALANTIR_HW_DECODE=all` uses the GPU decoder for every size, `PALANTIR_NO_HW_DECODE=1` never.
+- The render thread runs above normal priority and decoders below it, and each software decoder uses a few threads rather than one per core, so starting several clips at once doesn't make the output stutter.
+- A clip that hasn't been drawn for about 2 s drops its read-ahead frames but keeps the frame it starts on decoded, so firing it shows that frame at once; at the end of a clip its first frames are decoded in advance, so loops restart without a gap.
+- *Performance* (the Control tab) shows each stage's time, decoding, late movie frames and the **worst frame** of the last second. A frame that takes more than 25 ms is written to the log (`[hitch]`) with where its time went.
 
 ### Editing
 

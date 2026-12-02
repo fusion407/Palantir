@@ -2,6 +2,9 @@
 
 #ifdef _WIN32
 #include "Spout.h"
+#include "SpoutSenderNames.h"
+
+#include <set>
 #endif
 
 namespace palantir::video {
@@ -9,13 +12,12 @@ namespace palantir::video {
 #ifdef _WIN32
 
 std::vector<std::string> spoutSenders() {
-  Spout s;
+  // Only the shared list of sender names: a whole Spout object would set up DirectX and
+  // OpenGL sharing just to read it (about 18 ms, a visible hitch every time it was listed).
+  spoutSenderNames list;
+  std::set<std::string> found;
   std::vector<std::string> names;
-  const int n = s.GetSenderCount();
-  for (int i = 0; i < n; ++i) {
-    char name[256] = {};
-    if (s.GetSender(i, name, sizeof name)) names.emplace_back(name);
-  }
+  if (list.GetSenderNames(&found)) names.assign(found.begin(), found.end());
   return names;
 }
 

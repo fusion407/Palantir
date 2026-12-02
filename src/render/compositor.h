@@ -101,6 +101,8 @@ class Compositor {
   std::vector<uint64_t> takeEndedLayers() { return std::move(endedLayers_); }
   // Sound of the movie clips on the output this frame (for audio::AudioOutput::setVoices).
   const std::vector<audio::Voice>& audioVoices() const { return voices_; }
+  // The preview clip's sound at full level, while the preview is shown (nullptr otherwise).
+  const audio::Voice* previewVoice() const;
   // A movie file's sound track once decoded (in the background); nullptr until then or if none.
   std::shared_ptr<const media::PcmTrack> audioTrack(const std::filesystem::path& path);
 
@@ -127,6 +129,10 @@ class Compositor {
     isf::PassState pass;
     std::unique_ptr<media::HapPlayer> hap;
     std::unique_ptr<media::VideoFilePlayer> video;  // ordinary video (H.264 .mp4 etc.) via Media Foundation
+    media::VideoFileInfo vinfo;                      // ... once the file is open (vinfoReady)
+    bool vinfoReady = false;
+    bool videoIdle = false;                          // trimmed: only the shown frame kept
+    size_t startFrame = 0;                           // where the clip starts (its last frame in reverse)
     std::unique_ptr<video::SpoutReceiver> spout;
     std::unique_ptr<video::NdiReceiver> ndi;
     std::unique_ptr<video::CameraReceiver> camera;
@@ -169,6 +175,7 @@ class Compositor {
   void mixInto(GLuint dry, GLuint wet, float amount, const RenderTarget& target);
   void pumpMovie(ClipRes& r, size_t frame, bool readAhead);
   void pumpVideo(ClipRes& r, size_t frame);
+  bool videoReady(ClipRes& r);
   // Runs `chain` on rts[cur]; returns the index of the target holding the result.
   int applyChain(const std::vector<core::Effect>& chain, RenderTarget* rts[3], int cur, double now);
   void drawFullscreen();
@@ -229,7 +236,11 @@ class Compositor {
   std::map<std::filesystem::path, std::shared_ptr<AudioLoad>> audioLoads_;
   std::vector<audio::Voice> voices_;
   // Adds the sound of `clip` (a movie) at playhead `pos` to voices_.
-  void addVoice(const core::Clip& clip, double triggeredAt, double pos, float gain);  // "play once & clear" clips that reached their end
+  void addVoice(const core::Clip& clip, double triggeredAt, double pos, float gain);
+  bool makeVoice(const core::Clip& clip, double triggeredAt, double pos, float gain, audio::Voice& out);
+  audio::Voice previewVoice_;
+  std::filesystem::path previewSource_;  // the previewed file: its sound track is kept loaded
+  int previewVoiceFrame_ = -10;  // "play once & clear" clips that reached their end
   std::vector<std::filesystem::path> reloadedGraphs_;
   int frameIndex_ = 0;
   double lastNow_ = 0;

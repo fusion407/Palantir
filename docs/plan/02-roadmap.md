@@ -470,6 +470,21 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
 - ✅ Follow-up: **layer volume** (`Layer::volume`, `layers/N/volume`, a *Vol* slider beside *Opacity* in each layer panel). Sound no longer follows opacity or the master: gain = layer volume × clip volume × sound volume; bypassed layers and non-solo layers (while any is solo) are silent. The clip grid's image buttons now pin their padding, so cells are exactly as wide as the column buttons whatever the theme's spacing.
   - Verified: 150 unit tests (the volume is its own parameter by path and id, untouched by opacity, saved and loaded). Live, Release: the `.mp4` with layer opacity 0 still played (1 voice, level 0.46); with layer volume 0 it was silent (0 voices). A capture shows the columns lined up with the cells.
 
+### M28 — Preview sound and smooth playback — ✅ done 2026-12-02
+- ✅ **Preview sound:** the previewed clip's sound plays through *Sound out* with its own volume (under the preview). *Mute while output plays* (on by default) keeps it silent while any output clip is playing sound, so the two never mix. Saved in `audio.json`.
+- ✅ **Performance review** (measured with `--frames`, REST and the per-second `[perf]` line, which now has the worst frame and video decoding):
+  - **Movie frames shown a frame late (15 % of them):** a frame decoded ahead waited for the decoder thread to hand it over. `request()` now hands it over itself: 0 % late in steady playback.
+  - **An 18 ms stall every 2 s:** listing Spout senders built a whole Spout object (DirectX/OpenGL set-up) on the render thread. It now reads only the shared name list (0.1 ms).
+  - **Hitches of 20-70 ms when clips started:** software decoders each started a thread per core and crowded out the render thread. The render thread is now above normal priority, decoders and the Hap pool below normal, and each software decoder gets cores/4 threads (1-4). Worst frame after start-up: 6-7 ms (one refresh at 165 Hz).
+  - **A decode loop for files whose first frame isn't at time 0** (the user's `.mp4` starts at 0.17 s): frame numbers counted from time 0, so frame 0 never matched and the decoder kept seeking. Frames now count from the first frame's time stamp, and the sound is placed by the same offset (lip sync).
+  - **Opening a video file on the render thread** (tens of ms, more with a GPU decoder): files now open on their decoder thread; textures are made once the size is known.
+  - **Colour conversion on the CPU and 4 bytes a pixel to upload:** decoders now give NV12 (1.5 bytes a pixel), converted on the GPU (BT.709 / BT.601, limited / full range); Full HD and larger use the GPU decoder (Direct3D 11 device manager), smaller files software (0.8 ms a frame at 720p vs 8 ms through the GPU round trip).
+  - **Memory of idle clips** (about 50 MB each at 4K): a clip not drawn for ~2 s keeps only the frame it starts on; **loops:** at the end the first frames are decoded in advance and handed over at once.
+  - **Disk work on the render thread every 2-3 s:** the library folder check and the missing-media check (which also reads node-graph files) now run on background threads.
+  - The *ui* timing no longer includes waiting for vsync; a `[hitch]` log line names where a frame over 25 ms spent its time.
+  - Verified: 152 unit tests (NV12 → RGB maths; hardware and software decoding; instant hand-over of a loop's first frame; trimming and priming the start frame; a file whose first frame is stamped 1/6 s in, with no decode loop). Live, Release, the demo composition with the user's 720p `.mp4` on 3 layers plus the preview, switching columns: worst frame 6.2-7.4 ms every second after start-up (was up to 70 ms), 0 % late frames in steady playback (was 15 %), no `[hitch]` lines; the preview muted itself while the output played the clip's sound and was audible while the output showed generators.
+- Not done: the first second after start-up still has one long frame (loading); 4K uploads are still synchronous `glTexSubImage2D` calls on the render thread (PBOs would hide them); the GPU decoder hands frames back through system memory rather than sharing the texture with OpenGL.
+
 ### Still open
 | Item | Status |
 |---|---|

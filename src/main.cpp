@@ -30,14 +30,22 @@
 #include <optional>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "api/http_server.h"
 #include "api/rest_api.h"
 #include "audio/analyzer.h"
 #include "audio/audio_input.h"
 #include "audio/audio_output.h"
+#include "media/video_file.h"
 #include "control/artnet.h"
 #include "core/media_relink.h"
 #include "control/dmx.h"
@@ -393,6 +401,11 @@ int main(int argc, char** argv) {
     std::printf("[recovery] the last session ended unexpectedly; %s from %s: %s\n", recovery->crashSave ? "crash save" : "autosave",
                 std::to_string(std::time(nullptr) - recovery->savedAt).append(" s ago").c_str(), recovery->file.string().c_str());
 
+#ifdef _WIN32
+  // The render thread goes first: decoders and other background work yield to it, so the
+  // output keeps its frame rate when the machine is busy.
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#endif
   glfwSetErrorCallback([](int code, const char* msg) { std::fprintf(stderr, "[glfw %d] %s\n", code, msg); });
   if (!glfwInit()) return 1;
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -511,6 +524,8 @@ int main(int argc, char** argv) {
         savedInput = j.value("input", "");
         savedSound = j.value("output", "");
         app.soundVolume = std::clamp(j.value("volume", 1.f), 0.f, 1.f);
+        app.previewVolume = std::clamp(j.value("previewVolume", 1.f), 0.f, 1.f);
+        app.previewAutoMute = j.value("previewAutoMute", true);
       } catch (...) {
         std::fprintf(stderr, "[audio] audio.json could not be read\n");
       }
@@ -526,6 +541,8 @@ int main(int argc, char** argv) {
     j["input"] = app.audioDevice >= 0 && app.audioDevice < static_cast<int>(app.audioDevices.size()) ? app.audioDevices[static_cast<size_t>(app.audioDevice)] : "";
     j["output"] = app.soundDevice >= 0 && app.soundDevice < static_cast<int>(app.soundDevices.size()) ? app.soundDevices[static_cast<size_t>(app.soundDevice)] : "";
     j["volume"] = app.soundVolume;
+    j["previewVolume"] = app.previewVolume;
+    j["previewAutoMute"] = app.previewAutoMute;
     std::error_code ec;
     fs::create_directories(cfg, ec);
     std::ofstream(cfg / "audio.json") << j.dump(2);
@@ -850,6 +867,7 @@ int main(int argc, char** argv) {
   uint64_t seenRevision = engine.revision();
   double fpsTimer = glfwGetTime(), fps = 0, lastNow = glfwGetTime();
   int fpsFrames = 0, frame = 0;
+  double lastFrameAt = -1, worstFrameMs = 0;  // the longest gap between frames this second (hitches)
   std::vector<core::Command> commands;
   std::vector<float> samples, audioStereo;
   std::vector<control::Event> events;
@@ -858,8 +876,19 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> packet(65536);
   double lastOscFeedback = 0;
 
+  // Hitch log: a frame that takes much longer than a refresh is written to the log with where
+  // its time went, so stutters can be traced (Help: the log folder).
+  struct HitchMarks {
+    const char* name[16];
+    double at[16];
+    int n = 0;
+    void mark(const char* what) { if (n < 16) { name[n] = what; at[n++] = glfwGetTime(); } }
+  } hm;
   while (!glfwWindowShouldClose(control) && !glfwWindowShouldClose(out.window)) {
+    hm.n = 0;
+    hm.mark("start");
     glfwPollEvents();
+    hm.mark("events");
     const double now = glfwGetTime();
     engine.tick(now);
 
@@ -944,7 +973,17 @@ int main(int argc, char** argv) {
       else app.soundStatus = "no output: " + serr;
       saveAudioChoice();
     }
-    if (app.soundVolume != savedVolume && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { savedVolume = app.soundVolume; saveAudioChoice(); }
+    {
+      static float savedPreviewVolume = app.previewVolume;
+      static bool savedAutoMute = app.previewAutoMute;
+      if ((app.soundVolume != savedVolume || app.previewVolume != savedPreviewVolume || app.previewAutoMute != savedAutoMute) &&
+          !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        savedVolume = app.soundVolume;
+        savedPreviewVolume = app.previewVolume;
+        savedAutoMute = app.previewAutoMute;
+        saveAudioChoice();
+      }
+    }
     // LTC timecode: decode the audio input (or a synthesized signal) and fire timecode cues.
     if (cs.readTimecode) {
       ltcSamples.clear();
@@ -1072,6 +1111,7 @@ int main(int argc, char** argv) {
 
     render::FrameTimer& timer = compositor.timer();
     timer.beginFrame();
+    hm.mark("input, commands");
     timer.begin(render::FrameTimer::Ui);
     panel.draw(engine, compositor, app, fps, commands);
     if (!app.editGraph.empty()) {
@@ -1082,6 +1122,7 @@ int main(int argc, char** argv) {
     graphEditor->draw(app.mod, compositor.finalTexture());
     app.graphEditorFocused = graphEditor->focused();
     timer.end(render::FrameTimer::Ui);
+    hm.mark("ui build");
     if (!g_dropped.empty()) { panel.onFilesDropped(g_dropped, engine.composition(), commands, static_cast<float>(g_dropX), static_cast<float>(g_dropY)); g_dropped.clear(); }
     for (auto& c : commands) {
       // Relinking also fixes pictures and sub-graphs inside node graphs (saved to their files).
@@ -1159,8 +1200,25 @@ int main(int argc, char** argv) {
       for (auto& g : compositor.takeReloadedGraphs()) engine.apply(core::cmd::RefreshSourceParams{g});
       lastReloadCheck = now;
     }
+    hm.mark("app work");
     compositor.render(engine.composition(), now, app.mod);
-    soundOut.setVoices(compositor.audioVoices());
+    hm.mark("render");
+    {
+      // The output's clips, plus the preview's sound unless the output is playing sound
+      // (then the preview stays muted by default, so the two never mix).
+      std::vector<audio::Voice> voices = compositor.audioVoices();
+      const bool outputSounding = std::any_of(voices.begin(), voices.end(), [](const audio::Voice& v) { return v.gain > 0.001f && v.speed > 0; });
+      const audio::Voice* pv = compositor.previewVoice();
+      app.previewHasSound = pv != nullptr;
+      app.previewMutedByOutput = app.previewAutoMute && outputSounding;
+      if (pv && !app.previewMutedByOutput && app.previewVolume > 0.f) {
+        audio::Voice v = *pv;
+        v.key ^= 0x5052455649455755ull;  // never the same play-through as an output clip
+        v.gain *= app.previewVolume;
+        voices.push_back(std::move(v));
+      }
+      soundOut.setVoices(voices);
+    }
     soundOut.setMasterGain(app.soundVolume);  // the master fader is the picture's; sound has its own volume
     app.soundPeak = std::max(soundOut.takePeak(), app.soundPeak * 0.85f);
     // "Play once & clear" clips that reached their end clear their layer.
@@ -1173,18 +1231,24 @@ int main(int argc, char** argv) {
         }
     }
     compositor.renderOutputs(engine.composition());
+    hm.mark("outputs");
 
     // LED fixtures: sample the composition and send DMX at ~40 Hz.
     const auto& fixtures = engine.composition().output.fixtures;
     // Missing media: re-checked when the composition changes and every few seconds
     // (a drive plugged back in). When files come back, failed clips/effects load again.
     {
+      // On another thread (it checks every file and reads node-graph files), with a copy of the composition.
       static uint64_t lastRev = ~0ull;
       static double lastCheck = -10;
-      if (engine.editRevision() != lastRev || now - lastCheck > 3.0) {
+      static std::future<std::vector<core::MissingFile>> missingJob;
+      if (missingJob.valid() && missingJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const size_t before = app.missingMedia.size();
-        app.missingMedia = core::findMissingMedia(engine.composition());
+        app.missingMedia = missingJob.get();
         if (app.missingMedia.size() < before) compositor.retryFailed();
+      }
+      if (!missingJob.valid() && (engine.editRevision() != lastRev || now - lastCheck > 3.0)) {
+        missingJob = std::async(std::launch::async, [snapshot = engine.composition()] { return core::findMissingMedia(snapshot); });
         lastRev = engine.editRevision();
         lastCheck = now;
       }
@@ -1260,11 +1324,19 @@ int main(int argc, char** argv) {
       ndiAudioLive = false;
     }
     if (app.spoutRefresh || now - lastSpoutScan > 2.0) {
+      const double t0 = glfwGetTime();
       app.spoutSenders = video::spoutSenders();
+      const double t1 = glfwGetTime();
       if (app.ndiAvailable) app.ndiSources = video::ndiSources();
+      const double t2 = glfwGetTime();
       // Cameras: rescanned in the background (plugging one in shows up within a few seconds).
       app.cameras = video::cameraDevices();
+      const double t3 = glfwGetTime();
       video::refreshCameraDevices();
+      const double t4 = glfwGetTime();
+      if (std::getenv("PALANTIR_TIME_SCANS"))
+        std::printf("[scan] spout %.2f ms, ndi %.2f ms, cameras %.2f ms, refresh %.2f ms\n", (t1 - t0) * 1e3, (t2 - t1) * 1e3,
+                    (t3 - t2) * 1e3, (t4 - t3) * 1e3);
       lastSpoutScan = now;
       app.spoutRefresh = false;
     }
@@ -1299,6 +1371,8 @@ int main(int argc, char** argv) {
       }
       std::printf("[state] sound out %s: %zu voice(s), level %.2f, volume %.2f%c", app.soundStatus.c_str(),
                   compositor.audioVoices().size(), app.soundPeak, app.soundVolume, 10);
+      std::printf("[state] preview sound: %s, %s, volume %.2f\n", app.previewHasSound ? "has sound" : "no sound",
+                  app.previewMutedByOutput ? "muted (output playing)" : "audible", app.previewVolume);
       if (cs.link) std::printf("[state] link: %d peer(s)  bpm %.2f  beat %.3f\n", cs.linkPeers, engine.clock().bpm(), engine.beats());
       if (app.ndiOut) std::printf("[state] ndi out \"%s\": %s\n", app.ndiName, app.ndiStatus.c_str());
       if (app.ndiAvailable) {
@@ -1315,6 +1389,7 @@ int main(int argc, char** argv) {
       });
     }
 
+    hm.mark("sharing, recording, scans");
     timer.begin(render::FrameTimer::Ui);
     ImGui::Render();
     int cw, ch;
@@ -1330,14 +1405,16 @@ int main(int argc, char** argv) {
       gl::glReadPixels(0, 0, cw, ch, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
       std::printf("[capture-ui] %s\n", writePPM(opt.captureUi, rgb, cw, ch) ? "ok" : "FAILED");
     }
+    timer.end(render::FrameTimer::Ui);  // (before the swap: waiting for vsync is not work)
     {
       // Vsync paces the loop: the fullscreen output window when one is open, else this window.
       static int controlInterval = 0;
       const int want = glfwGetWindowAttrib(out.window, GLFW_VISIBLE) ? 0 : 1;
       if (want != controlInterval) { glfwSwapInterval(want); controlInterval = want; }
     }
+    hm.mark("ui draw");
     glfwSwapBuffers(control);
-    timer.end(render::FrameTimer::Ui);
+    hm.mark("vsync");
 
     // ---- output windows ------------------------------------------------------
     // No screens: the output window shows the composition. With screens: window i shows screen i.
@@ -1405,39 +1482,63 @@ int main(int argc, char** argv) {
     }
     glfwMakeContextCurrent(control);
     timer.end(render::FrameTimer::Present, false);
+    hm.mark("output windows");
+    if (frame > 60 && hm.n > 1) {
+      const double total = (hm.at[hm.n - 1] - hm.at[0]) * 1000.0;
+      if (total > 25.0) {
+        std::string line = "[hitch] " + std::to_string(static_cast<int>(total)) + " ms:";
+        for (int i = 1; i < hm.n; ++i) {
+          const double ms = (hm.at[i] - hm.at[i - 1]) * 1000.0;
+          if (ms >= 1.0) { char b[64]; std::snprintf(b, sizeof b, " %s %.1f", hm.name[i], ms); line += b; }
+        }
+        std::printf("%s\n", line.c_str());
+      }
+    }
 
     ++fpsFrames;
+    {
+      const double t = glfwGetTime();
+      if (lastFrameAt >= 0) worstFrameMs = std::max(worstFrameMs, (t - lastFrameAt) * 1000.0);
+      lastFrameAt = t;
+    }
     if (now - fpsTimer >= 1.0) {
       fps = fpsFrames / (now - fpsTimer);
       // Where the time goes (per stage, CPU / GPU ms per frame) and whether movies keep up.
       {
         const auto dec = media::HapPlayer::takeDecodeStats();
+        const auto vdec = media::VideoFilePlayer::takeDecodeStats();
         const auto mv = compositor.takeMovieStats();
         const uint64_t drawn = mv.onTime + mv.late;
         const double latePct = drawn ? 100.0 * static_cast<double>(mv.late) / static_cast<double>(drawn) : 0.0;
         char line[160];
         std::string report;
-        std::snprintf(line, sizeof line, "Frame %.2f ms (%.0f fps)\n\nStage            CPU ms   GPU ms\n", timer.frameMs(), fps);
+        std::snprintf(line, sizeof line, "Frame %.2f ms (%.0f fps), worst %.1f ms\n\nStage            CPU ms   GPU ms\n", timer.frameMs(), fps,
+                      worstFrameMs);
         report += line;
         for (auto& row : timer.report()) {
           std::snprintf(line, sizeof line, "%-15s %7.2f  %7.2f\n", row.name, row.cpuMs, row.gpuMs);
           report += line;
         }
-        std::snprintf(line, sizeof line, "\nMovies: %llu frames decoded/s (read %.2f + decode %.2f ms each)\n%.0f%% of movie frames shown late",
-                      static_cast<unsigned long long>(dec.frames), dec.readMs, dec.decodeMs, latePct);
+        std::snprintf(line, sizeof line, "\nHap: %llu frames decoded/s (read %.2f + decode %.2f ms each)\n",
+                      static_cast<unsigned long long>(dec.frames), dec.readMs, dec.decodeMs);
+        report += line;
+        std::snprintf(line, sizeof line, "Video files: %llu frames decoded/s (%.2f ms each)\n%.0f%% of movie frames shown late",
+                      static_cast<unsigned long long>(vdec.frames), vdec.ms, latePct);
         report += line;
         app.perfReport = report;
         if (opt.frames > 0) {
           std::printf("[fps] %.1f\n", fps);
-          std::printf("[perf] frame %.2f ms |", timer.frameMs());
+          std::printf("[perf] frame %.2f ms, worst %.1f ms |", timer.frameMs(), worstFrameMs);
           for (auto& row : timer.report()) std::printf(" %s %.2f/%.2f", row.name, row.cpuMs, row.gpuMs);
-          std::printf(" | hap: %llu decoded/s, read %.2f ms, decode %.2f ms, %llu/%llu drawn late (%.0f%%)\n",
+          std::printf(" | video: %llu decoded/s, %.2f ms each | hap: %llu decoded/s, read %.2f ms, decode %.2f ms, %llu/%llu drawn late (%.0f%%)\n",
+                      static_cast<unsigned long long>(vdec.frames), vdec.ms,
                       static_cast<unsigned long long>(dec.frames), dec.readMs, dec.decodeMs,
                       static_cast<unsigned long long>(mv.late), static_cast<unsigned long long>(drawn), latePct);
         }
       }
       fpsTimer = now;
       fpsFrames = 0;
+      worstFrameMs = 0;
     }
     // Autosave for crash recovery: only when something was edited since the last one.
     session.setOpenFile(currentFile);

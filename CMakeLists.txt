@@ -187,7 +187,7 @@ if(WIN32)
 endif()
 target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec miniaudio_impl rtmidi Ableton::Link)
 if(WIN32)
-  target_link_libraries(palantir_core PUBLIC ws2_32 dnsapi dbghelp mf mfplat mfreadwrite mfuuid ole32)
+  target_link_libraries(palantir_core PUBLIC ws2_32 dnsapi dbghelp mf mfplat mfreadwrite mfuuid ole32 d3d11)
 endif()
 
 function(palantir_warnings target)

@@ -27,7 +27,8 @@ in vec2 uv;
 out vec4 color;
 uniform sampler2D tex;
 uniform sampler2D alphaTex;  // Hap Q Alpha
-uniform int kind;        // 0 = RGB/RGBA, 1 = scaled YCoCg (Hap Q), 2 = YCoCg + separate alpha (Hap Q Alpha)
+uniform int kind;        // 0 = RGB/RGBA, 1 = scaled YCoCg (Hap Q), 2 = YCoCg + separate alpha (Hap Q Alpha), 3 = NV12 (tex = Y, alphaTex = UV)
+uniform int yuvMode;     // NV12: bit 0 = BT.601 (else BT.709), bit 1 = full range (else 16-235)
 uniform vec2 fitScale;   // aspect fit inside the target
 uniform vec2 texScale;   // content size / padded texture size
 void main() {
@@ -35,7 +36,17 @@ void main() {
   if (any(lessThan(s, vec2(0.0))) || any(greaterThan(s, vec2(1.0)))) { color = vec4(0.0); return; }
   vec2 t = vec2(s.x, 1.0 - s.y) * texScale;
   vec4 c = texture(tex, t);
-  if (kind >= 1) {
+  if (kind == 3) {
+    float Y = c.r;
+    vec2 UV = texture(alphaTex, t).rg - 0.5;
+    if ((yuvMode & 2) == 0) { Y = (Y - 16.0 / 255.0) * (255.0 / 219.0); UV *= 255.0 / 224.0; }
+    float kr = (yuvMode & 1) != 0 ? 0.299 : 0.2126, kb = (yuvMode & 1) != 0 ? 0.114 : 0.0722;
+    float R = Y + 2.0 * (1.0 - kr) * UV.y, B = Y + 2.0 * (1.0 - kb) * UV.x;
+    float G = (Y - kr * R - kb * B) / (1.0 - kr - kb);
+    color = vec4(clamp(vec3(R, G, B), 0.0, 1.0), 1.0);
+    return;
+  }
+  if (kind == 1 || kind == 2) {
     c += vec4(-0.50196078431373, -0.50196078431373, 0.0, 0.0);
     float scale = c.z * (255.0 / 8.0) + 1.0;
     float co = c.x / scale, cg = c.y / scale, y = c.w;
@@ -516,18 +527,7 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
         r.error = isMov && !hapErr.empty() ? err + " (and not Hap: " + hapErr + ")" : err;
         r.video.reset();
       } else {
-        const auto& info = r.video->info();
-        r.texW = info.width;
-        r.texH = info.height;
-        gl::glGenTextures(1, &r.hapTex);
-        gl::glBindTexture(GL_TEXTURE_2D, r.hapTex);
-        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);  // RGB32's 4th byte is padding
-        gl::glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, r.texW, r.texH, 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
-        r.video->request(0);
+        r.video->request(0);  // it opens in the background; textures are made once its size is known
       }
     } else {
       const auto& info = r.hap->info();
@@ -582,14 +582,59 @@ Compositor::EffectRes& Compositor::resFor(const core::Effect& fx) {
   return r;
 }
 
+// True once the video file is open (its textures made); false while it opens or if it failed.
+bool Compositor::videoReady(ClipRes& r) {
+  if (r.vinfoReady) return true;
+  if (!r.video->hasInfo()) {
+    if (std::string e = r.video->error(); !e.empty()) {
+      r.failed = true;
+      r.error = e;
+      std::fprintf(stderr, "[clip] %s: %s\n", r.source.path.filename().string().c_str(), e.c_str());
+    }
+    return false;
+  }
+  r.vinfo = r.video->info();
+  r.vinfoReady = true;
+  r.texW = r.vinfo.width;
+  r.texH = r.vinfo.height;
+  auto makeTex = [](GLuint& tex, GLenum internal, int w, int h, GLenum format) {
+    gl::glGenTextures(1, &tex);
+    gl::glBindTexture(GL_TEXTURE_2D, tex);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl::glTexImage2D(GL_TEXTURE_2D, 0, internal, w, h, 0, format, GL_UNSIGNED_BYTE, nullptr);
+  };
+  if (r.vinfo.format == media::VideoPixelFormat::NV12) {
+    makeTex(r.hapTex, GL_R8, r.texW, r.texH, GL_RED);                            // Y
+    makeTex(r.hapAlphaTex, GL_RG8, (r.texW + 1) / 2, (r.texH + 1) / 2, GL_RG);  // interleaved U,V at half size
+  } else {
+    makeTex(r.hapTex, GL_RGBA8, r.texW, r.texH, GL_BGRA);
+    gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);  // RGB32's 4th byte is padding
+  }
+  std::printf("[video] %s: %dx%d %.2f fps, %s, %s decoding\n", r.source.path.filename().string().c_str(), r.vinfo.width,
+              r.vinfo.height, r.vinfo.fps, r.vinfo.format == media::VideoPixelFormat::NV12 ? "NV12" : "BGRA",
+              r.vinfo.hardware ? "hardware" : "software");
+  return true;
+}
+
 void Compositor::pumpVideo(ClipRes& r, size_t frame) {
   r.video->request(frame);
   size_t got = 0;
-  if (r.video->takeReady(r.dxt, got) && r.dxt.size() >= static_cast<size_t>(r.texW) * r.texH * 4) {
+  if (r.video->takeReady(r.dxt, got) && r.dxt.size() >= r.vinfo.frameBytes()) {
     r.shownFrame = got;
+    gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     gl::glBindTexture(GL_TEXTURE_2D, r.hapTex);
+    if (r.vinfo.format == media::VideoPixelFormat::NV12) {
+      gl::glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, r.texW, r.texH, GL_RED, GL_UNSIGNED_BYTE, r.dxt.data());
+      gl::glBindTexture(GL_TEXTURE_2D, r.hapAlphaTex);
+      gl::glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (r.texW + 1) / 2, (r.texH + 1) / 2, GL_RG, GL_UNSIGNED_BYTE,
+                          r.dxt.data() + static_cast<size_t>(r.texW) * static_cast<size_t>(r.texH));
+    } else {
+      gl::glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, r.texW, r.texH, GL_BGRA, GL_UNSIGNED_BYTE, r.dxt.data());
+    }
     gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    gl::glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, r.texW, r.texH, GL_BGRA, GL_UNSIGNED_BYTE, r.dxt.data());
     r.hasFrame = true;
   }
   if (const std::string e = r.video->error(); !e.empty()) r.error = e;
@@ -642,7 +687,7 @@ struct ParamValues {
 
 double Compositor::clipDuration(const core::Clip& clip) {
   ClipRes& r = resFor(clip);
-  if (r.video) return static_cast<double>(r.video->info().frames) / r.video->info().fps;
+  if (r.video) return videoReady(r) ? static_cast<double>(r.vinfo.frames) / r.vinfo.fps : 0.0;
   return r.hap ? static_cast<double>(r.hap->info().frames) / r.hap->info().fps : 0.0;
 }
 
@@ -662,15 +707,24 @@ std::shared_ptr<const media::PcmTrack> Compositor::audioTrack(const std::filesys
 }
 
 void Compositor::addVoice(const core::Clip& clip, double triggeredAt, double pos, float gain) {
-  if (clip.source.kind != core::SourceKind::Movie) return;
+  audio::Voice v;
+  if (makeVoice(clip, triggeredAt, pos, gain, v)) voices_.push_back(std::move(v));
+}
+
+bool Compositor::makeVoice(const core::Clip& clip, double triggeredAt, double pos, float gain, audio::Voice& v) {
+  if (clip.source.kind != core::SourceKind::Movie) return false;
   ClipRes& r = resFor(clip);
   size_t frames = 0;
   double fps = 30;
-  if (r.video) { frames = r.video->info().frames; fps = r.video->info().fps; }
+  if (r.video) {
+    if (!videoReady(r)) return false;
+    frames = r.vinfo.frames;
+    fps = r.vinfo.fps;
+  }
   else if (r.hap) { frames = r.hap->info().frames; fps = r.hap->info().fps; }
-  if (!frames || fps <= 0) return;
+  if (!frames || fps <= 0) return false;
   auto pcm = audioTrack(clip.source.path);
-  if (!pcm) return;
+  if (!pcm) return false;
   const double dur = static_cast<double>(frames) / fps;
   double speed = core::evaluate1(clip.speed, mod_) * (clip.reverse ? -1.0 : 1.0);
   double at;
@@ -689,13 +743,19 @@ void Compositor::addVoice(const core::Clip& clip, double triggeredAt, double pos
   if (clip.volume.id) gain *= core::evaluate1(clip.volume, mod_);
   uint64_t bits = 0;
   std::memcpy(&bits, &triggeredAt, sizeof bits);
-  audio::Voice v;
   v.key = clip.id * 0x9E3779B97F4A7C15ull ^ bits;
+  // Lip sync: frame 0 is the file's first picture; the sound is placed by the same clock.
+  const double offset = r.video ? r.vinfo.startSeconds - pcm->startSeconds : 0.0;
   v.pcm = std::move(pcm);
-  v.position = at;
+  v.position = at + offset;
   v.speed = speed;
   v.gain = gain;
-  voices_.push_back(std::move(v));
+  return true;
+}
+
+const audio::Voice* Compositor::previewVoice() const {
+  // Only while the preview is being drawn (it was, during this frame's UI).
+  return previewVoiceFrame_ >= frameIndex_ - 1 && previewVoice_.pcm ? &previewVoice_ : nullptr;
 }
 
 double Compositor::playhead(uint64_t layerId) const {
@@ -812,10 +872,12 @@ bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position,
     return true;
   }
   if (r.video) {
-    const auto& info = r.video->info();
+    if (!videoReady(r)) return false;
+    const auto& info = r.vinfo;
     const size_t want = core::movieFrame(clip.playMode, position, info.frames, info.fps, mod_.beats);
     const bool playback = &target != &r.thumb;
-    if (playback) r.lastPlayed = frameIndex_;
+    if (playback) { r.lastPlayed = frameIndex_; r.videoIdle = false; }
+    r.startFrame = clip.reverse && info.frames ? info.frames - 1 : 0;
     // A thumbnail asks for the first frame; playback (which may share the clip) moves on from there.
     if (playback || !r.hasFrame) pumpVideo(r, want);
     if (!r.hasFrame) return false;
@@ -825,7 +887,15 @@ bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position,
     gl::glActiveTexture(GL_TEXTURE0);
     gl::glBindTexture(GL_TEXTURE_2D, r.hapTex);
     gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "tex"), 0);
-    gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "kind"), 0);
+    const bool nv12 = info.format == media::VideoPixelFormat::NV12;
+    gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "kind"), nv12 ? 3 : 0);
+    if (nv12) {
+      gl::glActiveTexture(GL_TEXTURE0 + 1);
+      gl::glBindTexture(GL_TEXTURE_2D, r.hapAlphaTex);
+      gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "alphaTex"), 1);
+      gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "yuvMode"), (info.yuv709 ? 0 : 1) | (info.fullRange ? 2 : 0));
+      gl::glActiveTexture(GL_TEXTURE0);
+    }
     setFit(gl::glGetUniformLocation(movieProg_, "fitScale"), info.width, info.height, target.w, target.h);
     gl::glUniform2f(gl::glGetUniformLocation(movieProg_, "texScale"), 1.f, 1.f);
     drawFullscreen();
@@ -1076,6 +1146,14 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
   // Movies not drawn for ~2 s give back their read-ahead frames (about 12 MB each at 1080p).
   for (auto& [id, r] : clips_)
     if (r.hap && !r.trimmed && frameIndex_ - r.lastPlayed > 240) { r.hap->trim(); r.trimmed = true; }
+  // Video files likewise: an idle one keeps only the frame it shows (its texture has it too).
+  for (auto& [id, r] : clips_)
+    if (r.video && r.hasFrame && !r.videoIdle && frameIndex_ - r.lastPlayed > 240) {
+      // Keep the frame the clip starts on (its last one when it plays in reverse).
+      r.video->trim(r.startFrame);
+      r.dxt = {};
+      r.videoIdle = true;
+    }
   ++frameIndex_;
   lastNow_ = now;
   // Forget playheads of play-throughs that did not render this frame.
@@ -1091,7 +1169,11 @@ GLuint Compositor::renderPreview(const core::Clip& source, double clipTime) {
     if (t.w != w || t.h != h) { t.destroy(); t.create(w, h); }
   core::Clip clip = source;
   clip.id = kPreviewClipId;  // its own decoder and play state
+  previewSource_ = clip.source.path;
   ClipRes& r = resFor(clip);
+  // The preview's sound (the app decides whether it is heard).
+  previewVoice_ = audio::Voice{};
+  if (makeVoice(clip, 0.0, std::max(0.0, clipTime), 1.f, previewVoice_)) previewVoiceFrame_ = frameIndex_;
   clearTarget(preview_[0]);
   if (!renderClip(clip, r, std::max(0.0, clipTime), preview_[0])) {
     gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1193,6 +1275,7 @@ void Compositor::collect(const core::Composition& comp) {
       for (auto& c : l.clips) used |= c && c->source.path == it->first;
       used |= l.held && l.held->source.path == it->first;
     }
+    used |= it->first == previewSource_;
     it = used || !it->second->done ? std::next(it) : audioLoads_.erase(it);
   }
   std::map<uint64_t, bool> liveClips, liveFx;

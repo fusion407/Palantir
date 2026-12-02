@@ -1,3 +1,9 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "media/hap_player.h"
 
 #include <algorithm>
@@ -159,6 +165,9 @@ class DecodePool {
   }
 
   void run() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);  // the render thread goes first
+#endif
     std::vector<uint8_t> packet, out;
     for (;;) {
       std::shared_ptr<HapPlayer::State> s;

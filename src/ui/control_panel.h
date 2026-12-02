@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <future>
 #include <optional>
 #include <string>
 #include <vector>
@@ -108,6 +109,11 @@ struct AppState {
   std::string soundStatus;
   float soundVolume = 1.f;
   float soundPeak = 0.f;
+  // Preview sound: its own volume; by default muted while the output is playing sound.
+  float previewVolume = 1.f;
+  bool previewAutoMute = true;
+  bool previewMutedByOutput = false;  // set by the app each frame
+  bool previewHasSound = false;       // the previewed clip has a sound track
   std::vector<std::string> audioDevices;
   int audioDevice = -1;          // -1 = system default
   bool audioRequested = false;   // UI picked another device
@@ -175,7 +181,8 @@ class ControlPanel {
   void acceptFileMove(const std::string& relDir, const core::Composition& comp, std::vector<core::Command>& out);
   void drawPreviewAndOutput(const core::Engine& engine, render::Compositor& rc, AppState& app, std::vector<core::Command>& out);
   void previewLibraryEntry(const BrowserEntry& e);
-  bool libraryChangedOnDisk();
+  bool libraryChangedOnDisk();  // (walks the folders now; after the app's own changes)
+  void pollLibraryOnDisk();     // every 2 s, in the background
   void drawControl(const core::Engine& engine, ControlState& cs, std::vector<core::Command>& out);
   void drawProperties(const core::Engine& engine, render::Compositor& rc, const core::ModContext& mod,
                       std::vector<core::Command>& out);
@@ -200,6 +207,7 @@ class ControlPanel {
   std::vector<std::filesystem::path> pendingDeletes_;  // moved files still open somewhere: removed once released
   float libRect_[4] = {0, 0, 0, 0};  // library list on screen (x0, y0, x1, y1), for OS drops
   uint64_t libSignature_ = 0;
+  std::future<uint64_t> libScan_;
   double nextLibCheck_ = 0;
   std::string libStatus_;
   struct ImportJob;

@@ -73,6 +73,9 @@ constexpr GLenum GL_TIMESTAMP = 0x8E28;
 constexpr GLenum GL_QUERY_RESULT = 0x8866;
 constexpr GLenum GL_QUERY_RESULT_AVAILABLE = 0x8867;
 constexpr GLenum GL_RED = 0x1903;
+constexpr GLenum GL_R8 = 0x8229;
+constexpr GLenum GL_RG = 0x8227;
+constexpr GLenum GL_RG8 = 0x822B;
 
 // name, return type, params
 #define PALANTIR_GL_FUNCS(X)                                                        \

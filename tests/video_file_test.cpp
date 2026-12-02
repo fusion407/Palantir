@@ -31,7 +31,8 @@ namespace {
 constexpr UINT32 kW = 320, kH = 240, kFps = 30, kFrames = 60;
 
 // With `withSound`, also an AAC track: a 440 Hz tone for the first second, then silence.
-bool writeTestMp4(const fs::path& file, bool withSound = false) {
+// `startFrames`: the first frame's time stamp, in frames (real files often don't start at 0).
+bool writeTestMp4(const fs::path& file, bool withSound = false, UINT32 startFrames = 0) {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) return false;
   bool ok = false;
@@ -97,7 +98,7 @@ bool writeTestMp4(const fs::path& file, bool withSound = false) {
           ComPtr<IMFSample> s;
           MFCreateSample(&s);
           s->AddBuffer(buf.Get());
-          s->SetSampleTime(dur * f);
+          s->SetSampleTime(dur * (f + startFrames));
           s->SetSampleDuration(dur);
           ok = SUCCEEDED(writer->WriteSample(stream, s.Get()));
           if (ok && haveSound) {  // 1600 stereo frames per video frame
@@ -117,7 +118,7 @@ bool writeTestMp4(const fs::path& file, bool withSound = false) {
             ComPtr<IMFSample> as;
             MFCreateSample(&as);
             as->AddBuffer(ab.Get());
-            as->SetSampleTime(dur * f);
+            as->SetSampleTime(dur * (f + startFrames));
             as->SetSampleDuration(dur);
             ok = SUCCEEDED(writer->WriteSample(sound, as.Get()));
           }
@@ -136,9 +137,11 @@ bool frameAt(media::VideoFilePlayer& v, size_t frame, size_t& got, std::array<in
   v.request(frame);
   for (int i = 0; i < 500; ++i) {
     if (v.takeReady(px, got) && got == frame) {
-      const auto& info = v.info();
+      const auto info = v.info();
+      std::vector<uint8_t> bgra;
+      media::frameToBgra(info, px, bgra);  // NV12 from the decoder (BGRA for some codecs)
       const size_t at = (static_cast<size_t>(info.height / 2) * info.width + info.width / 2) * 4;
-      bgr = {px[at], px[at + 1], px[at + 2]};
+      bgr = {bgra[at], bgra[at + 1], bgra[at + 2]};
       return true;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -174,13 +177,47 @@ TEST(video_file_mp4_playback) {
     CHECK(frameAt(v, 45, got, c) && c[0] > 200 && c[2] < 50);
     CHECK(frameAt(v, 5, got, c) && c[2] > 200 && c[0] < 50);
     CHECK(frameAt(v, 40, got, c) && c[0] > 200);
+    // The format the decoder gave, and the timing of each frame.
+    const auto info = v.info();
+    std::printf("  (decoded as %s, %s)\n", info.format == media::VideoPixelFormat::NV12 ? "NV12" : "BGRA",
+                info.hardware ? "hardware" : "software");
+    CHECK(info.frameBytes() > 0);
+    // Playing to the end and looping: the first frame is ready again without a long wait.
+    for (size_t f = 41; f < 60; ++f) CHECK(frameAt(v, f, got, c));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the decoder prepares the loop meanwhile
+    {
+      std::vector<uint8_t> px;
+      v.request(0);  // the loop: frame 0 is there at once, with no wait for the decoder
+      CHECK(v.takeReady(px, got) && got == 0);
+      std::vector<uint8_t> bgra;
+      media::frameToBgra(v.info(), px, bgra);
+      const size_t at = (120 * 320 + 160) * 4;
+      CHECK(bgra.size() > at && bgra[at + 2] > 200 && bgra[at] < 50);
+    }
+    CHECK(frameAt(v, 1, got, c) && frameAt(v, 2, got, c) && frameAt(v, 3, got, c) && frameAt(v, 4, got, c));
+    // Trimmed (an idle clip): frames decoded ahead are dropped; asking again resumes in order.
+    v.trim();
+    CHECK(frameAt(v, 5, got, c) && frameAt(v, 6, got, c) && frameAt(v, 35, got, c) && c[0] > 200);
+    // Trimmed keeping the start frame (an idle clip in the grid): firing it shows frame 0 at once.
+    v.trim(0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    {
+      std::vector<uint8_t> px;
+      v.request(0);
+      CHECK(v.takeReady(px, got) && got == 0);
+    }
+    CHECK(frameAt(v, 1, got, c) && frameAt(v, 2, got, c) && c[2] > 200);
     CHECK(v.error().empty());
   }
   // Not a video: a clear error, no crash.
   const fs::path bad = fs::temp_directory_path() / "palantir_test_not_video.mp4";
   { std::FILE* f = std::fopen(bad.string().c_str(), "wb"); std::fputs("not a video", f); std::fclose(f); }
   media::VideoFilePlayer nv;
-  CHECK(!nv.open(bad, err) && !err.empty());
+  CHECK(nv.open(bad, err));  // opens in the background: the error arrives shortly
+  for (int i = 0; i < 300 && nv.error().empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  CHECK(!nv.error().empty() && !nv.hasInfo());
+  media::VideoFilePlayer missing;
+  CHECK(!missing.open(fs::temp_directory_path() / "palantir_no_such_video.mp4", err));
   fs::remove(bad);
   fs::remove(file);
 #endif
@@ -275,5 +312,60 @@ TEST(video_file_sound_track_and_mixer) {
   out.setVoices({v});
   out.mix(buf.data(), 4800);
   CHECK(peakOf() == 0.f);
+#endif
+}
+
+
+TEST(video_nv12_to_rgb) {
+  // 2x2 NV12 frames of one colour each (BT.709, limited range): white, black, mid grey, and red.
+  media::VideoFileInfo info;
+  info.width = 2;
+  info.height = 2;
+  info.format = media::VideoPixelFormat::NV12;
+  info.yuv709 = true;
+  auto px = [&](uint8_t y, uint8_t u, uint8_t v) {
+    std::vector<uint8_t> f = {y, y, y, y, u, v};
+    std::vector<uint8_t> bgra;
+    media::frameToBgra(info, f, bgra);
+    return std::array<int, 3>{bgra[2], bgra[1], bgra[0]};  // R, G, B
+  };
+  auto close3 = [](std::array<int, 3> a, std::array<int, 3> b) {
+    for (int i = 0; i < 3; ++i) if (std::abs(a[i] - b[i]) > 3) return false;
+    return true;
+  };
+  CHECK(close3(px(235, 128, 128), {255, 255, 255}));
+  CHECK(close3(px(16, 128, 128), {0, 0, 0}));
+  CHECK(close3(px(126, 128, 128), {128, 128, 128}));
+  CHECK(close3(px(63, 102, 240), {255, 0, 0}));  // BT.709 red
+  info.fullRange = true;
+  CHECK(close3(px(255, 128, 128), {255, 255, 255}));
+  CHECK(info.frameBytes() == 6);
+}
+
+
+TEST(video_file_first_frame_not_at_time_zero) {
+#ifdef _WIN32
+  // The first frame stamped 5 frames (1/6 s) in, as in many real files: frame 0 is still the
+  // first picture, and asking for it does not make the decoder seek over and over.
+  const fs::path file = fs::temp_directory_path() / "palantir_test_offset.mp4";
+  if (!writeTestMp4(file, false, 5)) {
+    std::printf("  (skipped: this Windows has no H.264 encoder)\n");
+    return;
+  }
+  {
+    media::VideoFilePlayer v;
+    std::string err;
+    CHECK(v.open(file, err));
+    size_t got = 0;
+    std::array<int, 3> c{};
+    CHECK(frameAt(v, 0, got, c) && c[2] > 200 && c[0] < 50);
+    media::VideoFilePlayer::takeDecodeStats();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // settled on frame 0
+    const auto idle = media::VideoFilePlayer::takeDecodeStats();
+    CHECK(idle.frames <= 3);  // only the few frames decoded ahead, not a decode loop
+    CHECK(frameAt(v, 31, got, c) && c[0] > 200);  // the blue second starts at frame 30
+    CHECK(frameAt(v, 2, got, c) && c[2] > 200);
+  }
+  fs::remove(file);
 #endif
 }
