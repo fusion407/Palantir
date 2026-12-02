@@ -43,6 +43,11 @@ class Compositor {
   // Renders the whole composition at engine time `now` into finalTexture().
   void render(const core::Composition& comp, double now, const core::ModContext& mod);
   GLuint finalTexture() const { return final_.tex; }
+  // This frame's audio for ISF `audio` / `audioFFT` inputs: interleaved stereo samples
+  // (-1..1, oldest first) and spectrum levels (0..1, low to high).
+  void setAudio(const std::vector<float>& stereo, const std::vector<float>& spectrum);
+  GLuint audioWaveTexture() const { return audioWaveTex_; }
+  GLuint audioFftTexture() const { return audioFftTex_; }
   int width() const { return final_.w; }
   int height() const { return final_.h; }
 
@@ -169,6 +174,8 @@ class Compositor {
   std::vector<std::filesystem::path> reloadedGraphs_;
   int frameIndex_ = 0;
   double lastNow_ = 0;
+  GLuint audioWaveTex_ = 0, audioFftTex_ = 0;
+  std::vector<float> audioUpload_;
   core::ModContext mod_;
 };
 

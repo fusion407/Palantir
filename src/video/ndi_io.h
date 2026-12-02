@@ -32,6 +32,9 @@ class NdiSender {
   bool sendRGBA(const std::string& name, const unsigned char* rgba, int w, int h, double fps = 60);
   // Reads a GL texture back (bottom-up, GL convention) and sends it.
   bool send(const std::string& name, GLuint tex, int w, int h, double fps = 60);
+  // Sends sound with the picture: interleaved float samples (-1..1), `frames` per channel.
+  // Only once the sender exists (after the first video frame); false otherwise.
+  bool sendAudio(const float* interleaved, size_t frames, int channels, int sampleRate);
   int connections() const;  // receivers connected now
   void release();
   bool active() const;
@@ -53,6 +56,14 @@ class NdiReceiver {
   GLuint texture() const;
   int width() const;
   int height() const;
+  // Sound the source sends, as counted while receiving (not played): channels and rate of
+  // the latest audio frame, frames per channel so far, and the peak level of channels 1 and 2.
+  struct AudioStats {
+    int channels = 0, rate = 0;
+    uint64_t frames = 0;
+    float peak[2] = {0, 0};
+  };
+  AudioStats audioStats() const;
 
  private:
   struct Impl;

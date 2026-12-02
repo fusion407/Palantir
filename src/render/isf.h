@@ -50,6 +50,9 @@ struct FrameInfo {
   int width = 1, height = 1, frameIndex = 0;
 };
 
+// The textures `audio` and `audioFFT` inputs sample (set once per frame; 0 = none).
+void setAudioTextures(GLuint wave, GLuint fft);
+
 // Returns the current value for an input name, or nullptr to use the shader default.
 using ValueLookup = std::function<const float*(const std::string& name)>;
 

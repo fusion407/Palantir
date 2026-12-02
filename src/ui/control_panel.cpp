@@ -632,7 +632,13 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
   ImGui::BeginDisabled(!app.ndiAvailable);
   ImGui::Checkbox("NDI\xC2\xAE", &app.ndiOut);
   ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+  const bool ndiHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+  if (app.ndiOut) {
+    ImGui::SameLine();
+    ImGui::Checkbox("sound##ndiaudio", &app.ndiAudio);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Send the audio input (stereo) with the NDI\xC2\xAE picture");
+  }
+  if (ndiHovered)
     ImGui::SetTooltip("%s\nNDI\xC2\xAE is a registered trademark of Vizrt NDI AB. More at https://ndi.video/",
                       app.ndiAvailable ? ("Send the output over NDI as \"" + std::string(app.ndiName) + "\"" +
                                           (app.ndiStatus.empty() ? "" : "  (" + app.ndiStatus + ")")).c_str()

@@ -302,7 +302,37 @@ bool Compositor::init(std::string& error) {
   return true;
 }
 
+void Compositor::setAudio(const std::vector<float>& stereo, const std::vector<float>& spectrum) {
+  // Two rows each (channel 0 = left, 1 = right), as R32F, sampled with linear filtering.
+  auto upload = [&](GLuint& tex, int w, auto value) {
+    if (w <= 0) return;
+    if (!tex) {
+      gl::glGenTextures(1, &tex);
+      gl::glBindTexture(GL_TEXTURE_2D, tex);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    audioUpload_.resize(static_cast<size_t>(w) * 2);
+    for (int row = 0; row < 2; ++row)
+      for (int x = 0; x < w; ++x) audioUpload_[static_cast<size_t>(row * w + x)] = value(row, x);
+    gl::glBindTexture(GL_TEXTURE_2D, tex);
+    gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    gl::glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_R32F), w, 2, 0, GL_RED, GL_FLOAT, audioUpload_.data());
+  };
+  const int frames = static_cast<int>(stereo.size() / 2);
+  upload(audioWaveTex_, frames, [&](int row, int x) { return 0.5f + 0.5f * std::clamp(stereo[static_cast<size_t>(x) * 2 + static_cast<size_t>(row)], -1.f, 1.f); });
+  upload(audioFftTex_, static_cast<int>(spectrum.size()), [&](int, int x) { return spectrum[static_cast<size_t>(x)]; });
+  gl::glBindTexture(GL_TEXTURE_2D, 0);
+  isf::setAudioTextures(audioWaveTex_, audioFftTex_);
+}
+
 void Compositor::shutdown() {
+  if (audioWaveTex_) gl::glDeleteTextures(1, &audioWaveTex_);
+  if (audioFftTex_) gl::glDeleteTextures(1, &audioFftTex_);
+  audioWaveTex_ = audioFftTex_ = 0;
+  isf::setAudioTextures(0, 0);
   for (auto& [id, r] : clips_) {
     isf::destroyState(r.pass);
     if (r.isf) isf::destroy(*r.isf);

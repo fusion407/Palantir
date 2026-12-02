@@ -39,6 +39,14 @@ class AudioInput {
   void readMixSince(uint64_t& cursor, std::vector<float>& out) const;
   uint64_t totalSamples() const;
 
+  // Stereo: channels 1 and 2 of the device (a mono device gives the same signal on both).
+  // Interleaved L,R frames. Same cursor rules as readMixSince (cursor counts frames).
+  void readStereoSince(uint64_t& cursor, std::vector<float>& out) const;
+  // The most recent `frames` stereo frames, interleaved, oldest first.
+  void latestStereo(size_t frames, std::vector<float>& out) const;
+  // 2 when the device has at least two channels, 1 for a mono device, 0 when closed.
+  int stereoChannels() const { return channels() >= 2 ? 2 : channels() > 0 ? 1 : 0; }
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

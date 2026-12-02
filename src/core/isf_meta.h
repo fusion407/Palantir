@@ -9,7 +9,9 @@
 
 namespace palantir::core {
 
-enum class IsfInputType { Float, Bool, Long, Color, Point2D, Event, Image, Unsupported };
+// Audio: the live input as a texture, one row per channel (L, R): `audio` holds the waveform
+// (0.5 = silence), `audioFFT` the spectrum (0..1, low to high). Wired by the renderer.
+enum class IsfInputType { Float, Bool, Long, Color, Point2D, Event, Image, Audio, AudioFFT, Unsupported };
 
 struct IsfInput {
   std::string name, label;

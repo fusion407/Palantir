@@ -23,6 +23,9 @@ class BandAnalyzer {
 
   const std::array<float, core::kAudioBands>& bands() const { return bands_; }
   const std::array<float, kSpectrumBars>& spectrum() const { return spectrum_; }
+  // The full spectrum of the last process(): kFftSize / 2 linear bins (0 Hz .. Nyquist),
+  // each a 0..1 level on the same dB scale as the bands. Unsmoothed.
+  const std::vector<float>& bins() const { return bins_; }
 
   float releaseSeconds = 0.18f;  // time constant of the fall-off
   float floorDb = -60.f;         // level that maps to 0
@@ -34,6 +37,7 @@ class BandAnalyzer {
   std::vector<std::complex<float>> buf_;
   std::array<float, core::kAudioBands> bands_{};
   std::array<float, kSpectrumBars> spectrum_{};
+  std::vector<float> bins_ = std::vector<float>(kFftSize / 2, 0.f);
 };
 
 // In-place iterative radix-2 FFT; size must be a power of two.

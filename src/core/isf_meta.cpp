@@ -18,6 +18,8 @@ IsfInputType parseType(const std::string& t) {
   if (t == "point2D") return IsfInputType::Point2D;
   if (t == "event") return IsfInputType::Event;
   if (t == "image") return IsfInputType::Image;
+  if (t == "audio") return IsfInputType::Audio;
+  if (t == "audioFFT") return IsfInputType::AudioFFT;
   return IsfInputType::Unsupported;
 }
 

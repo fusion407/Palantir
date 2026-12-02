@@ -605,9 +605,14 @@ int main(int argc, char** argv) {
     if (const char* home = std::getenv("USERPROFILE")) return fs::path(home) / "Videos" / "Palantir";
     return fs::absolute(argv[0]).parent_path() / "recordings";
   };
+  int recAudioChannels = 1;     // fixed when a recording starts (the input may change meanwhile)
   uint64_t recAudioCursor = 0;  // audio input position the recording has read up to
   double recFakeAudioT = 0;     // --fake-audio: time the recording's synthetic sound has reached
   std::vector<float> recAudio;
+  uint64_t ndiAudioCursor = 0;  // audio input position NDI has sent up to
+  double ndiFakeT = 0;
+  bool ndiAudioLive = false;
+  std::vector<float> ndiAudioBuf;
   // `t0` is the frame's time: the recording's time zero for both picture and sound.
   auto startRecording = [&](const fs::path& p, double t0) {
     std::string rerr;
@@ -617,7 +622,8 @@ int main(int argc, char** argv) {
         recorder.enableAudio(48000, 1);
         recFakeAudioT = t0;
       } else if (audioIn.running()) {
-        recorder.enableAudio(static_cast<int>(audioIn.sampleRate()), 1);
+        recAudioChannels = audioIn.stereoChannels();  // stereo from a stereo input
+        recorder.enableAudio(static_cast<int>(audioIn.sampleRate()), recAudioChannels);
         // The frame began a little before this call: rewind the audio by that much (the
         // input keeps ~0.3 s), so sound and picture share time zero.
         const uint64_t back = static_cast<uint64_t>(std::max(0.0, glfwGetTime() - t0) * audioIn.sampleRate());
@@ -758,7 +764,7 @@ int main(int argc, char** argv) {
   double fpsTimer = glfwGetTime(), fps = 0, lastNow = glfwGetTime();
   int fpsFrames = 0, frame = 0;
   std::vector<core::Command> commands;
-  std::vector<float> samples;
+  std::vector<float> samples, audioStereo;
   std::vector<control::Event> events;
   std::vector<control::MidiMessage> midiOut;
   std::vector<control::OscMessage> oscOut, oscIn;
@@ -781,6 +787,17 @@ int main(int argc, char** argv) {
       analyzer.process(nullptr, 0, 0.f, now - lastNow);
     }
     lastNow = now;
+    // The live input for ISF `audio` (waveform, 512 stereo frames) and `audioFFT` inputs.
+    if (opt.fakeAudio) {
+      audioStereo.assign(1024, 0.f);
+      const size_t n = std::min<size_t>(512, samples.size());
+      for (size_t i = 0; i < n; ++i) audioStereo[2 * i] = audioStereo[2 * i + 1] = samples[samples.size() - n + i];
+    } else if (audioIn.running()) {
+      audioIn.latestStereo(512, audioStereo);
+    } else {
+      audioStereo.assign(1024, 0.f);
+    }
+    compositor.setAudio(audioStereo, analyzer.bins());
     app.mod.time = now;
     app.mod.clock = now;           // stateful modifiers (Smooth, Envelope) run on this
     app.mod.state = &modState;
@@ -1089,7 +1106,8 @@ int main(int argc, char** argv) {
         fakeAudioSpan(engine.clock(), recFakeAudioT, n, 48000.f, recAudio);
         recFakeAudioT += static_cast<double>(n) / 48000.0;
       } else {
-        audioIn.readMixSince(recAudioCursor, recAudio);
+        if (recAudioChannels == 2) audioIn.readStereoSince(recAudioCursor, recAudio);
+        else audioIn.readMixSince(recAudioCursor, recAudio);
       }
       recorder.pushAudio(recAudio.data(), recAudio.size());
     }
@@ -1100,10 +1118,28 @@ int main(int argc, char** argv) {
     else if (spoutOut.active()) spoutOut.release();
     if (app.ndiOut) {
       ndiOut.send(app.ndiName, compositor.finalTexture(), compositor.width(), compositor.height());
+      // Sound: what arrived from the audio input since the last frame (stereo), or the synthetic kick.
+      const bool wantAudio = app.ndiAudio && ndiOut.active();
+      if (!wantAudio || !ndiAudioLive) {  // (re)start: from now on, not from the start of the input
+        ndiAudioCursor = audioIn.totalSamples();
+        ndiFakeT = now;
+        ndiAudioLive = wantAudio;
+      } else if (opt.fakeAudio) {
+        ndiAudioBuf.clear();
+        const size_t n = now > ndiFakeT ? std::min<size_t>(static_cast<size_t>((now - ndiFakeT) * 48000.0), 48000) : 0;
+        fakeAudioSpan(engine.clock(), ndiFakeT, n, 48000.f, ndiAudioBuf);
+        ndiFakeT += static_cast<double>(n) / 48000.0;
+        ndiOut.sendAudio(ndiAudioBuf.data(), ndiAudioBuf.size(), 1, 48000);
+      } else if (audioIn.running()) {
+        ndiAudioBuf.clear();
+        audioIn.readStereoSince(ndiAudioCursor, ndiAudioBuf);
+        ndiOut.sendAudio(ndiAudioBuf.data(), ndiAudioBuf.size() / 2, 2, static_cast<int>(audioIn.sampleRate()));
+      }
       const int n = ndiOut.connections();
       app.ndiStatus = std::to_string(n) + (n == 1 ? " receiver" : " receivers");
     } else if (ndiOut.active()) {
       ndiOut.release();
+      ndiAudioLive = false;
     }
     if (app.spoutRefresh || now - lastSpoutScan > 2.0) {
       app.spoutSenders = video::spoutSenders();

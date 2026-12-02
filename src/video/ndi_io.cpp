@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 
@@ -144,6 +145,19 @@ void NdiSender::release() {
 }
 
 bool NdiSender::active() const { return impl_->send != nullptr; }
+
+bool NdiSender::sendAudio(const float* interleaved, size_t frames, int channels, int sampleRate) {
+  Runtime& rt = runtime();
+  if (!rt.lib || !impl_->send || frames == 0 || channels <= 0) return false;
+  NDIlib_audio_frame_interleaved_32f_t frame;
+  frame.sample_rate = sampleRate;
+  frame.no_channels = channels;
+  frame.no_samples = static_cast<int>(frames);
+  frame.timecode = NDIlib_send_timecode_synthesize;
+  frame.p_data = const_cast<float*>(interleaved);
+  rt.lib->util_send_send_audio_interleaved_32f(impl_->send, &frame);  // copies: the buffer is ours again
+  return true;
+}
 
 int NdiSender::connections() const {
   return impl_->send ? runtime().lib->send_get_no_connections(impl_->send, 0) : 0;
@@ -289,6 +303,7 @@ struct NdiReceiver::Impl {
   GLuint tex = 0;
   int w = 0, h = 0;
   bool hasFrame = false;
+  AudioStats audio;
 };
 
 NdiReceiver::NdiReceiver() : impl_(std::make_unique<Impl>()) {}
@@ -318,7 +333,21 @@ bool NdiReceiver::receiveRGBA(const std::string& source, std::vector<unsigned ch
   bool got = false;
   for (;;) {
     NDIlib_video_frame_v2_t frame;
-    const NDIlib_frame_type_e type = rt.lib->recv_capture_v3(impl_->recv, &frame, nullptr, nullptr, 0);
+    NDIlib_audio_frame_v3_t sound;
+    const NDIlib_frame_type_e type = rt.lib->recv_capture_v3(impl_->recv, &frame, &sound, nullptr, 0);
+    if (type == NDIlib_frame_type_audio) {
+      AudioStats& a = impl_->audio;
+      a.channels = sound.no_channels;
+      a.rate = sound.sample_rate;
+      a.frames += static_cast<uint64_t>(std::max(sound.no_samples, 0));
+      if (sound.FourCC == NDIlib_FourCC_audio_type_FLTP && sound.p_data)
+        for (int c = 0; c < std::min(sound.no_channels, 2); ++c) {
+          const auto* ch = reinterpret_cast<const float*>(sound.p_data + static_cast<size_t>(c) * sound.channel_stride_in_bytes);
+          for (int i = 0; i < sound.no_samples; ++i) a.peak[c] = std::max(a.peak[c], std::abs(ch[i]));
+        }
+      rt.lib->recv_free_audio_v3(impl_->recv, &sound);
+      continue;
+    }
     if (type != NDIlib_frame_type_video) {
       if (type == NDIlib_frame_type_none || type == NDIlib_frame_type_error) break;
       continue;  // status changes, metadata: keep looking
@@ -366,6 +395,7 @@ bool NdiReceiver::receive(const std::string& source) {
 }
 
 GLuint NdiReceiver::texture() const { return impl_->tex; }
+NdiReceiver::AudioStats NdiReceiver::audioStats() const { return impl_->audio; }
 int NdiReceiver::width() const { return impl_->w; }
 int NdiReceiver::height() const { return impl_->h; }
 
@@ -382,6 +412,7 @@ NdiSender::NdiSender() : impl_(std::make_unique<Impl>()) {}
 NdiSender::~NdiSender() = default;
 bool NdiSender::sendRGBA(const std::string&, const unsigned char*, int, int, double) { return false; }
 bool NdiSender::send(const std::string&, GLuint, int, int, double) { return false; }
+bool NdiSender::sendAudio(const float*, size_t, int, int) { return false; }
 int NdiSender::connections() const { return 0; }
 void NdiSender::release() {}
 bool NdiSender::active() const { return false; }
@@ -392,6 +423,7 @@ NdiReceiver::~NdiReceiver() = default;
 bool NdiReceiver::receiveRGBA(const std::string&, std::vector<unsigned char>&, int&, int&) { return false; }
 bool NdiReceiver::receive(const std::string&) { return false; }
 GLuint NdiReceiver::texture() const { return 0; }
+NdiReceiver::AudioStats NdiReceiver::audioStats() const { return {}; }
 int NdiReceiver::width() const { return 0; }
 int NdiReceiver::height() const { return 0; }
 

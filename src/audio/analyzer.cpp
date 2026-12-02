@@ -69,6 +69,7 @@ void BandAnalyzer::process(const float* samples, size_t count, float sampleRate,
     const float rms = static_cast<float>(std::sqrt(sumSq / kFftSize));
     target[static_cast<size_t>(core::AudioBand::Level)] = toLevel(rms * 1.41421356f);  // sine RMS → peak
 
+    for (size_t k = 0; k < bins_.size(); ++k) bins_[k] = toLevel(std::abs(buf_[k]) * norm);
     // Log-spaced display bars from 30 Hz to Nyquist.
     const float fMin = 30.f, fMax = sampleRate * 0.5f;
     for (size_t i = 0; i < kSpectrumBars; ++i) {
@@ -80,6 +81,8 @@ void BandAnalyzer::process(const float* samples, size_t count, float sampleRate,
       for (size_t k = lo; k < hi; ++k) peak = std::max(peak, std::abs(buf_[k]) * norm);
       spec[i] = toLevel(peak);
     }
+  } else {
+    std::fill(bins_.begin(), bins_.end(), 0.f);  // no input: silence
   }
   // Fast attack, exponential release.
   const float fall = releaseSeconds > 0 ? static_cast<float>(std::exp(-dt / releaseSeconds)) : 0.f;

@@ -16,6 +16,7 @@ struct AudioInput::Impl {
   mutable std::mutex m;
   std::vector<float> ring = std::vector<float>(16384, 0.f);    // all channels mixed
   std::vector<float> stream = std::vector<float>(16384, 0.f);  // the stream channel (e.g. LTC)
+  std::vector<float> stereo = std::vector<float>(2 * 16384, 0.f);  // channels 1 and 2, interleaved
   size_t write = 0;  // next write index (both rings)
   int channels = 0;
   std::atomic<int> streamChannel{-1};
@@ -35,6 +36,8 @@ struct AudioInput::Impl {
       mix /= static_cast<float>(ch);
       self->ring[self->write] = mix;
       self->stream[self->write] = pick >= 0 && pick < ch ? f[pick] : mix;
+      self->stereo[2 * self->write] = f[0];
+      self->stereo[2 * self->write + 1] = ch >= 2 ? f[1] : f[0];
       self->write = (self->write + 1) % self->ring.size();
     }
     self->total += frames;
@@ -134,6 +137,37 @@ void AudioInput::readMixSince(uint64_t& cursor, std::vector<float>& out) const {
   const size_t start = (impl_->write + cap - n) % cap;
   for (size_t i = 0; i < n; ++i) out.push_back(impl_->ring[(start + i) % cap]);
   cursor = impl_->total;
+}
+
+void AudioInput::readStereoSince(uint64_t& cursor, std::vector<float>& out) const {
+  std::lock_guard lk(impl_->m);
+  const size_t cap = impl_->ring.size();
+  uint64_t avail = impl_->total - std::min(cursor, impl_->total);
+  if (avail > cap) {  // overrun: keep time continuous with silence
+    out.insert(out.end(), static_cast<size_t>(avail - cap) * 2, 0.f);
+    avail = cap;
+  }
+  const size_t n = static_cast<size_t>(avail);
+  const size_t start = (impl_->write + cap - n) % cap;
+  for (size_t i = 0; i < n; ++i) {
+    const size_t k = (start + i) % cap;
+    out.push_back(impl_->stereo[2 * k]);
+    out.push_back(impl_->stereo[2 * k + 1]);
+  }
+  cursor = impl_->total;
+}
+
+void AudioInput::latestStereo(size_t frames, std::vector<float>& out) const {
+  std::lock_guard lk(impl_->m);
+  const size_t cap = impl_->ring.size();
+  const size_t n = std::min(frames, cap);
+  out.resize(n * 2);
+  const size_t start = (impl_->write + cap - n) % cap;
+  for (size_t i = 0; i < n; ++i) {
+    const size_t k = (start + i) % cap;
+    out[2 * i] = impl_->stereo[2 * k];
+    out[2 * i + 1] = impl_->stereo[2 * k + 1];
+  }
 }
 
 void AudioInput::readNew(std::vector<float>& out) {

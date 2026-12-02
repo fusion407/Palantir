@@ -76,6 +76,7 @@ struct AppState {
   std::vector<std::string> spoutSenders;
   bool spoutRefresh = true;
   bool ndiOut = false;              // send the output over NDI
+  bool ndiAudio = true;             // ... with the audio input as its sound
   char ndiName[64] = "Palantir";
   std::vector<std::string> ndiSources;
   bool ndiAvailable = false;

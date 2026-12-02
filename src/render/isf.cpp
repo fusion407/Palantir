@@ -26,7 +26,9 @@ const char* glslType(IsfInputType t) {
     case IsfInputType::Color: return "vec4";
     case IsfInputType::Point2D: return "vec2";
     case IsfInputType::Event: return "bool";
-    case IsfInputType::Image: return "sampler2D";
+    case IsfInputType::Image:
+    case IsfInputType::Audio:
+    case IsfInputType::AudioFFT: return "sampler2D";
     default: return nullptr;
   }
 }
@@ -210,6 +212,15 @@ void destroy(Shader& s) {
   s.program = 0;
 }
 
+namespace {
+GLuint g_audioWave = 0, g_audioFft = 0;
+}
+
+void setAudioTextures(GLuint wave, GLuint fft) {
+  g_audioWave = wave;
+  g_audioFft = fft;
+}
+
 void bind(const Shader& s, const FrameInfo& f, const ValueLookup& values, GLuint inputImage) {
   gl::glUseProgram(s.program);
   if (s.locTime >= 0) gl::glUniform1f(s.locTime, f.time);
@@ -232,6 +243,13 @@ void bind(const Shader& s, const FrameInfo& f, const ValueLookup& values, GLuint
   int nextUnit = 1;  // unit 0 is reserved for inputImage
   for (auto& u : s.uniforms) {
     if (u.location < 0) continue;
+    if (u.type == IsfInputType::Audio || u.type == IsfInputType::AudioFFT) {
+      const int unit = nextUnit++;
+      gl::glActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
+      gl::glBindTexture(GL_TEXTURE_2D, u.type == IsfInputType::Audio ? g_audioWave : g_audioFft);
+      gl::glUniform1i(u.location, unit);
+      continue;
+    }
     if (u.type == IsfInputType::Image) {
       const bool isInput = u.name == "inputImage";
       const int unit = isInput ? 0 : nextUnit++;
