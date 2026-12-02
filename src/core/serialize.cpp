@@ -401,6 +401,7 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
   for (auto& l : c.layers) {
     json jl = {{"name", l.name},
                {"opacity", paramToJson(l.opacity)},
+               {"volume", paramToJson(l.volume)},
                {"blend", static_cast<int>(l.blend)},
                {"blendPlugin", l.blendPlugin.empty() ? json(nullptr) : pathToJson(l.blendPlugin, base)},
                {"transitionPlugin", l.transitionPlugin.empty() ? json(nullptr) : pathToJson(l.transitionPlugin, base)},
@@ -461,6 +462,7 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
     for (auto& jl : j.value("layers", json::array())) {
       Layer l = makeLayer(c, jl.value("name", "Layer"), c.columns.size());
       if (jl.contains("opacity")) applyParam(jl["opacity"], l.opacity);
+      if (jl.contains("volume")) applyParam(jl["volume"], l.volume);
       l.blend = static_cast<BlendMode>(std::clamp(jl.value("blend", 0), 0, static_cast<int>(BlendMode::Count) - 1));
       if (jl.contains("blendPlugin") && jl["blendPlugin"].is_object()) {
         l.blendPlugin = pathFromJson(jl["blendPlugin"], base);

@@ -955,6 +955,26 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
     clearTarget(t);
   }
 
+  // Sound: every playing movie clip at its layer's volume. Opacity is the picture only, so a
+  // faded-out layer still plays; a bypassed layer is off, and solo keeps only the solo layers.
+  const bool anySolo = std::any_of(comp.layers.begin(), comp.layers.end(), [](const core::Layer& l) { return l.solo; });
+  for (const auto& layer : comp.layers) {
+    const core::Clip* slot = comp.playingClip(layer);
+    if (!slot || layer.bypassed || (anySolo && !layer.solo)) continue;
+    const float vol = layer.volume.id ? core::evaluate1(layer.volume, mod_) : 1.f;
+    if (vol <= 0.f) continue;
+    const double pos = advance(*slot, layer.triggeredAt, layer.startOffset, now);  // the same playhead the picture uses
+    const core::Clip* prev = nullptr;
+    float t = 1.f;
+    if (layer.prevColumn >= 0 && layer.transitionStart >= 0 && layer.fadeSeconds > 0.f) {
+      t = std::clamp(static_cast<float>((now - layer.transitionStart) / layer.fadeSeconds), 0.f, 1.f);
+      if (t < 1.f && layer.clips[static_cast<size_t>(layer.prevColumn)]) prev = &*layer.clips[static_cast<size_t>(layer.prevColumn)];
+    }
+    // Across a transition the outgoing clip's sound fades out as the incoming one's fades in.
+    addVoice(*slot, layer.triggeredAt, pos, vol * (prev ? t : 1.f));
+    if (prev) addVoice(*prev, layer.prevTriggeredAt, advance(*prev, layer.prevTriggeredAt, layer.prevStartOffset, now), vol * (1.f - t));
+  }
+
   for (size_t layerIndex = 0; layerIndex < comp.layers.size(); ++layerIndex) {
     const auto& layer = comp.layers[layerIndex];
     const float opacity = core::evaluate1(layer.opacity, mod_) * core::layerVisibility(comp, layer, mod_);
@@ -968,8 +988,6 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
       t = static_cast<float>((now - layer.transitionStart) / layer.fadeSeconds);
       if (t < 1.f) prev = layer.clips[static_cast<size_t>(layer.prevColumn)] ? &*layer.clips[static_cast<size_t>(layer.prevColumn)] : nullptr;
     }
-    // Sound follows the picture: the layer's opacity, and across a transition.
-    addVoice(*slot, layer.triggeredAt, pos, opacity * (prev ? std::clamp(t, 0.f, 1.f) : 1.f));
     // "Play once & clear": a movie that reached its end (either direction) clears its layer.
     if (slot->playMode == core::PlayMode::OnceClear && slot->source.kind == core::SourceKind::Movie) {
       const double dur = clipDuration(*slot);
@@ -995,7 +1013,6 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
       mixInto(pool[cur]->tex, pool[cur]->tex, 0.f, trans_);
       clipClock(layer.prevTriggeredAt);
       const double prevPos = advance(*prev, layer.prevTriggeredAt, layer.prevStartOffset, now);
-      addVoice(*prev, layer.prevTriggeredAt, prevPos, opacity * (1.f - std::clamp(t, 0.f, 1.f)));
       clearTarget(scratch_);
       renderClip(*prev, resFor(*prev), prevPos, scratch_);
       const int pc = applyChain(prev->effects, pool, 0, now);

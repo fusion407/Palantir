@@ -1161,7 +1161,7 @@ int main(int argc, char** argv) {
     }
     compositor.render(engine.composition(), now, app.mod);
     soundOut.setVoices(compositor.audioVoices());
-    soundOut.setMasterGain(app.soundVolume * std::clamp(core::evaluate1(engine.composition().master, app.mod), 0.f, 1.f));
+    soundOut.setMasterGain(app.soundVolume);  // the master fader is the picture's; sound has its own volume
     app.soundPeak = std::max(soundOut.takePeak(), app.soundPeak * 0.85f);
     // "Play once & clear" clips that reached their end clear their layer.
     for (uint64_t id : compositor.takeEndedLayers()) {

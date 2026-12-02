@@ -99,7 +99,8 @@ struct Clip {
 struct Layer {
   uint64_t id = 0;
   std::string name;
-  Param opacity;
+  Param opacity;                           // the picture only
+  Param volume;                            // sound of the layer's movie clips, 0..1 (independent of opacity)
   BlendMode blend = BlendMode::Normal;
   // An FFGL mixer plugin (.dll) used as the blend mode instead of `blend` (empty = built-in).
   // It gets the layers below and this layer as its two inputs; its parameters are blendParams.
@@ -218,6 +219,7 @@ void forEachParam(Composition& c, Fn&& fn) {
   effects(c.effects);
   for (auto& l : c.layers) {
     fn(l.opacity);
+    fn(l.volume);
     for (auto& p : l.blendParams) fn(p);
     effects(l.effects);
     for (auto& slot : l.clips)

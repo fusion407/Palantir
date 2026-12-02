@@ -467,6 +467,9 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - Live, Release: the user's `.mp4` fired over REST played one voice at level 0.25 on "Speakers (Realtek High Definition Audio)" (sound volume 0 for the test, so nothing was heard). `--audio-device "...Realtek High Definition Audio) - what"` opened the speakers' loopback at 48 kHz stereo. UI captures of the new layout, theme and grid. The exe's icon read back from the file by Windows.
 - Not done: the sound was not listened to by ear here; preview sound (a separate cue output) is not offered; the recorder and NDI® still carry the audio input, not the clips' sound; moving folders themselves is not offered (only files); a taskbar shortcut pinned before may need unpinning and pinning again to pick up the icon.
 
+- ✅ Follow-up: **layer volume** (`Layer::volume`, `layers/N/volume`, a *Vol* slider beside *Opacity* in each layer panel). Sound no longer follows opacity or the master: gain = layer volume × clip volume × sound volume; bypassed layers and non-solo layers (while any is solo) are silent. The clip grid's image buttons now pin their padding, so cells are exactly as wide as the column buttons whatever the theme's spacing.
+  - Verified: 150 unit tests (the volume is its own parameter by path and id, untouched by opacity, saved and loaded). Live, Release: the `.mp4` with layer opacity 0 still played (1 voice, level 0.46); with layer volume 0 it was silent (0 voices). A capture shows the columns lined up with the cells.
+
 ### Still open
 | Item | Status |
 |---|---|

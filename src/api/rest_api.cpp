@@ -151,6 +151,7 @@ json stateObject(const Engine& engine, const std::string& file) {
     json jl = {{"index", n + 1},
                {"name", l.name},
                {"opacity", paramJson(l.opacity, idx)},
+               {"volume", paramJson(l.volume, idx)},
                {"blend", kBlends[static_cast<int>(l.blend)]},
                {"bypassed", l.bypassed},
                {"solo", l.solo},

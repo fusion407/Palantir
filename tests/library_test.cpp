@@ -36,3 +36,27 @@ TEST(library_folders_make_move_remove) {
   CHECK(core::removeEmptyFolder(nested, msg) && !fs::exists(nested));
   fs::remove_all(root);
 }
+
+#include "core/engine.h"
+#include "core/paths.h"
+#include "core/serialize.h"
+
+TEST(layer_volume_is_its_own_parameter) {
+  using namespace palantir::core;
+  Engine e(makeDefaultComposition(2, 1));
+  const Layer& l = e.composition().layers[0];
+  CHECK(l.volume.id && l.volume.id != l.opacity.id && l.volume.value[0] == 1.f);
+  const Param* vol = resolveParam(e.composition(), "layers/1/volume");
+  CHECK(vol && vol->id == l.volume.id && e.findParam(vol->id) == vol);
+  CHECK(e.apply(cmd::SetParam{vol->id, {0.3f, 0, 0, 0}}));
+  CHECK(e.apply(cmd::SetLayerOpacity{0, 0.f}));  // opacity changes leave the volume alone
+  CHECK(e.composition().layers[0].volume.value[0] == 0.3f);
+  const fs::path file = fs::temp_directory_path() / "palantir_test_layer_volume.palantir";
+  std::string err;
+  CHECK(saveComposition({e.composition(), 120}, file, err));
+  CompositionFile f;
+  std::vector<std::string> warnings;
+  CHECK(loadComposition(file, f, warnings, err));
+  CHECK(f.comp.layers[0].volume.value[0] == 0.3f && f.comp.layers[0].opacity.value[0] == 0.f && f.comp.layers[1].volume.value[0] == 1.f);
+  fs::remove(file);
+}

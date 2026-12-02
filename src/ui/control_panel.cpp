@@ -1490,15 +1490,30 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
     if (ImGui::SmallButton("B")) out.push_back(SetLayerBypass{li, !bypass});
     if (bypass) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bypass layer");
-    ImGui::SetNextItemWidth(kLayerPanelW - 16);
+    // Opacity (picture) and volume (sound) side by side; a modulated one shows its source.
+    const float rowW = kLayerPanelW - 16, gapX = ImGui::GetStyle().ItemSpacing.x;
+    const float opW = std::floor((rowW - gapX) * 0.58f), volW = rowW - gapX - opW;
     if (layer.opacity.phase.kind != PhaseKind::Manual) {
       char buf[48];
-      std::snprintf(buf, sizeof buf, "Opacity: %s", phaseKindName(layer.opacity.phase.kind));
-      if (ImGui::Button(buf, ImVec2(kLayerPanelW - 16, 0))) selection_ = Target::ofLayer(li);
+      std::snprintf(buf, sizeof buf, "Op: %s", phaseKindName(layer.opacity.phase.kind));
+      if (ImGui::Button(buf, ImVec2(opW, 0))) selection_ = Target::ofLayer(li);
     } else {
       float op = layer.opacity.value[0];
+      ImGui::SetNextItemWidth(opW);
       if (ImGui::SliderFloat("##op", &op, 0.f, 1.f, "Opacity %.2f")) out.push_back(SetLayerOpacity{li, op});
     }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Opacity: how much of the layer's picture shows (not its sound)");
+    ImGui::SameLine();
+    if (layer.volume.phase.kind != PhaseKind::Manual) {
+      char buf[48];
+      std::snprintf(buf, sizeof buf, "Vol: %s", phaseKindName(layer.volume.phase.kind));
+      if (ImGui::Button(buf, ImVec2(volW, 0))) selection_ = Target::ofLayer(li);
+    } else {
+      float vol = layer.volume.value[0];
+      ImGui::SetNextItemWidth(volW);
+      if (ImGui::SliderFloat("##vol", &vol, 0.f, 1.f, vol <= 0.f ? "Muted" : "Vol %.2f")) out.push_back(setParam1(layer.volume.id, vol));
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Volume: how loud the layer's movie clips play (independent of opacity)");
     ImGui::SetNextItemWidth(kLayerPanelW - 76);
     const std::string blendLabel = layer.blendPlugin.empty() ? blendModeName(layer.blend) : "FFGL: " + layer.blendPlugin.stem().string();
     if (ImGui::BeginCombo("##blend", blendLabel.c_str())) {
@@ -1555,8 +1570,13 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
         const GLuint thumb = rc.thumbnail(*slot);
         const std::string err = rc.errorFor(slot->id);
         if (thumb) {
-          clicked = ImGui::ImageButton("cell", texId(thumb), ImVec2(kCellW - 8, kCellH - 8), ImVec2(0, 1), ImVec2(1, 0),
+          // The button is the image plus its padding on both sides: pin the padding so the cell is
+          // exactly kCellW × kCellH whatever the theme, and lines up with the column buttons.
+          constexpr float kPad = 4;
+          ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kPad, kPad));
+          clicked = ImGui::ImageButton("cell", texId(thumb), ImVec2(kCellW - 2 * kPad, kCellH - 2 * kPad), ImVec2(0, 1), ImVec2(1, 0),
                                        ImVec4(0, 0, 0, 1), active ? ImVec4(1, 1, 1, 1) : ImVec4(0.8f, 0.8f, 0.8f, 1));
+          ImGui::PopStyleVar();
         } else {
           clicked = ImGui::Button(err.empty() ? (slot->name + "\n(loading)").c_str() : (slot->name + "\n(error)").c_str(),
                                   ImVec2(kCellW, kCellH));
@@ -1691,6 +1711,7 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
       const auto& l = comp.layers[static_cast<size_t>(li)];
       ImGui::TextDisabled("LAYER  %s", l.name.c_str());
       drawParamRow(l.opacity, mod, out);
+      drawParamRow(l.volume, mod, out);
       if (!l.blendPlugin.empty()) {
         ImGui::SeparatorText(("Blend: " + l.blendPlugin.stem().string()).c_str());
         if (const std::string err = rc.mixerError(l.id); !err.empty()) ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "%s", err.c_str());

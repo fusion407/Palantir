@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 149 unit tests |
+| `palantir_tests` | 150 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -199,7 +199,7 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 ### Sound
 
 - **Sound out** (right column, *AUDIO*) plays the sound tracks of movie clips: `.mp4` and other files Windows decodes (AAC, MP3, PCM, ...), and Hap `.mov` files with PCM sound. Pick the output device (or *Default output*, which follows Windows) and the volume; the bar under it is the level.
-- A clip's sound follows the picture: its layer's opacity, the master, transitions (the outgoing clip fades out as the incoming one fades in), loops, cue jumps and speed (which also changes the pitch). Each movie clip has a *Volume* parameter (properties, `layers/N/clips/M/volume` for OSC, MIDI and REST). Reverse, bounce going backwards and random-beat play silently. The preview is silent.
+- Sound and picture are controlled separately: **Opacity** (and the master) is the picture only; **Vol** next to it in each layer panel is the layer's sound (`layers/N/volume` for OSC, MIDI, REST and modulation), and each movie clip has its own *Volume* too (`layers/N/clips/M/volume`). A bypassed layer is silent, and with solo on only solo layers play. The sound follows the clip's playhead: transitions (the outgoing clip fades out as the incoming one fades in), loops, cue jumps and speed (which also changes the pitch). Reverse, bounce going backwards and random-beat play silently. The preview is silent.
 - **Listen to** is what audio-reactive parameters follow: a microphone or line input, or an output's *"... - what's playing"*, which follows everything Windows plays through it (music from another app, or Palantir's own clips).
 - Both choices and the volume are remembered (`audio.json` in the settings folder).
 

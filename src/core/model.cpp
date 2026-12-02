@@ -184,6 +184,7 @@ Layer makeLayer(Composition& c, std::string name, size_t columns) {
   l.id = c.newId();
   l.name = std::move(name);
   l.opacity = makeFloatParam(c.newId(), "opacity", "Opacity", 1.f, 0.f, 1.f);
+  l.volume = makeFloatParam(c.newId(), "volume", "Volume", 1.f, 0.f, 1.f);
   l.clips.resize(columns);
   return l;
 }
