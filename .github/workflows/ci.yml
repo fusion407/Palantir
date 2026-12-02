@@ -1,0 +1,41 @@
+# Builds Palantir and runs the unit tests on every push and pull request.
+# Optional SDKs (NDI, ONNX Runtime) are not on the runner, so those parts build
+# disabled and their tests skip themselves; nothing here needs a GPU.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: cmake -S . -B build -A x64 -DPALANTIR_WITH_NDI=OFF -DPALANTIR_WITH_ML=OFF
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Unit tests
+        env:
+          PALANTIR_CONFIG_DIR: ${{ runner.temp }}\palantir-config
+        run: build\Release\palantir_tests.exe
+
+      - name: Keep the test log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: palantir-config
+          path: ${{ runner.temp }}\palantir-config
+          if-no-files-found: ignore

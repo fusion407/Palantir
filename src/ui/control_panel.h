@@ -105,6 +105,9 @@ struct AppState {
   // Missing media (files the composition uses that are not on disk).
   std::vector<core::MissingFile> missingMedia;
   bool showMissing = false;  // the relink window
+  // Crash recovery: shown while non-empty; the window sets recoveryAction (1 open, 2 discard).
+  std::string recoveryText;
+  int recoveryAction = 0;
   bool artnetDiscover = false;
   bool artnetPollNow = false;
   std::vector<control::ArtNode> artnetNodes;

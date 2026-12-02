@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M22**: clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter), MIDI / OSC / keyboard control (endless encoders, OSCQuery discovery), composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with sound, a REST / WebSocket API (with an optional access token) with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M24**: clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter), MIDI / OSC / keyboard control (endless encoders, OSCQuery discovery), composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with sound, a REST / WebSocket API (with an optional access token) with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, AI depth and segmentation nodes, and log files, crash reports and crash recovery. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 130 unit tests |
+| `palantir_tests` | 134 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -238,3 +238,17 @@ The other bundled libraries are permissive (MIT, BSD, zlib, public domain): GLFW
 ```powershell
 .\build\Release\palantir_tests.exe
 ```
+
+`.github/workflows/ci.yml` builds Palantir and runs these tests on Windows on every push and pull request (NDI and ONNX Runtime are built disabled there). To build the same way locally: `cmake -S . -B build-ci -DPALANTIR_WITH_NDI=OFF -DPALANTIR_WITH_ML=OFF`.
+
+## Logs, crashes and recovery
+
+Everything lives in `%APPDATA%\Palantir` (or the folder in `PALANTIR_CONFIG_DIR`):
+
+| Folder | What is in it |
+|---|---|
+| `logs\` | A log of each run, `palantir-YYYYMMDD-HHMMSS.log`: everything printed to the console, with times. The newest 10 are kept. `--no-log` turns it off. |
+| `crashes\` | A crash dump (`.dmp`) for each crash, for debugging in Visual Studio or WinDbg. The newest 5 are kept. The log says what happened (for example "access violation", or the message of an uncaught exception). |
+| `recovery\` | The composition as it was when Palantir crashed, and an autosave written every minute while there are unsaved edits (`--autosave-seconds N`). |
+
+If Palantir crashes, is killed or loses power, the next start shows **Recover composition**. *Open recovered composition* opens it as a new, unsaved composition (it never overwrites your file); *Discard* drops it. `--recover` opens it without asking.

@@ -443,6 +443,20 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
   ImGui::End();
   drawOutputEditor(engine, rc, app, out);
   drawMissingMedia(app, out);
+  if (!app.recoveryText.empty()) {
+    ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::Begin("Recover composition", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
+      ImGui::PushTextWrapPos(500);
+      ImGui::TextUnformatted(app.recoveryText.c_str());
+      ImGui::TextDisabled("Opening it replaces what is open now. It opens as a new, unsaved composition.");
+      ImGui::PopTextWrapPos();
+      if (ImGui::Button("Open recovered composition")) app.recoveryAction = 1;
+      ImGui::SameLine();
+      if (ImGui::Button("Discard")) app.recoveryAction = 2;
+    }
+    ImGui::End();
+  }
 }
 
 void ControlPanel::drawMissingMedia(AppState& app, std::vector<Command>& out) {

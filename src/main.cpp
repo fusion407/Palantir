@@ -5,6 +5,7 @@
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
 //            [--record out.mov] [--spout-out] [--ndi-out] [--ndi-name NAME] [--http-port 8080] [--http-host 127.0.0.1] [--no-http] [--api-token TOKEN]
+//            [--no-log] [--recover] [--autosave-seconds 60]
 //            [--fake-ltc HH:MM:SS:FF] [--ltc-channel N] [--audio-device NAME] [--link] [--artnet-discover]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
@@ -26,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <optional>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -41,6 +43,9 @@
 #include "control/midi_io.h"
 #include "control/osc.h"
 #include "control/oscquery.h"
+#include "sys/crash.h"
+#include "sys/log.h"
+#include "sys/session.h"
 #include "control/router.h"
 #include "core/engine.h"
 #include "core/ltc.h"
@@ -86,6 +91,10 @@ struct Options {
   int httpPort = 8080;
   std::string httpHost = "127.0.0.1";
   bool noHttp = false;
+  bool noLog = false, recover = false;
+  double autosaveSeconds = 60;
+  std::string crashTest;  // --crash-test access|abort|throw|stack (testing the crash handler)
+  int crashAtFrame = -1;
   std::string apiToken;  // --api-token, or the PALANTIR_API_TOKEN environment variable
   bool empty = false, noAudio = false, fakeAudio = false;
   double bpm = 0;
@@ -158,6 +167,11 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--http-host") o.httpHost = next();
     else if (s == "--no-http") o.noHttp = true;
     else if (s == "--api-token") o.apiToken = next();
+    else if (s == "--no-log") o.noLog = true;
+    else if (s == "--recover") o.recover = true;
+    else if (s == "--autosave-seconds") o.autosaveSeconds = std::max(1.0, std::stod(next()));
+    else if (s == "--crash-test") { o.crashTest = next(); if (o.crashAtFrame < 0) o.crashAtFrame = 60; }
+    else if (s == "--crash-at-frame") o.crashAtFrame = std::stoi(next());
     else if (s == "--capture-screens") o.captureScreens = next();
     else if (s == "--output-preset") o.outputPreset = next();
     else if (s == "--output-editor") o.outputEditor = true;
@@ -320,6 +334,7 @@ void setOutputFullscreen(Output& o, bool on, int monitor) {
 std::vector<fs::path> g_dropped;
 
 fs::path configDir(const fs::path& exeDir) {
+  if (const char* dir = std::getenv("PALANTIR_CONFIG_DIR"); dir && *dir) return fs::path(dir);  // e.g. for tests
   if (const char* appdata = std::getenv("APPDATA")) return fs::path(appdata) / "Palantir";
   return exeDir / "config";
 }
@@ -346,6 +361,23 @@ void applyOsc(control::UdpSocket& sock, ui::ControlState& cs) {
 
 int main(int argc, char** argv) {
   const Options opt = parseArgs(argc, argv);
+  const fs::path cfg = configDir(fs::absolute(argv[0]).parent_path());
+
+  // Log file (a copy of everything printed) and the crash-recovery session.
+  sys::LogTee logTee;
+  if (!opt.noLog) {
+    std::string lerr;
+    if (!logTee.start(cfg / "logs", 10, lerr)) std::fprintf(stderr, "[log] %s\n", lerr.c_str());
+  }
+  sys::Session session;
+  std::optional<sys::Recovery> recovery = sys::findRecovery(cfg);
+  {
+    std::string serr;
+    if (!session.begin(cfg, serr)) std::fprintf(stderr, "[recovery] %s\n", serr.c_str());
+  }
+  if (recovery)
+    std::printf("[recovery] the last session ended unexpectedly; %s from %s: %s\n", recovery->crashSave ? "crash save" : "autosave",
+                std::to_string(std::time(nullptr) - recovery->savedAt).append(" s ago").c_str(), recovery->file.string().c_str());
 
   glfwSetErrorCallback([](int code, const char* msg) { std::fprintf(stderr, "[glfw %d] %s\n", code, msg); });
   if (!glfwInit()) return 1;
@@ -459,8 +491,47 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "[audio] %s\n", aerr.c_str());
   }
 
+  // Crash handler: dump + log + emergency save of the composition (best effort).
+  sys::installCrashHandler({cfg / "crashes",
+                            [&](const std::string&) {
+                              if (!session.active()) return;
+                              const fs::path p = session.crashSavePath();
+                              std::string serr;
+                              if (core::saveComposition({engine.composition(), engine.clock().bpm()}, p, serr))
+                                std::fprintf(stderr, "[crash] composition saved for recovery: %s\n", p.string().c_str());
+                              else
+                                std::fprintf(stderr, "[crash] could not save the composition: %s\n", serr.c_str());
+                            },
+                            [&] { logTee.flushForCrash(); },
+                            5});
+  // Recovery offer from a session that ended unexpectedly.
+  auto finishRecovery = [&](bool open) {
+    if (!recovery) return;
+    if (open && openFile(recovery->file)) {
+      currentFile.clear();  // never save over the recovery file; Save asks where
+      savedEdit = ~uint64_t(0);
+      app.fileStatus = "recovered the composition from " + std::string(recovery->crashSave ? "the crash" : "the last autosave") +
+                       (recovery->original.empty() ? "" : " (it was " + recovery->original.filename().string() + ")") + "; save it to keep it";
+      std::printf("[recovery] opened %s\n", recovery->file.string().c_str());
+    }
+    sys::finishRecovery(*recovery);
+    recovery.reset();
+    app.recoveryText.clear();
+  };
+  if (recovery) {
+    char when[64];
+    std::tm tm{};
+    localtime_s(&tm, &recovery->savedAt);
+    std::strftime(when, sizeof when, "%H:%M:%S on %d %b", &tm);
+    app.recoveryText = std::string("Palantir closed unexpectedly last time. ") +
+                       (recovery->crashSave ? "The composition was saved when it crashed" : "The composition was last autosaved") + " at " + when +
+                       (recovery->original.empty() ? "." : " (it was " + recovery->original.filename().string() + ").");
+    if (opt.recover) finishRecovery(true);
+  }
+  double lastAutosave = glfwGetTime();
+  uint64_t autosavedEdit = engine.editRevision();
+
   // Live control: mappings (autosaved), MIDI, OSC.
-  const fs::path cfg = configDir(fs::absolute(argv[0]).parent_path());
   control::Router router;
   {
     control::MappingSet saved;
@@ -1200,6 +1271,23 @@ int main(int argc, char** argv) {
       fpsTimer = now;
       fpsFrames = 0;
     }
+    // Autosave for crash recovery: only when something was edited since the last one.
+    session.setOpenFile(currentFile);
+    if (now - lastAutosave >= opt.autosaveSeconds) {
+      lastAutosave = now;
+      if (engine.editRevision() != autosavedEdit && session.active()) {
+        std::string aerr;
+        if (core::saveComposition({engine.composition(), engine.clock().bpm()}, session.autosavePath(), aerr)) {
+          autosavedEdit = engine.editRevision();
+          if (opt.frames > 0) std::printf("[recovery] autosaved\n");
+        } else {
+          std::fprintf(stderr, "[recovery] autosave failed: %s\n", aerr.c_str());
+        }
+      }
+    }
+    if (app.recoveryAction != 0) { finishRecovery(app.recoveryAction == 1); app.recoveryAction = 0; }
+    if (opt.crashAtFrame >= 0 && frame >= opt.crashAtFrame) sys::crashForTest(opt.crashTest);
+
     ++frame;
     if (lastFrame) break;
   }
@@ -1228,5 +1316,8 @@ int main(int argc, char** argv) {
   glfwDestroyWindow(out.window);
   glfwDestroyWindow(control);
   glfwTerminate();
+  session.end();  // a clean exit: nothing to recover next time
+  std::printf("[app] clean exit\n");
+  logTee.stop();
   return 0;
 }

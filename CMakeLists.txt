@@ -144,6 +144,9 @@ add_library(palantir_core STATIC
   src/core/sources.cpp
   src/core/media_relink.cpp
   src/control/oscquery.cpp
+  src/sys/log.cpp
+  src/sys/session.cpp
+  src/sys/crash.cpp
   src/control/dmx.cpp
   src/control/artnet.cpp
   src/control/mapping.cpp
@@ -180,7 +183,7 @@ if(WIN32)
 endif()
 target_link_libraries(palantir_core PUBLIC nlohmann_json::nlohmann_json hapcodec miniaudio_impl rtmidi Ableton::Link)
 if(WIN32)
-  target_link_libraries(palantir_core PUBLIC ws2_32 dnsapi mf mfplat mfreadwrite mfuuid ole32)
+  target_link_libraries(palantir_core PUBLIC ws2_32 dnsapi dbghelp mf mfplat mfreadwrite mfuuid ole32)
 endif()
 
 function(palantir_warnings target)
@@ -194,8 +197,9 @@ endfunction()
 palantir_warnings(palantir_core)
 
 # --- ML (ONNX Runtime) for the graph's Depth / Segment nodes: on when tools/fetch-ml.ps1 has run --
-set(PALANTIR_ML_DIR ${CMAKE_SOURCE_DIR}/deps/ml)
-if(WIN32 AND EXISTS ${PALANTIR_ML_DIR}/onnxruntime/include/onnxruntime_cxx_api.h)
+set(PALANTIR_ML_DIR ${CMAKE_SOURCE_DIR}/deps/ml CACHE PATH "Folder with ONNX Runtime and the models (tools/fetch-ml.ps1)")
+option(PALANTIR_WITH_ML "Use ONNX Runtime when it is in PALANTIR_ML_DIR" ON)
+if(WIN32 AND PALANTIR_WITH_ML AND EXISTS ${PALANTIR_ML_DIR}/onnxruntime/include/onnxruntime_cxx_api.h)
   set(PALANTIR_ML ON)
   target_include_directories(palantir_core PRIVATE ${PALANTIR_ML_DIR}/onnxruntime/include)
   target_link_libraries(palantir_core PUBLIC ${PALANTIR_ML_DIR}/onnxruntime/lib/onnxruntime.lib)
@@ -216,7 +220,8 @@ if(NOT EXISTS "${PALANTIR_NDI_SDK}/Include/Processing.NDI.Lib.h")
     endif()
   endforeach()
 endif()
-if(WIN32 AND EXISTS "${PALANTIR_NDI_SDK}/Include/Processing.NDI.Lib.h")
+option(PALANTIR_WITH_NDI "Build NDI support when the NDI SDK is found" ON)
+if(WIN32 AND PALANTIR_WITH_NDI AND EXISTS "${PALANTIR_NDI_SDK}/Include/Processing.NDI.Lib.h")
   target_include_directories(palantir_core PRIVATE "${PALANTIR_NDI_SDK}/Include")
   target_compile_definitions(palantir_core PRIVATE PALANTIR_HAS_NDI=1)
   message(STATUS "Palantir: NDI enabled (SDK in ${PALANTIR_NDI_SDK})")
@@ -276,7 +281,7 @@ palantir_warnings(palantir_mcp)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp tests/ndi_test.cpp tests/camera_test.cpp tests/artnet_test.cpp tests/media_test.cpp tests/transport_test.cpp tests/control_api_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp tests/ndi_test.cpp tests/camera_test.cpp tests/artnet_test.cpp tests/media_test.cpp tests/transport_test.cpp tests/control_api_test.cpp tests/robustness_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)
