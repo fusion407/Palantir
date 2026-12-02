@@ -12,6 +12,8 @@ namespace palantir::ui {
 std::optional<std::filesystem::path> openFileDialog(const char* filterName, const char* extension);
 // Picks a folder (the Explorer "Select Folder" dialog).
 std::optional<std::filesystem::path> folderDialog(const char* title);
+// Opens `path` (a folder) in Explorer.
+void showInExplorer(const std::filesystem::path& path);
 std::optional<std::filesystem::path> saveFileDialog(const char* filterName, const char* extension,
                                                     const std::filesystem::path& suggested);
 

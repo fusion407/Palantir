@@ -51,10 +51,13 @@ std::vector<std::string> AudioInput::devices() {
   std::vector<std::string> names;
   ma_context ctx;
   if (ma_context_init(nullptr, 0, nullptr, &ctx) != MA_SUCCESS) return names;
-  ma_device_info* capture = nullptr;
-  ma_uint32 count = 0;
-  if (ma_context_get_devices(&ctx, nullptr, nullptr, &capture, &count) == MA_SUCCESS)
+  ma_device_info *capture = nullptr, *playback = nullptr;
+  ma_uint32 count = 0, playCount = 0;
+  if (ma_context_get_devices(&ctx, &playback, &playCount, &capture, &count) == MA_SUCCESS) {
     for (ma_uint32 i = 0; i < count; ++i) names.emplace_back(capture[i].name);
+    if (ctx.backend == ma_backend_wasapi)  // loopback is a WASAPI feature
+      for (ma_uint32 i = 0; i < playCount; ++i) names.emplace_back(std::string(playback[i].name) + kLoopbackSuffix);
+  }
   ma_context_uninit(&ctx);
   return names;
 }
@@ -62,21 +65,29 @@ std::vector<std::string> AudioInput::devices() {
 bool AudioInput::start(std::string& error, int device) {
   stop();
   ma_device_id id{};
-  bool haveId = false;
+  bool haveId = false, loopback = false;
+  std::string chosen;
   if (device >= 0) {
     ma_context ctx;
     if (ma_context_init(nullptr, 0, nullptr, &ctx) == MA_SUCCESS) {
-      ma_device_info* capture = nullptr;
-      ma_uint32 count = 0;
-      if (ma_context_get_devices(&ctx, nullptr, nullptr, &capture, &count) == MA_SUCCESS && device < static_cast<int>(count)) {
-        id = capture[device].id;
-        haveId = true;
+      ma_device_info *capture = nullptr, *playback = nullptr;
+      ma_uint32 count = 0, playCount = 0;
+      if (ma_context_get_devices(&ctx, &playback, &playCount, &capture, &count) == MA_SUCCESS) {
+        if (device < static_cast<int>(count)) {
+          id = capture[device].id;
+          chosen = capture[device].name;
+          haveId = true;
+        } else if (ctx.backend == ma_backend_wasapi && device < static_cast<int>(count + playCount)) {
+          id = playback[device - static_cast<int>(count)].id;
+          chosen = std::string(playback[device - static_cast<int>(count)].name) + kLoopbackSuffix;
+          haveId = loopback = true;
+        }
       }
       ma_context_uninit(&ctx);
     }
     if (!haveId) { error = "audio input " + std::to_string(device + 1) + " is not available"; return false; }
   }
-  ma_device_config cfg = ma_device_config_init(ma_device_type_capture);
+  ma_device_config cfg = ma_device_config_init(loopback ? ma_device_type_loopback : ma_device_type_capture);
   if (haveId) cfg.capture.pDeviceID = &id;
   cfg.capture.format = ma_format_f32;
   cfg.capture.channels = 0;  // the device's own channel count, so one channel can carry LTC
@@ -93,7 +104,9 @@ bool AudioInput::start(std::string& error, int device) {
   impl_->open = true;
   impl_->rate = static_cast<float>(impl_->device.sampleRate);
   char name[256] = {};
-  if (ma_device_get_name(&impl_->device, ma_device_type_capture, name, sizeof name, nullptr) == MA_SUCCESS)
+  if (!chosen.empty())
+    impl_->name = chosen;
+  else if (ma_device_get_name(&impl_->device, ma_device_type_capture, name, sizeof name, nullptr) == MA_SUCCESS)
     impl_->name = name;
   else
     impl_->name = "Default input";

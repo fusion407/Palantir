@@ -17,8 +17,11 @@ class AudioInput {
   AudioInput(const AudioInput&) = delete;
   AudioInput& operator=(const AudioInput&) = delete;
 
-  // Names of the capture devices (index order is what start() takes).
+  // Names of the inputs (index order is what start() takes): the capture devices
+  // (microphones, line in), then each playback device as "<name> - what's playing":
+  // a loopback of everything Windows plays through it (WASAPI), e.g. music from another app.
   static std::vector<std::string> devices();
+  static constexpr const char* kLoopbackSuffix = " - what's playing";
   // Opens a capture device (all its channels, 48 kHz); -1 = the system default. Returns false with `error` on failure.
   bool start(std::string& error, int device = -1);
   void stop();

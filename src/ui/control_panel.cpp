@@ -22,6 +22,8 @@
 #include "core/paths.h"
 #include "media/video_file.h"
 #include "core/library.h"
+#include "core/media_relink.h"
+#include <set>
 
 namespace palantir::ui {
 
@@ -30,8 +32,8 @@ using namespace palantir::core::cmd;
 
 namespace {
 
-constexpr float kCellW = 128, kCellH = 72;
-constexpr float kLayerPanelW = 210;
+constexpr float kCellW = 144, kCellH = 81;  // 16:9 thumbnails
+constexpr float kLayerPanelW = 220;
 constexpr const char* kCellPayload = "PLT_CELL";
 constexpr const char* kFilePayload = "PLT_FILE";
 constexpr const char* kSpoutPayload = "PLT_SPOUT";
@@ -179,15 +181,20 @@ std::vector<std::string> ControlPanel::pollImports() {
 
 void ControlPanel::rescan() {
   entries_.clear();
+  folders_.clear();
   for (auto& d : dirs_) {
     std::error_code ec;
     for (auto& e : std::filesystem::recursive_directory_iterator(d, ec)) {
+      if (e.is_directory()) {
+        folders_.emplace_back(d, e.path().lexically_relative(d).generic_string());
+        continue;
+      }
       if (!e.is_regular_file()) continue;
       const LibKind k = classifyFile(e.path());
       if (k == LibKind::Unsupported) continue;
       // Files in subfolders show their folder ("test/clip.mp4"), so same-named files stay apart.
       const auto rel = e.path().lexically_relative(d);
-      entries_.push_back({e.path(), k, rel.empty() ? e.path().filename().string() : rel.generic_string()});
+      entries_.push_back({e.path(), k, rel.empty() ? e.path().filename().string() : rel.generic_string(), d});
     }
   }
   std::sort(entries_.begin(), entries_.end(), [](auto& a, auto& b) {
@@ -524,26 +531,37 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
   drawToolbar(engine, app, fps, out);
   ImGui::Separator();
 
-  // Left column: preview, clock, audio, library. Right: grid over properties.
-  const float leftW = 470;
-  ImGui::BeginChild("left", ImVec2(leftW, 0), ImGuiChildFlags_None);
-  drawPreviewAndOutput(engine, rc, app, out);
-  ImGui::Spacing();
-  drawClock(engine, out);
-  ImGui::Spacing();
-  drawAudio(app);
-  ImGui::Spacing();
+  // Three columns: library | clip grid over properties | preview, output, tempo and audio.
+  // The bars between them can be dragged.
+  const float total = ImGui::GetContentRegionAvail().x;
+  if (libW_ <= 0) libW_ = std::clamp(total * 0.22f, 300.f, 420.f);
+  if (viewW_ <= 0) viewW_ = std::clamp(total * 0.30f, 380.f, 640.f);
+  libW_ = std::clamp(libW_, 220.f, std::max(220.f, total * 0.45f));
+  viewW_ = std::clamp(viewW_, 300.f, std::max(300.f, total - libW_ - 360.f));
+  auto splitter = [&](const char* id, float& w, float sign) {
+    ImGui::SameLine(0, 0);
+    ImGui::InvisibleButton(id, ImVec2(8, std::max(1.f, ImGui::GetContentRegionAvail().y)));
+    const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    if (ImGui::IsItemActive()) w += sign * ImGui::GetIO().MouseDelta.x;
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddLine(ImVec2((a.x + b.x) / 2, a.y + 4), ImVec2((a.x + b.x) / 2, b.y - 4),
+                                        ImGui::GetColorU32(hot ? ImGuiCol_SeparatorActive : ImGuiCol_Separator), hot ? 2.f : 1.f);
+    ImGui::SameLine(0, 0);
+  };
+  ImGui::BeginChild("left", ImVec2(libW_, 0), ImGuiChildFlags_None);
   if (ImGui::BeginTabBar("lefttabs")) {
-    if (ImGui::BeginTabItem("Library")) { drawBrowser(app); ImGui::EndTabItem(); }
+    if (ImGui::BeginTabItem("Library")) { drawBrowser(comp, app, out); ImGui::EndTabItem(); }
     const ImGuiTabItemFlags ctlFlags = app.openControlTab ? ImGuiTabItemFlags_SetSelected : 0;
     app.openControlTab = false;
     if (ImGui::BeginTabItem("Control###control", nullptr, ctlFlags)) { drawControl(engine, app.control, out); ImGui::EndTabItem(); }
     ImGui::EndTabBar();
   }
   ImGui::EndChild();
-  ImGui::SameLine();
+  splitter("##split1", libW_, 1.f);
 
-  ImGui::BeginChild("right", ImVec2(0, 0), ImGuiChildFlags_None);
+  const float centerW = std::max(200.f, ImGui::GetContentRegionAvail().x - viewW_ - 8);
+  ImGui::BeginChild("center", ImVec2(centerW, 0), ImGuiChildFlags_None);
   const float gridH = std::max(200.f, ImGui::GetContentRegionAvail().y * 0.52f);
   ImGui::BeginChild("grid", ImVec2(0, gridH), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
   drawGrid(engine, rc, out);
@@ -552,6 +570,15 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
   ImGui::BeginChild("props", ImVec2(0, 0), ImGuiChildFlags_None);
   drawProperties(engine, rc, app.mod, out);
   ImGui::EndChild();
+  ImGui::EndChild();
+  splitter("##split2", viewW_, -1.f);
+
+  ImGui::BeginChild("views", ImVec2(0, 0), ImGuiChildFlags_None);
+  drawPreviewAndOutput(engine, rc, app, out);
+  ImGui::Spacing();
+  drawClock(engine, out);
+  ImGui::Spacing();
+  drawAudio(app);
   ImGui::EndChild();
 
   ImGui::End();
@@ -892,15 +919,57 @@ void ControlPanel::drawClock(const Engine& engine, std::vector<Command>& out) {
 
 void ControlPanel::drawAudio(AppState& app) {
   ImGui::TextDisabled("AUDIO");
-  ImGui::SameLine();
+  const float labelW = ImGui::CalcTextSize("Listen to").x + ImGui::GetStyle().ItemSpacing.x;
+  // Input: what the audio-reactive modulation listens to.
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted("Listen to");
+  ImGui::SameLine(labelW);
   ImGui::SetNextItemWidth(-1);
   const std::string current = app.audioDevice >= 0 && app.audioDevice < static_cast<int>(app.audioDevices.size())
                                   ? app.audioDevices[static_cast<size_t>(app.audioDevice)] : "Default input";
-  if (ImGui::BeginCombo("##audiodev", (current + "  (" + app.audioStatus + ")").c_str())) {
+  const bool inOpen = ImGui::BeginCombo("##audiodev", app.audioStatus.empty() ? current.c_str() : app.audioStatus.c_str());
+  if (ImGui::IsItemActivated()) app.audioListRequested = true;
+  if (inOpen) {
     if (ImGui::Selectable("Default input", app.audioDevice < 0)) { app.audioDevice = -1; app.audioRequested = true; }
-    for (int i = 0; i < static_cast<int>(app.audioDevices.size()); ++i)
-      if (ImGui::Selectable(app.audioDevices[static_cast<size_t>(i)].c_str(), i == app.audioDevice)) { app.audioDevice = i; app.audioRequested = true; }
+    bool loopbackHeader = false;
+    for (int i = 0; i < static_cast<int>(app.audioDevices.size()); ++i) {
+      const std::string& name = app.audioDevices[static_cast<size_t>(i)];
+      if (!loopbackHeader && name.find(" - what's playing") != std::string::npos) {
+        ImGui::SeparatorText("What an output is playing");
+        loopbackHeader = true;
+      }
+      if (ImGui::Selectable(name.c_str(), i == app.audioDevice)) { app.audioDevice = i; app.audioRequested = true; }
+    }
     ImGui::EndCombo();
+  }
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("What audio-reactive parameters listen to: a microphone or line input,\n"
+                      "or \"... - what's playing\" to follow the sound an output is playing (music from another app).");
+  // Output: movie clips' sound.
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted("Sound out");
+  ImGui::SameLine(labelW);
+  ImGui::SetNextItemWidth(std::max(80.f, ImGui::GetContentRegionAvail().x - 110));
+  const std::string outName = app.soundStatus.empty() ? "Default output" : app.soundStatus;
+  if (ImGui::BeginCombo("##sounddev", outName.c_str())) {
+    if (ImGui::Selectable("Default output (follows Windows)", app.soundDevice < 0)) { app.soundDevice = -1; app.soundRequested = true; }
+    for (int i = 0; i < static_cast<int>(app.soundDevices.size()); ++i)
+      if (ImGui::Selectable(app.soundDevices[static_cast<size_t>(i)].c_str(), i == app.soundDevice)) { app.soundDevice = i; app.soundRequested = true; }
+    ImGui::EndCombo();
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where movie clips' sound plays. A clip's sound follows its layer's opacity and its own Volume.");
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(-1);
+  ImGui::SliderFloat("##soundvol", &app.soundVolume, 0.f, 1.f, app.soundVolume <= 0.f ? "muted" : "vol %.2f");
+  {
+    // Level meter of the clips' sound.
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + 4), IM_COL32(255, 255, 255, 18), 2.f);
+    const float lv = std::min(1.f, app.soundPeak);
+    dl->AddRectFilled(p, ImVec2(p.x + w * lv, p.y + 4), lv > 0.95f ? IM_COL32(235, 90, 70, 255) : IM_COL32(90, 200, 140, 255), 2.f);
+    ImGui::Dummy(ImVec2(w, 6));
   }
   ImGui::PlotHistogram("##spectrum", app.spectrum.data(), static_cast<int>(app.spectrum.size()), 0, nullptr, 0.f, 1.f,
                        ImVec2(-1, 40));
@@ -955,14 +1024,14 @@ bool matchesFilter(const std::string& label, const char* filter) {
 }
 }  // namespace
 
-void ControlPanel::drawLibraryEntry(size_t i, AppState& app) {
+void ControlPanel::drawLibraryEntry(size_t i, AppState& app, const char* shown) {
   const auto& e = entries_[i];
   const bool isGraph = e.path.extension() == ".pgraph";
   ImGui::PushID(static_cast<int>(i));
   const bool previewing = previewFrom_ == PreviewFrom::Library && previewPath_ == e.path;
   const std::string tag = libraryTag(e);
   const float tagW = ImGui::CalcTextSize(tag.c_str()).x;
-  if (ImGui::Selectable(e.label.c_str(), previewing, ImGuiSelectableFlags_AllowDoubleClick,
+  if (ImGui::Selectable(shown ? shown : e.label.c_str(), previewing, ImGuiSelectableFlags_AllowDoubleClick,
                         ImVec2(ImGui::GetContentRegionAvail().x - tagW - 8, 0)) &&
       (e.kind == LibKind::Movie || e.kind == LibKind::Generator))
     previewLibraryEntry(e);
@@ -1007,27 +1076,126 @@ bool ControlPanel::previewFile(const std::filesystem::path& file) {
   return true;
 }
 
-void ControlPanel::drawBrowser(AppState& app) {
+void ControlPanel::moveLibraryFile(size_t idx, const std::filesystem::path& dir, const Composition& comp, std::vector<Command>& out) {
+  namespace fs = std::filesystem;
+  if (idx >= entries_.size()) return;
+  const fs::path src = entries_[idx].path;
+  std::string msg;
+  fs::path moved = core::moveIntoFolder(src, dir, msg);
+  if (moved.empty()) {
+    // Windows won't move a file that is open (a clip in the grid, the preview). Copy it, point
+    // everything at the copy, and remove the original once it is let go.
+    std::error_code ec;
+    const fs::path dst = dir / src.filename();
+    if (!fs::exists(dst, ec) && fs::copy_file(src, dst, ec)) {
+      moved = dst;
+      pendingDeletes_.push_back(src);
+      msg = "Moved " + src.filename().string() + " to " + dir.filename().string() + "/";
+    }
+  }
+  libStatus_ = msg;
+  if (moved.empty() || moved == src) return;
+  bool used = false;
+  for (auto& l : comp.layers)
+    for (auto& c : l.clips) used |= c && c->source.path == src;
+  if (used) out.push_back(RelinkMedia{{{src, moved}}});  // clips follow the file
+  if (previewPath_ == src) { previewClip_.reset(); previewPath_.clear(); previewLibraryEntry({moved, entries_[idx].kind, moved.filename().string(), entries_[idx].root}); }
+  rescan();
+  libraryChangedOnDisk();
+}
+
+void ControlPanel::acceptFileMove(const std::string& relDir, const Composition& comp, std::vector<Command>& out) {
+  if (!ImGui::BeginDragDropTarget()) return;
+  if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kFilePayload)) {
+    size_t idx;
+    std::memcpy(&idx, p->Data, sizeof idx);
+    if (idx < entries_.size()) {
+      const auto& root = entries_[idx].root;
+      moveLibraryFile(idx, relDir.empty() ? root : root / std::filesystem::path(reinterpret_cast<const char8_t*>(relDir.c_str())), comp, out);
+    }
+  }
+  ImGui::EndDragDropTarget();
+}
+
+void ControlPanel::drawLibraryFolder(LibKind kind, const std::filesystem::path& primary, const std::string& prefix,
+                                     const Composition& comp, AppState& app, std::vector<Command>& out) {
+  namespace fs = std::filesystem;
+  auto under = [&](const std::string& rel, std::string& rest) {
+    if (rel.size() <= prefix.size() || rel.compare(0, prefix.size(), prefix) != 0) return false;
+    rest = rel.substr(prefix.size());
+    return true;
+  };
+  // Subfolders here: from files of this kind, and every folder of the section's own library folder.
+  std::set<std::string> subs;
+  std::string rest;
+  for (auto& e : entries_)
+    if (e.kind == kind && under(e.label, rest))
+      if (const auto slash = rest.find('/'); slash != std::string::npos) subs.insert(rest.substr(0, slash));
+  for (auto& [root, rel] : folders_)
+    if (root == primary && under(rel + "/", rest)) subs.insert(rest.substr(0, rest.find('/')));
+  for (const auto& name : subs) {
+    const std::string path = prefix + name + "/";
+    ImGui::PushID(path.c_str());
+    const bool open = ImGui::TreeNodeEx("##folder", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnArrow |
+                                                         ImGuiTreeNodeFlags_OpenOnDoubleClick, "%s", name.c_str());
+    if (ImGui::IsItemHovered() && !ImGui::GetDragDropPayload()) ImGui::SetTooltip("Folder. Drag library files onto it to move them here.\nRight-click for more.");
+    acceptFileMove(path.substr(0, path.size() - 1), comp, out);
+    const fs::path abs = primary / fs::path(reinterpret_cast<const char8_t*>(path.substr(0, path.size() - 1).c_str()));
+    if (ImGui::BeginPopupContextItem("##foldermenu")) {
+      if (ImGui::MenuItem("New folder inside...")) { newFolderParent_ = abs; openNewFolder_ = true; }
+      if (ImGui::MenuItem("Show in Explorer")) showInExplorer(abs);
+      if (ImGui::MenuItem("Remove (only if empty)")) {
+        core::removeEmptyFolder(abs, libStatus_);
+        rescan();
+        libraryChangedOnDisk();
+      }
+      ImGui::EndPopup();
+    }
+    if (open) {
+      drawLibraryFolder(kind, primary, path, comp, app, out);
+      ImGui::TreePop();
+    }
+    ImGui::PopID();
+  }
+  for (size_t i = 0; i < entries_.size(); ++i)
+    if (entries_[i].kind == kind && under(entries_[i].label, rest) && rest.find('/') == std::string::npos)
+      drawLibraryEntry(i, app, rest.c_str());
+}
+
+void ControlPanel::drawBrowser(const Composition& comp, AppState& app, std::vector<Command>& out) {
   for (auto& msg : pollImports()) libStatus_ = msg;
   if (ImGui::GetTime() >= nextLibCheck_) {  // files added or removed in the folders (e.g. in Explorer)
     nextLibCheck_ = ImGui::GetTime() + 2.0;
     if (libraryChangedOnDisk()) rescan();
+    for (auto it = pendingDeletes_.begin(); it != pendingDeletes_.end();) {  // moved files that were open
+      std::error_code ec;
+      std::filesystem::remove(*it, ec);
+      it = ec && std::filesystem::exists(*it, ec) ? std::next(it) : pendingDeletes_.erase(it);
+    }
   }
-  ImGui::SetNextItemWidth(std::max(80.f, ImGui::GetContentRegionAvail().x - 210));
+  ImGui::SetNextItemWidth(std::max(80.f, ImGui::GetContentRegionAvail().x - 150));
   ImGui::InputTextWithHint("##libfilter", "Search", libFilter_, sizeof libFilter_);
   ImGui::SameLine();
   if (ImGui::SmallButton("Rescan")) { rescan(); app.spoutRefresh = true; }
   if (ImGui::IsItemHovered()) ImGui::SetTooltip("Look again for files, Spout senders and NDI sources\n(new files in the library folders also show up by themselves)");
-  for (bool fx : {false, true}) {
-    ImGui::SameLine();
-    if (ImGui::SmallButton(fx ? "+ FX graph" : "+ Graph")) {
-      std::string err;
-      const auto p = createGraphFile(app.graphDir, fx, err);
-      if (p.empty()) app.fileStatus = "New graph: " + err;
-      else { rescan(); app.editGraph = p; }
+  ImGui::SameLine();
+  if (ImGui::SmallButton("+ New")) ImGui::OpenPopup("##libnew");
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("New folder (to organise the library) or a new node graph");
+  if (ImGui::BeginPopup("##libnew")) {
+    if (ImGui::MenuItem("Folder in Media...")) { newFolderParent_ = libDirs_.media; openNewFolder_ = true; }
+    ImGui::TextDisabled("Right-click a section or folder to make one there.");
+    ImGui::Separator();
+    for (bool fx : {false, true}) {
+      if (ImGui::MenuItem(fx ? "Effect graph" : "Generator graph")) {
+        std::string err;
+        const auto p = createGraphFile(app.graphDir, fx, err);
+        if (p.empty()) app.fileStatus = "New graph: " + err;
+        else { rescan(); app.editGraph = p; }
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(fx ? "New node-graph effect in %s" : "New node-graph generator in %s", app.graphDir.string().c_str());
     }
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip(fx ? "New node-graph effect in %s" : "New node-graph generator in %s", app.graphDir.string().c_str());
+    ImGui::EndPopup();
   }
   if (!libStatus_.empty()) ImGui::TextWrapped("%s", libStatus_.c_str());
   ImGui::BeginChild("browser", ImVec2(0, 0), ImGuiChildFlags_Borders);
@@ -1043,15 +1211,57 @@ void ControlPanel::drawBrowser(AppState& app) {
       {"Mixers", LibKind::Mixer, "No FFGL mixers. Put FFGL mixer plugins (.dll) in plugins/."},
   };
   for (const auto& sec : sections) {
+    // The folder a section's new folders go in, and whose empty folders it shows.
+    const std::filesystem::path& primary = sec.kind == LibKind::Movie ? libDirs_.media : sec.kind == LibKind::Generator ? libDirs_.shaders
+                                           : sec.kind == LibKind::Effect ? libDirs_.effects : libDirs_.plugins;
     size_t count = 0;
     for (auto& e : entries_) count += e.kind == sec.kind && matchesFilter(e.label, libFilter_);
     char title[64];
     std::snprintf(title, sizeof title, "%s (%zu)###sec%d", sec.title, count, static_cast<int>(sec.kind));
-    if (!ImGui::CollapsingHeader(title, sec.kind == LibKind::Mixer ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) continue;
+    const bool open = ImGui::CollapsingHeader(title, sec.kind == LibKind::Mixer ? 0 : ImGuiTreeNodeFlags_DefaultOpen);
+    acceptFileMove("", comp, out);  // dropped on the section: back to the top of its folder
+    if (ImGui::BeginPopupContextItem()) {
+      if (ImGui::MenuItem("New folder...")) { newFolderParent_ = primary; openNewFolder_ = true; }
+      if (ImGui::MenuItem("Show in Explorer")) showInExplorer(primary);
+      ImGui::EndPopup();
+    }
+    if (!open) continue;
     if (sec.kind == LibKind::Mixer) ImGui::TextDisabled("Blend modes and transitions");
-    if (!count) { ImGui::Indent(); ImGui::TextDisabled("%s", *libFilter_ ? "No matches." : sec.empty); ImGui::Unindent(); }
-    for (size_t i = 0; i < entries_.size(); ++i)
-      if (entries_[i].kind == sec.kind && matchesFilter(entries_[i].label, libFilter_)) drawLibraryEntry(i, app);
+    if (!count && (*libFilter_ || sec.kind != LibKind::Movie || folders_.empty())) {
+      ImGui::Indent();
+      ImGui::TextDisabled("%s", *libFilter_ ? "No matches." : sec.empty);
+      ImGui::Unindent();
+    }
+    if (*libFilter_) {  // searching: a flat list of matches with their folders
+      for (size_t i = 0; i < entries_.size(); ++i)
+        if (entries_[i].kind == sec.kind && matchesFilter(entries_[i].label, libFilter_)) drawLibraryEntry(i, app);
+    } else {
+      drawLibraryFolder(sec.kind, primary, "", comp, app, out);
+    }
+  }
+  // New folder popup (from + Folder or a right-click).
+  if (openNewFolder_) { ImGui::OpenPopup("New folder"); openNewFolder_ = false; newFolderName_[0] = 0; newFolderError_.clear(); }
+  if (ImGui::BeginPopupModal("New folder", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::TextDisabled("In %s", newFolderParent_.string().c_str());
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(320);
+    const bool enter = ImGui::InputTextWithHint("##newfolder", "Folder name", newFolderName_, sizeof newFolderName_,
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+    if (!newFolderError_.empty()) ImGui::TextColored(ImVec4(1.f, 0.45f, 0.4f, 1.f), "%s", newFolderError_.c_str());
+    if (ImGui::Button("Create", ImVec2(100, 0)) || enter) {
+      std::string msg;
+      if (!core::createLibraryFolder(newFolderParent_, newFolderName_, msg).empty()) {
+        libStatus_ = msg;
+        rescan();
+        libraryChangedOnDisk();
+        ImGui::CloseCurrentPopup();
+      } else {
+        newFolderError_ = msg;
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(100, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
   }
   spoutSenders_ = app.spoutSenders;
   cameras_ = app.cameras;
@@ -1093,17 +1303,29 @@ void ControlPanel::drawBrowser(AppState& app) {
 void ControlPanel::drawPreviewAndOutput(const Engine& engine, render::Compositor& rc, AppState& app, std::vector<Command>& out) {
   const auto& comp = engine.composition();
   const float gap = ImGui::GetStyle().ItemSpacing.x;
-  const float w = std::floor((ImGui::GetContentRegionAvail().x - gap) / 2), h = std::floor(w * comp.height / comp.width);
-  // Draws `tex` (srcW × srcH) fitted into a w × h box on black; returns false if there is no texture.
-  auto fitted = [&](GLuint tex, int srcW, int srcH, const char* id) {
+  // Preview above output, each as wide as the column (smaller only if the window is too short).
+  const float availW = ImGui::GetContentRegionAvail().x;
+  const float aspect = static_cast<float>(comp.height) / static_cast<float>(std::max(1, comp.width));
+  const float headerH = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+  float w = availW, h = std::floor(w * aspect);
+  const float maxH = std::max(110.f, (ImGui::GetContentRegionAvail().y - 330.f) / 2.f - headerH);
+  if (h > maxH) { h = maxH; w = std::floor(h / aspect); }
+  // Draws `tex` (srcW × srcH) fitted into a w × h frame on black; returns false if there is no texture.
+  auto fitted = [&](GLuint tex, int srcW, int srcH, const char* id, ImU32 border) {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor((availW - w) / 2));
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(0, 0, 0, 255));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(0, 0, 0, 255), 4.f);
     ImGui::InvisibleButton(id, ImVec2(w, h));
-    if (!tex || srcW <= 0 || srcH <= 0) return false;
-    const float s = std::min(w / srcW, h / srcH), dw = srcW * s, dh = srcH * s;
-    const ImVec2 a(p.x + (w - dw) / 2, p.y + (h - dh) / 2);
-    ImGui::GetWindowDrawList()->AddImage(texId(tex), a, ImVec2(a.x + dw, a.y + dh), ImVec2(0, 1), ImVec2(1, 0));
-    return true;
+    bool drawn = false;
+    if (tex && srcW > 0 && srcH > 0) {
+      const float s = std::min(w / srcW, h / srcH), dw = srcW * s, dh = srcH * s;
+      const ImVec2 a(p.x + (w - dw) / 2, p.y + (h - dh) / 2);
+      dl->AddImage(texId(tex), a, ImVec2(a.x + dw, a.y + dh), ImVec2(0, 1), ImVec2(1, 0));
+      drawn = true;
+    }
+    dl->AddRect(p, ImVec2(p.x + w, p.y + h), border, 4.f, 0, 1.5f);
+    return drawn;
   };
 
   // ---- Preview: the clicked library file, or the selected grid clip, playing on its own.
@@ -1124,7 +1346,7 @@ void ControlPanel::drawPreviewAndOutput(const Engine& engine, render::Compositor
   }
   const double t = (ImGui::GetTime() - previewStart_) * std::max(0.f, core::evaluate1(pc ? pc->speed : comp.master, app.mod));
   const GLuint ptex = pc ? rc.renderPreview(*pc, t) : 0;
-  if (!fitted(ptex, rc.previewWidth(), rc.previewHeight(), "##preview")) {
+  if (!fitted(ptex, rc.previewWidth(), rc.previewHeight(), "##preview", ImGui::GetColorU32(ImGuiCol_Border))) {
     const ImVec2 r0 = ImGui::GetItemRectMin();
     const char* hint = pc ? (rc.errorFor(render::Compositor::kPreviewClipId).empty() ? "Loading..." : "Can't play this file")
                           : "Click a library file or a clip\nto preview it here";
@@ -1138,7 +1360,7 @@ void ControlPanel::drawPreviewAndOutput(const Engine& engine, render::Compositor
                       err.empty() ? "" : ("\n" + err).c_str());
   }
   ImGui::EndGroup();
-  ImGui::SameLine();
+  ImGui::Spacing();
 
   // ---- Output: what the audience sees (also on a monitor when fullscreen).
   const auto& screens = comp.output.screens;
@@ -1147,7 +1369,7 @@ void ControlPanel::drawPreviewAndOutput(const Engine& engine, render::Compositor
   ImGui::TextDisabled("OUTPUT");
   ImGui::SameLine();
   if (!screens.empty()) {
-    ImGui::SetNextItemWidth(w - ImGui::CalcTextSize("OUTPUT").x - gap);
+    ImGui::SetNextItemWidth(std::min(220.f, availW - ImGui::CalcTextSize("OUTPUT").x - gap));
     const std::string cur = outputView_ < 0 ? "Composition" : screens[static_cast<size_t>(outputView_)].name;
     if (ImGui::BeginCombo("##outview", cur.c_str())) {
       if (ImGui::Selectable("Composition", outputView_ < 0)) outputView_ = -1;
@@ -1159,9 +1381,10 @@ void ControlPanel::drawPreviewAndOutput(const Engine& engine, render::Compositor
     ImGui::TextDisabled("%dx%d", comp.width, comp.height);
   }
   bool shown;
-  if (outputView_ < 0) shown = fitted(rc.finalTexture(), rc.width(), rc.height(), "##output");
+  const ImU32 live = app.fullscreen ? IM_COL32(235, 90, 70, 255) : IM_COL32(230, 120, 60, 200);  // the live picture: warm frame
+  if (outputView_ < 0) shown = fitted(rc.finalTexture(), rc.width(), rc.height(), "##output", live);
   else shown = fitted(rc.screenTexture(static_cast<size_t>(outputView_)), rc.screenWidth(static_cast<size_t>(outputView_)),
-                      rc.screenHeight(static_cast<size_t>(outputView_)), "##output");
+                      rc.screenHeight(static_cast<size_t>(outputView_)), "##output", live);
   (void)shown;
   if (ImGui::IsItemClicked()) selection_ = Target::composition();
   if (ImGui::IsItemHovered())
@@ -1245,8 +1468,12 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
     ImGui::PushID(imId(layer.id));
 
     const bool layerSelected = selection_.kind == Target::Kind::Layer && selection_.layer == li;
-    if (layerSelected) ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.16f, 0.2f, 0.3f, 1));
-    ImGui::BeginChild("lp", ImVec2(kLayerPanelW, kCellH + 6), ImGuiChildFlags_Borders);
+    if (layerSelected) ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.12f, 0.17f, 0.26f, 1));
+    // Compact spacing so the layer's three rows fit the height of a clip cell.
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6, 4));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6, 3));
+    ImGui::BeginChild("lp", ImVec2(kLayerPanelW, kCellH + 6), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     if (ImGui::Selectable(layer.name.c_str(), layerSelected, 0, ImVec2(kLayerPanelW - 118, 0))) selection_ = Target::ofLayer(li);
     if (!layer.effects.empty()) { ImGui::SameLine(); ImGui::TextDisabled("fx%zu", layer.effects.size()); }
     if (layer.activeColumn == kHeld && layer.held) {
@@ -1309,6 +1536,7 @@ void ControlPanel::drawGrid(const Engine& engine, render::Compositor& rc, std::v
       ImGui::TextDisabled("%s", g->name.c_str());
     }
     ImGui::EndChild();
+    ImGui::PopStyleVar(3);
     if (layerSelected) ImGui::PopStyleColor();
     dropEffectTarget(Target::ofLayer(li), out);
 
@@ -1551,6 +1779,7 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
       if (duration > 0) ImGui::TextDisabled("  %s %.2f / %.2f s", playing ? "playing" : "stopped", std::fmod(std::max(0.0, playhead), duration), duration);
       else ImGui::TextDisabled("  %s %.2f s", playing ? "playing" : "stopped", playhead);
       drawParamRow(c->speed, mod, out);
+      if (c->source.kind == SourceKind::Movie && c->volume.id) drawParamRow(c->volume, mod, out);
       // Timecode chase: the playhead follows incoming LTC.
       {
         bool chase = c->chaseTimecode;

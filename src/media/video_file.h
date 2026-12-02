@@ -24,6 +24,17 @@ bool isVideoFileExtension(const std::filesystem::path& p);
 // Opens the file just to read its size, rate and length.
 bool probeVideoFile(const std::filesystem::path& path, VideoFileInfo& info, std::string& error);
 
+// A whole sound track in memory: interleaved 16-bit samples, 1 or 2 channels.
+struct PcmTrack {
+  int rate = 0, channels = 0;
+  std::vector<int16_t> samples;
+  double seconds() const { return rate && channels ? static_cast<double>(samples.size()) / channels / rate : 0.0; }
+};
+
+// Decodes a file's sound track (anything Windows reads; Hap .mov with PCM sound too).
+// More than two channels keep the first two. False with `error` when there is no sound.
+bool loadAudioTrack(const std::filesystem::path& path, PcmTrack& out, std::string& error);
+
 class VideoFilePlayer {
  public:
   VideoFilePlayer();

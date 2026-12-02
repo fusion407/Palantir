@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 147 unit tests |
+| `palantir_tests` | 149 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -45,6 +45,8 @@ The library panel groups its items into sections, each with a type tag on the ri
 
 Drop files from Explorer onto the library to add them: each is copied into the folder for its kind (a video into `media/`, an ISF effect into `effects/`, a plugin into `plugins/`, ...). A file already there is not copied again; a different file with the same name gets " (2)". Files added to or removed from the folders by other means show up within two seconds.
 
+Folders: *+ New* → *Folder in Media...*, or right-click a section or a folder → *New folder...*. Folders show as a tree; drag library files onto a folder to move them there (or onto the section's title to move them back to the top). Clips using a moved file follow it. Right-click a folder to show it in Explorer or remove it (only when empty).
+
 Standard ISF files work, including multi-pass ones (`PASSES` with persistent and float buffers). Image inputs other than `inputImage` aren't supported yet. Saving a shader reloads it live in the grid.
 
 ## Run
@@ -53,7 +55,7 @@ Standard ISF files work, including multi-pass ones (`PASSES` with persistent and
 .\build\Release\palantir.exe
 ```
 
-Palantir opens one window: preview and output, tempo, audio, library, clip grid, and properties.
+Palantir opens one window in three columns: the library on the left; the clip grid over properties in the middle; preview over output, tempo and audio on the right. Drag the bars between the columns to resize them.
 - **Preview** plays a library file you click, or the grid clip you select, on its own: it never reaches the audience. Use it to check a clip before firing it.
 - **Output** is what the audience sees: the live composition (or, with screens set up, a screen you pick above it). Click it to edit the composition's effects, or drop an effect on it.
 - **Fullscreen output** (toolbar) opens the output on the monitor or projector picked next to it; *Exit fullscreen* closes that window. The output stays in the Palantir window either way. Screens set up in *Output setup* open fullscreen on their own monitor, or stay *Palantir window only*.
@@ -194,6 +196,13 @@ Build generators and effects by wiring nodes instead of writing shaders. *+ Grap
 
 In the editor: right-click the canvas to add a node, drag from a pin to connect, drag a connected input away to disconnect, middle-drag to pan, the mouse wheel to zoom (click the % readout to reset), Del to delete, and Ctrl+Z / Ctrl+Y to undo and redo. The preview shows the graph live (an effect graph previews on the current output). Edits save automatically. Every clip and effect using the file reloads within half a second, and keeps the values of params that still exist.
 
+### Sound
+
+- **Sound out** (right column, *AUDIO*) plays the sound tracks of movie clips: `.mp4` and other files Windows decodes (AAC, MP3, PCM, ...), and Hap `.mov` files with PCM sound. Pick the output device (or *Default output*, which follows Windows) and the volume; the bar under it is the level.
+- A clip's sound follows the picture: its layer's opacity, the master, transitions (the outgoing clip fades out as the incoming one fades in), loops, cue jumps and speed (which also changes the pitch). Each movie clip has a *Volume* parameter (properties, `layers/N/clips/M/volume` for OSC, MIDI and REST). Reverse, bounce going backwards and random-beat play silently. The preview is silent.
+- **Listen to** is what audio-reactive parameters follow: a microphone or line input, or an output's *"... - what's playing"*, which follows everything Windows plays through it (music from another app, or Palantir's own clips).
+- Both choices and the volume are remembered (`audio.json` in the settings folder).
+
 ### Editing
 
 | Action | How |
@@ -214,6 +223,7 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 | `--shaders DIR` / `--effects DIR` / `--graphs DIR` / `--media DIR` | Library folders. By default Palantir searches next to the exe, then up to 3 parent folders. |
 | `--empty` | Start with an empty grid |
 | `--no-audio` / `--fake-audio` | No audio input / a synthetic kick drum on every beat |
+| `--no-sound` / `--sound-volume V` | No sound output (movie clips play silently) / start at volume V (0..1) |
 | `--bpm N` | Starting tempo |
 | `--output-monitor N` / `--fullscreen` | Pick the output monitor, or start fullscreen |
 | `--preview FILE` | Show a video or generator file in the preview at start |

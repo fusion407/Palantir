@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <thread>
 #include <cstdio>
 
 #include "core/ffgl_meta.h"
@@ -644,6 +646,58 @@ double Compositor::clipDuration(const core::Clip& clip) {
   return r.hap ? static_cast<double>(r.hap->info().frames) / r.hap->info().fps : 0.0;
 }
 
+std::shared_ptr<const media::PcmTrack> Compositor::audioTrack(const std::filesystem::path& path) {
+  auto& slot = audioLoads_[path];
+  if (!slot) {
+    slot = std::make_shared<AudioLoad>();
+    std::thread([load = slot, path] {
+      auto pcm = std::make_shared<media::PcmTrack>();
+      std::string err;
+      if (media::loadAudioTrack(path, *pcm, err)) load->pcm = std::move(pcm);
+      else load->error = err;
+      load->done = true;
+    }).detach();
+  }
+  return slot->done ? slot->pcm : nullptr;
+}
+
+void Compositor::addVoice(const core::Clip& clip, double triggeredAt, double pos, float gain) {
+  if (clip.source.kind != core::SourceKind::Movie) return;
+  ClipRes& r = resFor(clip);
+  size_t frames = 0;
+  double fps = 30;
+  if (r.video) { frames = r.video->info().frames; fps = r.video->info().fps; }
+  else if (r.hap) { frames = r.hap->info().frames; fps = r.hap->info().fps; }
+  if (!frames || fps <= 0) return;
+  auto pcm = audioTrack(clip.source.path);
+  if (!pcm) return;
+  const double dur = static_cast<double>(frames) / fps;
+  double speed = core::evaluate1(clip.speed, mod_) * (clip.reverse ? -1.0 : 1.0);
+  double at;
+  switch (clip.playMode) {
+    case core::PlayMode::Loop: at = pos - std::floor(pos / dur) * dur; break;
+    case core::PlayMode::Bounce: {
+      const double lap = std::floor(pos / dur);
+      at = pos - lap * dur;
+      if (static_cast<long long>(lap) % 2) { at = dur - at; speed = -speed; }
+      break;
+    }
+    case core::PlayMode::RandomBeat: speed = 0; at = 0; break;  // jumps every beat: no sound
+    default: at = static_cast<double>(core::movieFrame(clip.playMode, pos, frames, fps, mod_.beats)) / fps; break;
+  }
+  if (clip.chaseTimecode) speed = tcSeconds_ ? 1.0 : 0.0;
+  if (clip.volume.id) gain *= core::evaluate1(clip.volume, mod_);
+  uint64_t bits = 0;
+  std::memcpy(&bits, &triggeredAt, sizeof bits);
+  audio::Voice v;
+  v.key = clip.id * 0x9E3779B97F4A7C15ull ^ bits;
+  v.pcm = std::move(pcm);
+  v.position = at;
+  v.speed = speed;
+  v.gain = gain;
+  voices_.push_back(std::move(v));
+}
+
 double Compositor::playhead(uint64_t layerId) const {
   auto it = layerPlayhead_.find(layerId);
   return it == layerPlayhead_.end() ? 0.0 : it->second;
@@ -846,6 +900,7 @@ int Compositor::applyChain(const std::vector<core::Effect>& chain, RenderTarget*
 void Compositor::render(const core::Composition& comp, double now, const core::ModContext& mod) {
   mod_ = mod;
   layerPlayhead_.clear();
+  voices_.clear();
   if (final_.w != comp.width || final_.h != comp.height) {
     for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_, &mixOut_}) { t->destroy(); t->create(comp.width, comp.height); }
   }
@@ -913,6 +968,8 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
       t = static_cast<float>((now - layer.transitionStart) / layer.fadeSeconds);
       if (t < 1.f) prev = layer.clips[static_cast<size_t>(layer.prevColumn)] ? &*layer.clips[static_cast<size_t>(layer.prevColumn)] : nullptr;
     }
+    // Sound follows the picture: the layer's opacity, and across a transition.
+    addVoice(*slot, layer.triggeredAt, pos, opacity * (prev ? std::clamp(t, 0.f, 1.f) : 1.f));
     // "Play once & clear": a movie that reached its end (either direction) clears its layer.
     if (slot->playMode == core::PlayMode::OnceClear && slot->source.kind == core::SourceKind::Movie) {
       const double dur = clipDuration(*slot);
@@ -938,6 +995,7 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
       mixInto(pool[cur]->tex, pool[cur]->tex, 0.f, trans_);
       clipClock(layer.prevTriggeredAt);
       const double prevPos = advance(*prev, layer.prevTriggeredAt, layer.prevStartOffset, now);
+      addVoice(*prev, layer.prevTriggeredAt, prevPos, opacity * (1.f - std::clamp(t, 0.f, 1.f)));
       clearTarget(scratch_);
       renderClip(*prev, resFor(*prev), prevPos, scratch_);
       const int pc = applyChain(prev->effects, pool, 0, now);
@@ -1111,6 +1169,15 @@ std::string Compositor::errorFor(uint64_t id) const {
 }
 
 void Compositor::collect(const core::Composition& comp) {
+  // Decoded sound tracks of files no clip uses any more are released.
+  for (auto it = audioLoads_.begin(); it != audioLoads_.end();) {
+    bool used = false;
+    for (auto& l : comp.layers) {
+      for (auto& c : l.clips) used |= c && c->source.path == it->first;
+      used |= l.held && l.held->source.path == it->first;
+    }
+    it = used || !it->second->done ? std::next(it) : audioLoads_.erase(it);
+  }
   std::map<uint64_t, bool> liveClips, liveFx;
   auto markFx = [&](const std::vector<core::Effect>& fx) { for (auto& e : fx) liveFx[e.id] = true; };
   markFx(comp.effects);

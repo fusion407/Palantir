@@ -157,6 +157,7 @@ add_library(palantir_core STATIC
   src/control/midi_io.cpp
   src/audio/analyzer.cpp
   src/audio/audio_input.cpp
+  src/audio/audio_output.cpp
   src/media/mov.cpp
   src/media/hap_player.cpp
   src/media/video_file.cpp
@@ -249,9 +250,10 @@ function(palantir_ml_runtime target)
 endfunction()
 
 # --- app ------------------------------------------------------------------------
-add_executable(palantir src/main.cpp src/ui/control_panel.cpp src/ui/file_dialog.cpp src/ui/graph_editor.cpp)
+add_executable(palantir src/main.cpp src/ui/control_panel.cpp src/ui/file_dialog.cpp src/ui/graph_editor.cpp src/ui/theme.cpp)
 target_link_libraries(palantir PRIVATE palantir_core imgui glfw)
 if(WIN32)
+  target_sources(palantir PRIVATE resources/palantir.rc)  # icon and version info
   target_link_libraries(palantir PRIVATE opengl32)
 endif()
 palantir_warnings(palantir)
@@ -284,7 +286,7 @@ palantir_warnings(palantir_mcp)
 
 # --- tests ----------------------------------------------------------------------
 enable_testing()
-add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp tests/ndi_test.cpp tests/camera_test.cpp tests/artnet_test.cpp tests/media_test.cpp tests/transport_test.cpp tests/control_api_test.cpp tests/robustness_test.cpp tests/audio_test.cpp tests/polish_test.cpp tests/mixer_test.cpp tests/video_file_test.cpp
+add_executable(palantir_tests tests/engine_test.cpp tests/mov_hap_test.cpp tests/modulation_test.cpp tests/control_test.cpp tests/persistence_test.cpp tests/api_test.cpp tests/output_test.cpp tests/pro_test.cpp tests/deck_test.cpp tests/timecode_test.cpp tests/isf_test.cpp tests/player_test.cpp tests/graph_test.cpp tests/image_test.cpp tests/sync_test.cpp tests/ml_test.cpp tests/ndi_test.cpp tests/camera_test.cpp tests/artnet_test.cpp tests/media_test.cpp tests/transport_test.cpp tests/control_api_test.cpp tests/robustness_test.cpp tests/audio_test.cpp tests/polish_test.cpp tests/mixer_test.cpp tests/video_file_test.cpp tests/library_test.cpp
   tests/test_main.cpp)
 target_include_directories(palantir_tests PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(palantir_tests PRIVATE palantir_core)

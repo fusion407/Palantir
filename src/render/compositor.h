@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -18,6 +19,7 @@
 #include "core/model.h"
 #include "media/hap_player.h"
 #include "media/video_file.h"
+#include "audio/audio_output.h"
 #include "render/gl.h"
 #include "render/ffgl_host.h"
 #include "render/frame_timer.h"
@@ -97,6 +99,10 @@ class Compositor {
   MovieStats takeMovieStats() { MovieStats m = movieStats_; movieStats_ = {}; return m; }
   // Layers (by id) whose "play once & clear" clip ended this frame: the app clears them.
   std::vector<uint64_t> takeEndedLayers() { return std::move(endedLayers_); }
+  // Sound of the movie clips on the output this frame (for audio::AudioOutput::setVoices).
+  const std::vector<audio::Voice>& audioVoices() const { return voices_; }
+  // A movie file's sound track once decoded (in the background); nullptr until then or if none.
+  std::shared_ptr<const media::PcmTrack> audioTrack(const std::filesystem::path& path);
 
   // Draws `tex` to the currently bound framebuffer as a fullscreen triangle.
   // `vao` must belong to the current context (VAOs are not shared).
@@ -214,7 +220,16 @@ class Compositor {
   GLuint movieProg_ = 0, blendProg_ = 0, masterProg_ = 0, blitProg_ = 0, mixProg_ = 0, transProg_ = 0;
   // Draws the transition from `from` to `to` at progress t (0..1) in `style` into `target`.
   void transitionInto(GLuint from, GLuint to, float t, core::TransitionStyle style, const RenderTarget& target);
-  std::vector<uint64_t> endedLayers_;  // "play once & clear" clips that reached their end
+  std::vector<uint64_t> endedLayers_;
+  struct AudioLoad {
+    std::atomic<bool> done{false};
+    std::shared_ptr<const media::PcmTrack> pcm;
+    std::string error;
+  };
+  std::map<std::filesystem::path, std::shared_ptr<AudioLoad>> audioLoads_;
+  std::vector<audio::Voice> voices_;
+  // Adds the sound of `clip` (a movie) at playhead `pos` to voices_.
+  void addVoice(const core::Clip& clip, double triggeredAt, double pos, float gain);  // "play once & clear" clips that reached their end
   std::vector<std::filesystem::path> reloadedGraphs_;
   int frameIndex_ = 0;
   double lastNow_ = 0;

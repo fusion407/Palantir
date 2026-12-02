@@ -32,7 +32,8 @@ struct LibraryDirs {
 struct BrowserEntry {
   std::filesystem::path path;
   LibKind kind;
-  std::string label;
+  std::string label;            // path inside its library folder, e.g. "test/clip.mp4"
+  std::filesystem::path root;   // the library folder it is in
 };
 
 // Live-control settings and status shared between the shell and the UI.
@@ -99,6 +100,14 @@ struct AppState {
   // Read-only inputs for display.
   core::ModContext mod;
   std::string audioStatus;
+  bool audioListRequested = false;  // the input list was opened: look for devices again
+  // Sound out: movie clips' sound tracks.
+  std::vector<std::string> soundDevices;
+  int soundDevice = -1;          // -1 = the system default output
+  bool soundRequested = false;   // UI picked another output
+  std::string soundStatus;
+  float soundVolume = 1.f;
+  float soundPeak = 0.f;
   std::vector<std::string> audioDevices;
   int audioDevice = -1;          // -1 = system default
   bool audioRequested = false;   // UI picked another device
@@ -154,8 +163,16 @@ class ControlPanel {
   void drawClock(const core::Engine& engine, std::vector<core::Command>& out);
   void drawAudio(AppState& app);
   void drawGrid(const core::Engine& engine, render::Compositor& rc, std::vector<core::Command>& out);
-  void drawBrowser(AppState& app);
-  void drawLibraryEntry(size_t i, AppState& app);
+  void drawBrowser(const core::Composition& comp, AppState& app, std::vector<core::Command>& out);
+  void drawLibraryEntry(size_t i, AppState& app, const char* shown = nullptr);
+  // One folder level of a library section ("" = its top), as a tree.
+  void drawLibraryFolder(LibKind kind, const std::filesystem::path& primary, const std::string& prefix,
+                         const core::Composition& comp, AppState& app, std::vector<core::Command>& out);
+  // Moves a library file into `dir`; clips using it follow it.
+  void moveLibraryFile(size_t entry, const std::filesystem::path& dir, const core::Composition& comp,
+                       std::vector<core::Command>& out);
+  // Drop target for library files on the last item: moves the dropped file into `dir` (relative to its library folder).
+  void acceptFileMove(const std::string& relDir, const core::Composition& comp, std::vector<core::Command>& out);
   void drawPreviewAndOutput(const core::Engine& engine, render::Compositor& rc, AppState& app, std::vector<core::Command>& out);
   void previewLibraryEntry(const BrowserEntry& e);
   bool libraryChangedOnDisk();
@@ -175,6 +192,12 @@ class ControlPanel {
   std::vector<std::filesystem::path> dirs_;
   std::vector<BrowserEntry> entries_;
   char libFilter_[64] = "";
+  std::vector<std::pair<std::filesystem::path, std::string>> folders_;  // (library folder, "sub/dir") incl. empty ones
+  std::filesystem::path newFolderParent_;  // the New folder popup makes a folder here
+  bool openNewFolder_ = false;
+  char newFolderName_[96] = "";
+  std::string newFolderError_;
+  std::vector<std::filesystem::path> pendingDeletes_;  // moved files still open somewhere: removed once released
   float libRect_[4] = {0, 0, 0, 0};  // library list on screen (x0, y0, x1, y1), for OS drops
   uint64_t libSignature_ = 0;
   double nextLibCheck_ = 0;
@@ -191,6 +214,7 @@ class ControlPanel {
   double previewStart_ = 0;
   int lastSelLayer_ = -1, lastSelColumn_ = -1;
   int outputView_ = -1;                    // -1 = composition, else screen index
+  float libW_ = 0, viewW_ = 0;             // column widths (0 = pick from the window size)
   std::vector<std::string> spoutSenders_;  // snapshot for drag payloads
   std::vector<std::string> ndiSources_;
   std::vector<std::string> cameras_;

@@ -190,6 +190,7 @@ json clipToJson(const Clip& cl, const fs::path& base) {
   json jc = {{"name", cl.name},
              {"kind", kindName(cl.source.kind)},
              {"speed", paramToJson(cl.speed)},
+             {"volume", paramToJson(cl.volume)},
              {"reverse", cl.reverse},
              {"playMode", static_cast<int>(cl.playMode)},
              {"cues", {cl.cues[0], cl.cues[1], cl.cues[2], cl.cues[3]}},
@@ -221,6 +222,8 @@ Clip clipFromJson(const json& jc, Composition& c, const fs::path& base, std::vec
   }
   cl.speed = makeFloatParam(c.newId(), "speed", "Speed", 1.f, 0.f, 4.f);
   if (jc.contains("speed")) applyParam(jc["speed"], cl.speed);
+  cl.volume = makeFloatParam(c.newId(), "volume", "Volume", 1.f, 0.f, 1.f);
+  if (jc.contains("volume")) applyParam(jc["volume"], cl.volume);
   cl.reverse = jc.value("reverse", false);
   cl.playMode = static_cast<PlayMode>(std::clamp(jc.value("playMode", 0), 0, static_cast<int>(PlayMode::Count) - 1));
   if (jc.contains("cues") && jc["cues"].is_array())

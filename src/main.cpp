@@ -37,6 +37,7 @@
 #include "api/rest_api.h"
 #include "audio/analyzer.h"
 #include "audio/audio_input.h"
+#include "audio/audio_output.h"
 #include "control/artnet.h"
 #include "core/media_relink.h"
 #include "control/dmx.h"
@@ -62,6 +63,7 @@
 #include "render/compositor.h"
 #include "render/gl.h"
 #include "ui/control_panel.h"
+#include "ui/theme.h"
 #include "ml/model_runner.h"
 #include "sync/link_sync.h"
 #include "ui/graph_editor.h"
@@ -99,6 +101,8 @@ struct Options {
   int crashAtFrame = -1;
   std::string apiToken;  // --api-token, or the PALANTIR_API_TOKEN environment variable
   bool empty = false, noAudio = false, fakeAudio = false;
+  bool noSound = false;       // no sound output (movie clips play silently)
+  float soundVolume = -1;     // -1 = as saved
   double bpm = 0;
   int outputMonitor = -1;  // -1 = last monitor
   bool fullscreen = false;
@@ -139,6 +143,8 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--graph-zoom") o.graphZoom = std::stof(next());
     else if (s == "--empty") o.empty = true;
     else if (s == "--no-audio") o.noAudio = true;
+    else if (s == "--no-sound") o.noSound = true;
+    else if (s == "--sound-volume") o.soundVolume = std::stof(next());
     else if (s == "--fake-audio") o.fakeAudio = true;
     else if (s == "--bpm") o.bpm = std::stod(next());
     else if (s == "--output-monitor") o.outputMonitor = std::stoi(next());
@@ -428,7 +434,11 @@ int main(int argc, char** argv) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGui::GetIO().IniFilename = nullptr;
-  ImGui::StyleColorsDark();
+  {
+    float sx = 1.f, sy = 1.f;
+    glfwGetWindowContentScale(control, &sx, &sy);  // Windows display scaling (1 at 100 %)
+    ui::applyTheme(16.f, std::max(1.f, sx));
+  }
   ImGui_ImplGlfw_InitForOpenGL(control, true);
   ImGui_ImplOpenGL3_Init("#version 410 core");
 
@@ -491,7 +501,50 @@ int main(int argc, char** argv) {
   audio::AudioInput audioIn;
   audio::BandAnalyzer analyzer;
   app.audioDevices = audio::AudioInput::devices();
-  app.audioDevice = findPort(app.audioDevices, opt.audioDevice);
+  // The input and sound output chosen last time (audio.json), unless --audio-device says otherwise.
+  std::string savedInput, savedSound;
+  {
+    std::ifstream f(cfg / "audio.json");
+    if (f) {
+      try {
+        const auto j = nlohmann::json::parse(f);
+        savedInput = j.value("input", "");
+        savedSound = j.value("output", "");
+        app.soundVolume = std::clamp(j.value("volume", 1.f), 0.f, 1.f);
+      } catch (...) {
+        std::fprintf(stderr, "[audio] audio.json could not be read\n");
+      }
+    }
+  }
+  auto exactIndex = [](const std::vector<std::string>& names, const std::string& want) {
+    for (size_t i = 0; i < names.size(); ++i) if (!want.empty() && names[i] == want) return static_cast<int>(i);
+    return -1;
+  };
+  app.audioDevice = opt.audioDevice.empty() ? exactIndex(app.audioDevices, savedInput) : findPort(app.audioDevices, opt.audioDevice);
+  auto saveAudioChoice = [&] {
+    nlohmann::json j;
+    j["input"] = app.audioDevice >= 0 && app.audioDevice < static_cast<int>(app.audioDevices.size()) ? app.audioDevices[static_cast<size_t>(app.audioDevice)] : "";
+    j["output"] = app.soundDevice >= 0 && app.soundDevice < static_cast<int>(app.soundDevices.size()) ? app.soundDevices[static_cast<size_t>(app.soundDevice)] : "";
+    j["volume"] = app.soundVolume;
+    std::error_code ec;
+    fs::create_directories(cfg, ec);
+    std::ofstream(cfg / "audio.json") << j.dump(2);
+  };
+  // Sound out: movie clips' sound tracks.
+  audio::AudioOutput soundOut;
+  app.soundDevices = audio::AudioOutput::devices();
+  app.soundDevice = exactIndex(app.soundDevices, savedSound);
+  if (opt.soundVolume >= 0) app.soundVolume = std::clamp(opt.soundVolume, 0.f, 1.f);
+  float savedVolume = app.soundVolume;
+  if (opt.noSound) {
+    app.soundStatus = "off (--no-sound)";
+  } else if (std::string serr; soundOut.start(serr, app.soundDevice)) {
+    app.soundStatus = soundOut.deviceName();
+    std::printf("[sound] output: %s\n", soundOut.deviceName().c_str());
+  } else {
+    app.soundStatus = "no output: " + serr;
+    std::fprintf(stderr, "[sound] %s\n", serr.c_str());
+  }
   if (opt.fakeAudio) {
     app.audioStatus = "synthetic kick (--fake-audio)";
   } else if (opt.noAudio) {
@@ -867,12 +920,31 @@ int main(int argc, char** argv) {
       else if (b == 0xFB) midiClock.cont(t);
       else if (b == 0xFC) midiClock.stop();
     }
+    if (app.audioListRequested) {
+      app.audioListRequested = false;
+      const std::string cur = app.audioDevice >= 0 && app.audioDevice < static_cast<int>(app.audioDevices.size()) ? app.audioDevices[static_cast<size_t>(app.audioDevice)] : "";
+      app.audioDevices = audio::AudioInput::devices();
+      app.audioDevice = exactIndex(app.audioDevices, cur);
+      const std::string curOut = app.soundDevice >= 0 && app.soundDevice < static_cast<int>(app.soundDevices.size()) ? app.soundDevices[static_cast<size_t>(app.soundDevice)] : "";
+      app.soundDevices = audio::AudioOutput::devices();
+      app.soundDevice = exactIndex(app.soundDevices, curOut);
+    }
     if (app.audioRequested) {
       app.audioRequested = false;
       std::string aerr;
       if (audioIn.start(aerr, app.audioDevice)) app.audioStatus = audioIn.deviceName();
       else app.audioStatus = "no input: " + aerr;
+      std::printf("[audio] input: %s\n", app.audioStatus.c_str());
+      saveAudioChoice();
     }
+    if (app.soundRequested) {
+      app.soundRequested = false;
+      std::string serr;
+      if (soundOut.start(serr, app.soundDevice)) app.soundStatus = soundOut.deviceName();
+      else app.soundStatus = "no output: " + serr;
+      saveAudioChoice();
+    }
+    if (app.soundVolume != savedVolume && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { savedVolume = app.soundVolume; saveAudioChoice(); }
     // LTC timecode: decode the audio input (or a synthesized signal) and fire timecode cues.
     if (cs.readTimecode) {
       ltcSamples.clear();
@@ -1088,6 +1160,9 @@ int main(int argc, char** argv) {
       lastReloadCheck = now;
     }
     compositor.render(engine.composition(), now, app.mod);
+    soundOut.setVoices(compositor.audioVoices());
+    soundOut.setMasterGain(app.soundVolume * std::clamp(core::evaluate1(engine.composition().master, app.mod), 0.f, 1.f));
+    app.soundPeak = std::max(soundOut.takePeak(), app.soundPeak * 0.85f);
     // "Play once & clear" clips that reached their end clear their layer.
     for (uint64_t id : compositor.takeEndedLayers()) {
       const auto& layers = engine.composition().layers;
@@ -1222,6 +1297,8 @@ int main(int argc, char** argv) {
         std::printf("[state] layer %zu: column %d  opacity %.3f  playhead %.2f s\n", li + 1, l.activeColumn + 1,
                     l.opacity.value[0], compositor.playhead(l.id));
       }
+      std::printf("[state] sound out %s: %zu voice(s), level %.2f, volume %.2f%c", app.soundStatus.c_str(),
+                  compositor.audioVoices().size(), app.soundPeak, app.soundVolume, 10);
       if (cs.link) std::printf("[state] link: %d peer(s)  bpm %.2f  beat %.3f\n", cs.linkPeers, engine.clock().bpm(), engine.beats());
       if (app.ndiOut) std::printf("[state] ndi out \"%s\": %s\n", app.ndiName, app.ndiStatus.c_str());
       if (app.ndiAvailable) {

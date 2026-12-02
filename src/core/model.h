@@ -79,6 +79,7 @@ struct Clip {
   std::string name;
   ClipSource source;
   Param speed;               // playback rate multiplier (modulatable)
+  Param volume;              // sound level of a movie's audio track, 0..1 (modulatable; id 0 = not set: full)
   bool reverse = false;
   PlayMode playMode = PlayMode::Loop;
   double cues[kCueSlots] = {-1, -1, -1, -1};  // seconds into the clip; -1 = unset
@@ -220,7 +221,7 @@ void forEachParam(Composition& c, Fn&& fn) {
     for (auto& p : l.blendParams) fn(p);
     effects(l.effects);
     for (auto& slot : l.clips)
-      if (slot) { fn(slot->speed); for (auto& p : slot->params) fn(p); effects(slot->effects); }
+      if (slot) { fn(slot->speed); if (slot->volume.id) fn(slot->volume); for (auto& p : slot->params) fn(p); effects(slot->effects); }
   }
 }
 

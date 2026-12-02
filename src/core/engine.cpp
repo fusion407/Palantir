@@ -345,6 +345,7 @@ bool Engine::apply(const Command& command) {
             clip.name = a.name.empty() ? a.source.path.stem().string() : a.name;
             clip.source = a.source;
             clip.speed = makeFloatParam(c.newId(), "speed", "Speed", 1.f, 0.f, 4.f);
+            clip.volume = makeFloatParam(c.newId(), "volume", "Volume", 1.f, 0.f, 1.f);
             if (a.source.kind == SourceKind::Generator) {
               std::string err;
               sourceParams(a.source.path, c, clip.params, false, err);

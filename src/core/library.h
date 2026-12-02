@@ -14,4 +14,15 @@ namespace palantir::core {
 std::filesystem::path importIntoFolder(const std::filesystem::path& src, const std::filesystem::path& dir,
                                        std::string& message, bool* copied = nullptr);
 
+// Makes folder `name` inside `parent`. The name may not contain path separators or
+// characters Windows refuses, and may not exist already. Returns the folder (empty on failure).
+std::filesystem::path createLibraryFolder(const std::filesystem::path& parent, const std::string& name, std::string& message);
+
+// Moves file `src` into folder `dir` (keeping its name). Refuses to overwrite a file there.
+// Returns the new path (empty on failure).
+std::filesystem::path moveIntoFolder(const std::filesystem::path& src, const std::filesystem::path& dir, std::string& message);
+
+// Removes `dir` if it is empty. False with a message otherwise.
+bool removeEmptyFolder(const std::filesystem::path& dir, std::string& message);
+
 }  // namespace palantir::core

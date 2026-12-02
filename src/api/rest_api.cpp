@@ -187,6 +187,7 @@ json stateObject(const Engine& engine, const std::string& file) {
                                                                 {"plugin", cl.transitionPlugin.empty() ? json(nullptr) : json(utf8(cl.transitionPlugin))}} : json(nullptr)},
                              {"cues", cues},
                              {"speed", paramJson(cl.speed, idx)},
+                             {"volume", cl.volume.id ? paramJson(cl.volume, idx) : json(nullptr)},
                              {"params", params},
                              {"effects", effectsJson(cl.effects, idx)}});
     }

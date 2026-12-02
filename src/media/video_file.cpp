@@ -1,5 +1,7 @@
 #include "media/video_file.h"
 
+#include "media/mov.h"
+
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
@@ -245,6 +247,76 @@ void run(std::shared_ptr<VideoFilePlayer::State> s) {
 
 }  // namespace
 
+namespace {
+bool loadAudioMf(const std::filesystem::path& path, PcmTrack& out, std::string& error) {
+  MfThread mf;
+  ComPtr<IMFSourceReader> reader;
+  HRESULT hr = MFCreateSourceReaderFromURL(path.wstring().c_str(), nullptr, &reader);
+  if (FAILED(hr)) { error = hrText("can't open the file", hr); return false; }
+  constexpr DWORD kAudio = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+  reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+  if (FAILED(reader->SetStreamSelection(kAudio, TRUE))) { error = "no sound track"; return false; }
+  ComPtr<IMFMediaType> want;
+  MFCreateMediaType(&want);
+  want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+  want->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+  want->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+  if (FAILED(reader->SetCurrentMediaType(kAudio, nullptr, want.Get()))) { error = "Windows has no decoder for this sound"; return false; }
+  ComPtr<IMFMediaType> cur;
+  reader->GetCurrentMediaType(kAudio, &cur);
+  const int rate = static_cast<int>(MFGetAttributeUINT32(cur.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0));
+  const int ch = static_cast<int>(MFGetAttributeUINT32(cur.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0));
+  if (rate <= 0 || ch <= 0) { error = "the sound track has no format"; return false; }
+  out.rate = rate;
+  out.channels = std::min(ch, 2);
+  out.samples.clear();
+  for (;;) {
+    DWORD index = 0, flags = 0;
+    LONGLONG ts = 0;
+    ComPtr<IMFSample> sample;
+    hr = reader->ReadSample(kAudio, 0, &index, &flags, &ts, &sample);
+    if (FAILED(hr)) { error = hrText("sound decoding failed", hr); return false; }
+    if (sample) {
+      ComPtr<IMFMediaBuffer> buf;
+      BYTE* data = nullptr;
+      DWORD len = 0;
+      if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && SUCCEEDED(buf->Lock(&data, nullptr, &len))) {
+        const auto* s = reinterpret_cast<const int16_t*>(data);
+        const size_t frames = len / 2 / static_cast<size_t>(ch);
+        for (size_t f = 0; f < frames; ++f)
+          for (int c = 0; c < out.channels; ++c) out.samples.push_back(s[f * static_cast<size_t>(ch) + static_cast<size_t>(c)]);
+        buf->Unlock();
+      }
+    }
+    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+  }
+  if (out.samples.empty()) { error = "the sound track is empty"; return false; }
+  return true;
+}
+}  // namespace
+
+bool loadAudioTrack(const std::filesystem::path& path, PcmTrack& out, std::string& error) {
+  if (loadAudioMf(path, out, error)) return true;
+  // Hap .mov files Windows can't open keep PCM sound that the in-repo reader gets directly.
+  MovReader mov;
+  std::string movErr;
+  const std::string codec = mov.open(path, movErr) ? mov.audio().codec : "";
+  if ((codec == "sowt" || codec == "twos") && mov.audio().rate > 0 && mov.audio().bits == 16) {
+    std::vector<int16_t> s;
+    if (mov.readAudio(s) && !s.empty()) {
+      out.rate = mov.audio().rate;
+      const int ch = mov.audio().channels;
+      out.channels = std::min(ch, 2);
+      out.samples.clear();
+      for (size_t f = 0; f + static_cast<size_t>(ch) <= s.size(); f += static_cast<size_t>(ch))
+        for (int c = 0; c < out.channels; ++c) out.samples.push_back(s[f + static_cast<size_t>(c)]);
+      error.clear();
+      return true;
+    }
+  }
+  return false;
+}
+
 bool probeVideoFile(const std::filesystem::path& path, VideoFileInfo& info, std::string& error) {
   MfThread mf;
   Reader r;
@@ -297,6 +369,10 @@ std::string VideoFilePlayer::error() const {
 }
 
 #else
+bool loadAudioTrack(const std::filesystem::path&, PcmTrack&, std::string& error) {
+  error = "sound from video files needs Windows Media Foundation";
+  return false;
+}
 bool probeVideoFile(const std::filesystem::path&, VideoFileInfo&, std::string& error) {
   error = "ordinary video files need Windows Media Foundation";
   return false;

@@ -30,6 +30,7 @@ std::vector<ParamRef> listParams(const Composition& c) {
       const Clip& clip = *l.clips[m];
       const std::string cp = lp + "clips/" + std::to_string(m + 1) + "/";
       out.push_back({cp + "speed", &clip.speed});
+      if (clip.volume.id) out.push_back({cp + "volume", &clip.volume});
       for (auto& p : clip.params) out.push_back({cp + "params/" + p.name, &p});
       addEffects(out, cp, clip.effects);
     }

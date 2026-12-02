@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #include <commdlg.h>
 #include <shobjidl.h>
 #pragma comment(lib, "comdlg32.lib")
@@ -100,5 +101,13 @@ std::optional<std::filesystem::path> saveFileDialog(const char*, const char*, co
   return std::nullopt;
 }
 #endif
+
+void showInExplorer(const std::filesystem::path& path) {
+#ifdef _WIN32
+  ShellExecuteW(nullptr, L"open", path.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+  (void)path;
+#endif
+}
 
 }  // namespace palantir::ui
