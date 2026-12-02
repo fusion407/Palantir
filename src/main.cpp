@@ -2,7 +2,7 @@
 //
 //   palantir [composition.palantir] [--shaders DIR] [--effects DIR] [--media DIR] [--graphs DIR] [--edit-graph FILE.pgraph] [--empty] [--no-audio] [--fake-audio]
 //            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
-//            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
+//            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm] [--preview file]
 //            [--capture-screens PREFIX] [--output-preset blend3]
 //            [--record out.mov] [--spout-out] [--ndi-out] [--ndi-name NAME] [--ndi-fps 60] [--http-port 8080] [--http-host 127.0.0.1] [--no-http] [--api-token TOKEN]
 //            [--no-log] [--recover] [--autosave-seconds 60]
@@ -107,6 +107,7 @@ struct Options {
   bool controlTab = false;
   int frames = 0;
   fs::path capture, captureUi;
+  fs::path preview;  // a file to show in the preview at start
   int oscIn = 7000;
   std::string oscOutHost = "127.0.0.1";
   int oscOutPort = 7001;
@@ -152,6 +153,7 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--frames") o.frames = std::stoi(next());
     else if (s == "--capture") o.capture = next();
     else if (s == "--capture-ui") o.captureUi = next();
+    else if (s == "--preview") o.preview = next();
     else if (s == "--osc-in") o.oscIn = std::stoi(next());
     else if (s == "--osc-out") {
       const std::string v = next();
@@ -328,13 +330,16 @@ void setOutputFullscreen(Output& o, bool on, int monitor) {
     GLFWmonitor* m = monitorAt(monitor);
     const GLFWvidmode* mode = glfwGetVideoMode(m);
     glfwSetWindowMonitor(o.window, m, 0, 0, mode->width, mode->height, mode->refreshRate);
+    glfwShowWindow(o.window);
   } else if (o.fullscreen) {
     glfwSetWindowMonitor(o.window, nullptr, o.wx, o.wy, o.ww, o.wh, 0);
+    glfwHideWindow(o.window);  // the output is shown in the Palantir window
   }
   o.fullscreen = on;
 }
 
 std::vector<fs::path> g_dropped;
+double g_dropX = -1, g_dropY = -1;  // where (window coordinates)
 
 fs::path configDir(const fs::path& exeDir) {
   if (const char* dir = std::getenv("PALANTIR_CONFIG_DIR"); dir && *dir) return fs::path(dir);  // e.g. for tests
@@ -392,7 +397,11 @@ int main(int argc, char** argv) {
   GLFWwindow* control = glfwCreateWindow(opt.controlW, opt.controlH, "Palantir — Control", nullptr, nullptr);
   if (!control) { glfwTerminate(); return 1; }
   Output out;
-  out.window = glfwCreateWindow(out.ww, out.wh, "Palantir — Output", nullptr, control);  // shares textures
+  // The output shows in the Palantir window; this window (sharing its textures) only opens
+  // when the output goes fullscreen on a monitor.
+  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+  out.window = glfwCreateWindow(out.ww, out.wh, "Palantir — Output", nullptr, control);
+  glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
   if (!out.window) { glfwTerminate(); return 1; }
   glfwSetWindowPos(out.window, out.wx, out.wy);
 
@@ -423,8 +432,9 @@ int main(int argc, char** argv) {
   ImGui_ImplGlfw_InitForOpenGL(control, true);
   ImGui_ImplOpenGL3_Init("#version 410 core");
 
-  glfwSetDropCallback(control, [](GLFWwindow*, int n, const char** paths) {
+  glfwSetDropCallback(control, [](GLFWwindow* w, int n, const char** paths) {
     for (int i = 0; i < n; ++i) g_dropped.emplace_back(reinterpret_cast<const char8_t*>(paths[i]));
+    glfwGetCursorPos(w, &g_dropX, &g_dropY);
   });
 
   // Model (the demo is adopted as the starting point, so it carries no undo history).
@@ -601,7 +611,8 @@ int main(int argc, char** argv) {
   ui::ControlPanel panel;
   app.openControlTab = opt.controlTab;
   app.showOutputEditor = opt.outputEditor;
-  panel.setLibrary({opt.shaders, opt.effects, opt.graphs, opt.media, opt.plugins});
+  panel.setLibrary({opt.shaders, opt.effects, opt.graphs, opt.media, opt.plugins});  // shaders, effects, graphs, media, plugins
+  if (!opt.preview.empty() && !panel.previewFile(opt.preview)) std::fprintf(stderr, "[preview] can't preview %s\n", opt.preview.string().c_str());
   auto graphEditor = std::make_unique<ui::GraphEditor>();
   app.graphDir = opt.graphs;
   if (!opt.editGraph.empty()) app.editGraph = opt.editGraph;
@@ -999,7 +1010,7 @@ int main(int argc, char** argv) {
     graphEditor->draw(app.mod, compositor.finalTexture());
     app.graphEditorFocused = graphEditor->focused();
     timer.end(render::FrameTimer::Ui);
-    if (!g_dropped.empty()) { panel.onFilesDropped(g_dropped, engine.composition(), commands); g_dropped.clear(); }
+    if (!g_dropped.empty()) { panel.onFilesDropped(g_dropped, engine.composition(), commands, static_cast<float>(g_dropX), static_cast<float>(g_dropY)); g_dropped.clear(); }
     for (auto& c : commands) {
       // Relinking also fixes pictures and sub-graphs inside node graphs (saved to their files).
       if (const auto* r = std::get_if<core::cmd::RelinkMedia>(&c)) {
@@ -1050,6 +1061,7 @@ int main(int argc, char** argv) {
       setOutputFullscreen(out, !app.fullscreen, app.monitor);
       app.fullscreen = out.fullscreen;
       app.toggleRequested = false;
+      mainScreenMonitor = -2;  // a screen sent to a monitor takes the window again
     }
     if (engine.revision() != seenRevision) { compositor.collect(engine.composition()); seenRevision = engine.revision(); }
     if (router.consumeChanged()) {
@@ -1241,6 +1253,12 @@ int main(int argc, char** argv) {
       gl::glReadPixels(0, 0, cw, ch, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
       std::printf("[capture-ui] %s\n", writePPM(opt.captureUi, rgb, cw, ch) ? "ok" : "FAILED");
     }
+    {
+      // Vsync paces the loop: the fullscreen output window when one is open, else this window.
+      static int controlInterval = 0;
+      const int want = glfwGetWindowAttrib(out.window, GLFW_VISIBLE) ? 0 : 1;
+      if (want != controlInterval) { glfwSwapInterval(want); controlInterval = want; }
+    }
     glfwSwapBuffers(control);
     timer.end(render::FrameTimer::Ui);
 
@@ -1257,7 +1275,9 @@ int main(int argc, char** argv) {
     }
     while (screenWindows.size() < extra) {
       ScreenWindow w;
+      glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);  // shown once the screen is sent to a monitor
       w.window = glfwCreateWindow(960, 540, "Palantir — Output", nullptr, control);
+      glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
       if (!w.window) break;
       glfwSetWindowPos(w.window, 160 + 40 * static_cast<int>(screenWindows.size() + 1), 160 + 40 * static_cast<int>(screenWindows.size() + 1));
       glfwMakeContextCurrent(w.window);
@@ -1271,12 +1291,15 @@ int main(int argc, char** argv) {
         GLFWmonitor* m = monitorAt(monitor);
         const GLFWvidmode* mode = glfwGetVideoMode(m);
         glfwSetWindowMonitor(win, m, 0, 0, mode->width, mode->height, mode->refreshRate);
-      } else if (applied >= 0) {
-        glfwSetWindowMonitor(win, nullptr, 200, 200, 960, 540, 0);
+        glfwShowWindow(win);
+      } else {
+        if (applied >= 0) glfwSetWindowMonitor(win, nullptr, 200, 200, 960, 540, 0);
+        glfwHideWindow(win);  // shown in the Palantir window only
       }
       applied = monitor;
     };
     auto showOn = [&](GLFWwindow* win, GLuint vao, GLuint tex, int tw, int th) {
+      if (!glfwGetWindowAttrib(win, GLFW_VISIBLE)) return;
       glfwMakeContextCurrent(win);
       int ow, oh;
       glfwGetFramebufferSize(win, &ow, &oh);
@@ -1290,6 +1313,7 @@ int main(int argc, char** argv) {
       glfwSwapBuffers(win);
     };
     if (screens.empty()) {
+      if (!out.fullscreen && mainScreenMonitor >= 0) applyMonitor(out.window, mainScreenMonitor, -1);
       showOn(out.window, out.vao, compositor.finalTexture(), compositor.width(), compositor.height());
     } else {
       if (!out.fullscreen) applyMonitor(out.window, mainScreenMonitor, screens[0].monitor);

@@ -198,6 +198,7 @@ json clipToJson(const Clip& cl, const fs::path& base) {
              {"ownTransition", cl.ownTransition},
              {"transitionSeconds", cl.transitionSeconds},
              {"transitionStyle", static_cast<int>(cl.transitionStyle)},
+             {"transitionPlugin", cl.transitionPlugin.empty() ? json(nullptr) : pathToJson(cl.transitionPlugin, base)},
              {"params", params},
              {"effects", effectsToJson(cl.effects, base)}};
   if (isLiveSource(cl.source.kind)) jc["sender"] = utf8(cl.source.path.u8string());
@@ -228,6 +229,7 @@ Clip clipFromJson(const json& jc, Composition& c, const fs::path& base, std::vec
   cl.ownTransition = jc.value("ownTransition", false);
   cl.transitionSeconds = std::clamp(jc.value("transitionSeconds", 0.5f), 0.f, 30.f);
   cl.transitionStyle = static_cast<TransitionStyle>(std::clamp(jc.value("transitionStyle", 0), 0, static_cast<int>(TransitionStyle::Count) - 1));
+  if (jc.contains("transitionPlugin") && jc["transitionPlugin"].is_object()) cl.transitionPlugin = pathFromJson(jc["transitionPlugin"], base);
   if (auto tc = parseTimecode(jc.value("chaseStart", "00:00:00:00"))) cl.chaseStart = *tc;
   else warnings.push_back("bad chase timecode '" + jc.value("chaseStart", "") + "' on clip " + cl.name);
   if (cl.source.kind == SourceKind::Generator) {
@@ -398,6 +400,7 @@ bool saveComposition(const CompositionFile& f, const fs::path& path, std::string
                {"opacity", paramToJson(l.opacity)},
                {"blend", static_cast<int>(l.blend)},
                {"blendPlugin", l.blendPlugin.empty() ? json(nullptr) : pathToJson(l.blendPlugin, base)},
+               {"transitionPlugin", l.transitionPlugin.empty() ? json(nullptr) : pathToJson(l.transitionPlugin, base)},
                {"blendParams", [&] { json a = json::array(); for (auto& p : l.blendParams) a.push_back(paramToJson(p)); return a; }()},
                {"bypassed", l.bypassed},
                {"solo", l.solo},
@@ -468,6 +471,7 @@ bool loadComposition(const fs::path& path, CompositionFile& out, std::vector<std
       if (const int gi = jl.value("group", -1); gi >= 0 && gi < static_cast<int>(c.groups.size())) l.group = c.groups[static_cast<size_t>(gi)].id;
       l.transitionSeconds = jl.value("transition", 0.f);
       l.transitionStyle = static_cast<TransitionStyle>(std::clamp(jl.value("transitionStyle", 0), 0, static_cast<int>(TransitionStyle::Count) - 1));
+      if (jl.contains("transitionPlugin") && jl["transitionPlugin"].is_object()) l.transitionPlugin = pathFromJson(jl["transitionPlugin"], base);
       if (jl.contains("autopilot")) {
         const auto& ja = jl["autopilot"];
         l.autopilot.mode = static_cast<AutopilotMode>(std::clamp(ja.value("mode", 0), 0, static_cast<int>(AutopilotMode::Count) - 1));

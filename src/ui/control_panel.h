@@ -5,6 +5,8 @@
 #include <array>
 #include <filesystem>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,6 +22,12 @@ enum class LibKind { Unsupported, Generator, Movie, Effect, Mixer };  // Mixer: 
 
 // Classifies a file for the library / drag-and-drop (parses ISF headers).
 LibKind classifyFile(const std::filesystem::path& p);
+
+// Library folders (next to the exe by default). Files dropped on the library are copied
+// into the folder for their kind.
+struct LibraryDirs {
+  std::filesystem::path shaders, effects, graphs, media, plugins;
+};
 
 struct BrowserEntry {
   std::filesystem::path path;
@@ -119,16 +127,24 @@ struct AppState {
 
 class ControlPanel {
  public:
-  void setLibrary(std::vector<std::filesystem::path> dirs);
+  void setLibrary(LibraryDirs dirs);
   void rescan();
 
   // Draws one frame of UI and appends the user's actions to `out`.
   void draw(const core::Engine& engine, render::Compositor& comp, AppState& app, double fps,
             std::vector<core::Command>& out);
 
-  // OS drag-and-drop: assign the dropped files starting at the hovered cell.
+  // OS drag-and-drop at window position (x, y): files dropped on the library are copied
+  // into it; anywhere else they are assigned starting at the hovered cell.
   void onFilesDropped(const std::vector<std::filesystem::path>& files, const core::Composition& comp,
-                      std::vector<core::Command>& out);
+                      std::vector<core::Command>& out, float x = -1, float y = -1);
+  // Copies files into the library folders (in the background); returns how many were accepted.
+  int importFiles(const std::vector<std::filesystem::path>& files);
+  // Messages from finished imports (for the UI and tests). Rescans when an import finished.
+  std::vector<std::string> pollImports();
+  const std::vector<BrowserEntry>& entries() const { return entries_; }
+  // Shows a video or generator file in the preview (as clicking it in the library does).
+  bool previewFile(const std::filesystem::path& file);
 
  private:
   void drawMissingMedia(AppState& app, std::vector<core::Command>& out);
@@ -139,6 +155,10 @@ class ControlPanel {
   void drawAudio(AppState& app);
   void drawGrid(const core::Engine& engine, render::Compositor& rc, std::vector<core::Command>& out);
   void drawBrowser(AppState& app);
+  void drawLibraryEntry(size_t i, AppState& app);
+  void drawPreviewAndOutput(const core::Engine& engine, render::Compositor& rc, AppState& app, std::vector<core::Command>& out);
+  void previewLibraryEntry(const BrowserEntry& e);
+  bool libraryChangedOnDisk();
   void drawControl(const core::Engine& engine, ControlState& cs, std::vector<core::Command>& out);
   void drawProperties(const core::Engine& engine, render::Compositor& rc, const core::ModContext& mod,
                       std::vector<core::Command>& out);
@@ -151,8 +171,26 @@ class ControlPanel {
   bool learnClick(const control::Action& a);
   bool learning() const { return router_ && router_->learnMode; }
 
+  LibraryDirs libDirs_;
   std::vector<std::filesystem::path> dirs_;
   std::vector<BrowserEntry> entries_;
+  char libFilter_[64] = "";
+  float libRect_[4] = {0, 0, 0, 0};  // library list on screen (x0, y0, x1, y1), for OS drops
+  uint64_t libSignature_ = 0;
+  double nextLibCheck_ = 0;
+  std::string libStatus_;
+  struct ImportJob;
+  std::shared_ptr<ImportJob> import_;
+  // Preview: a library file or the selected grid clip, playing on its own.
+  enum class PreviewFrom { None, Library, Grid };
+  PreviewFrom previewFrom_ = PreviewFrom::None;
+  std::filesystem::path previewPath_;      // library file being previewed
+  std::optional<core::Clip> previewClip_;  // the library file as a clip
+  core::Composition previewScratch_;       // gives the preview clip's params ids
+  uint64_t previewKey_ = 0;                // what is previewed (restarts it on change)
+  double previewStart_ = 0;
+  int lastSelLayer_ = -1, lastSelColumn_ = -1;
+  int outputView_ = -1;                    // -1 = composition, else screen index
   std::vector<std::string> spoutSenders_;  // snapshot for drag payloads
   std::vector<std::string> ndiSources_;
   std::vector<std::string> cameras_;

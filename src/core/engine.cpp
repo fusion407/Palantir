@@ -12,6 +12,12 @@
 namespace palantir::core {
 namespace {
 
+bool isMixerPlugin(const std::filesystem::path& p) {
+  FfglInfo info;
+  std::string err;
+  return queryFfgl(p, info, err) && info.type == ffgl::FF_MIXER;
+}
+
 template <class... Ts> struct Overloaded : Ts... { using Ts::operator()...; };
 template <class... Ts> Overloaded(Ts...) -> Overloaded<Ts...>;
 
@@ -78,7 +84,7 @@ void Engine::pushUndo(const std::string& key) {
 }
 
 void Engine::restoreKeepingPlayState(Composition from) {
-  struct Play { int col, prevCol; double trig, offset, prevTrig, prevOffset, transStart; float fadeSec; TransitionStyle fadeStyle; std::optional<Clip> held; };
+  struct Play { int col, prevCol; double trig, offset, prevTrig, prevOffset, transStart; float fadeSec; TransitionStyle fadeStyle; std::filesystem::path fadePlugin; std::optional<Clip> held; };
   std::map<uint64_t, Play> play;
   for (auto& l : comp_.layers) {
     std::optional<Clip> held = l.held;
@@ -86,7 +92,7 @@ void Engine::restoreKeepingPlayState(Composition from) {
     if (l.activeColumn >= 0 && l.activeColumn < static_cast<int>(l.clips.size()) && l.clips[static_cast<size_t>(l.activeColumn)])
       held = *l.clips[static_cast<size_t>(l.activeColumn)];
     play[l.id] = {l.activeColumn, l.prevColumn, l.triggeredAt, l.startOffset, l.prevTriggeredAt, l.prevStartOffset,
-                  l.transitionStart, l.fadeSeconds, l.fadeStyle, held};
+                  l.transitionStart, l.fadeSeconds, l.fadeStyle, l.fadePlugin, held};
   }
   auto valid = [](const Layer& l, int col) {
     return col >= 0 && col < static_cast<int>(l.clips.size()) && l.clips[static_cast<size_t>(col)];
@@ -100,6 +106,7 @@ void Engine::restoreKeepingPlayState(Composition from) {
       l.transitionStart = p.transStart;
       l.fadeSeconds = p.fadeSec;
       l.fadeStyle = p.fadeStyle;
+      l.fadePlugin = p.fadePlugin;
       l.held = p.held;
       // Same clip still at the same cell? Keep playing it from the grid; otherwise hold it.
       if (l.activeColumn >= 0 && !(valid(l, l.activeColumn) && p.held && l.clips[static_cast<size_t>(l.activeColumn)]->id == p.held->id))
@@ -155,6 +162,7 @@ bool Engine::startClip(int layer, int column, double at, double offset) {
     l.transitionStart = at;
     l.fadeSeconds = secs;
     l.fadeStyle = style;
+    l.fadePlugin = incoming->ownTransition ? incoming->transitionPlugin : l.transitionPlugin;
   } else {
     l.prevColumn = -1;
     l.transitionStart = -1;
@@ -528,16 +536,27 @@ bool Engine::apply(const Command& command) {
             c.layers[static_cast<size_t>(t.layer)].transitionStyle = t.style;
             return true;
           },
+          [&](const cmd::SetLayerTransitionPlugin& t) {
+            if (!validLayer(c, t.layer) || c.layers[static_cast<size_t>(t.layer)].transitionPlugin == t.plugin) return false;
+            if (!t.plugin.empty() && !isMixerPlugin(t.plugin)) return false;
+            pushUndo("");
+            c.layers[static_cast<size_t>(t.layer)].transitionPlugin = t.plugin;
+            return true;
+          },
           [&](const cmd::SetClipTransition& t) {
             Clip* clip = c.clipAt(t.layer, t.column);
             if (!clip) return false;
+            if (!t.plugin.empty() && t.plugin != clip->transitionPlugin && !isMixerPlugin(t.plugin)) return false;
             const float secs = std::clamp(t.seconds, 0.f, 30.f);
-            if (clip->ownTransition == t.own && clip->transitionSeconds == secs && clip->transitionStyle == t.style) return false;
+            if (clip->ownTransition == t.own && clip->transitionSeconds == secs && clip->transitionStyle == t.style &&
+                clip->transitionPlugin == t.plugin)
+              return false;
             pushUndo("cliptrans:" + std::to_string(clip->id));  // slider drags merge
             clip = c.clipAt(t.layer, t.column);
             clip->ownTransition = t.own;
             clip->transitionSeconds = secs;
             clip->transitionStyle = t.style;
+            clip->transitionPlugin = t.plugin;
             return true;
           },
           [&](const cmd::SetOutput& o) {

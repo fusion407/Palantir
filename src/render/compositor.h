@@ -17,6 +17,7 @@
 
 #include "core/model.h"
 #include "media/hap_player.h"
+#include "media/video_file.h"
 #include "render/gl.h"
 #include "render/ffgl_host.h"
 #include "render/frame_timer.h"
@@ -45,6 +46,8 @@ class Compositor {
   GLuint finalTexture() const { return final_.tex; }
   // Why a layer's FFGL mixer plugin can't be used ("" if fine or none).
   std::string mixerError(uint64_t layerId) const;
+  // Why a layer's transition FFGL mixer can't be used ("" if fine or none).
+  std::string transitionMixerError(uint64_t layerId) const;
   // This frame's audio for ISF `audio` / `audioFFT` inputs: interleaved stereo samples
   // (-1..1, oldest first) and spectrum levels (0..1, low to high).
   void setAudio(const std::vector<float>& stereo, const std::vector<float>& spectrum);
@@ -59,6 +62,14 @@ class Compositor {
   void setTimecode(std::optional<double> seconds, double fps) { tcSeconds_ = seconds; tcFps_ = fps > 0 ? fps : 30; }
   // Length of a movie clip in seconds (0 for generators or unknown).
   double clipDuration(const core::Clip& clip);
+
+  // Preview: renders `clip` (a grid clip or a library file) on its own, with its clip
+  // effects, `clipTime` seconds into it, and returns the texture (0 if nothing to show).
+  // Uses its own decoder, so previewing a clip that is also playing doesn't disturb it.
+  static constexpr uint64_t kPreviewClipId = 1ull << 62;
+  GLuint renderPreview(const core::Clip& clip, double clipTime);
+  int previewWidth() const { return preview_[0].w; }
+  int previewHeight() const { return preview_[0].h; }
 
   // Thumbnail for a clip, or 0 if not ready yet. Renders lazily.
   GLuint thumbnail(const core::Clip& clip);
@@ -109,6 +120,7 @@ class Compositor {
     std::unique_ptr<isf::Shader> isf;
     isf::PassState pass;
     std::unique_ptr<media::HapPlayer> hap;
+    std::unique_ptr<media::VideoFilePlayer> video;  // ordinary video (H.264 .mp4 etc.) via Media Foundation
     std::unique_ptr<video::SpoutReceiver> spout;
     std::unique_ptr<video::NdiReceiver> ndi;
     std::unique_ptr<video::CameraReceiver> camera;
@@ -150,6 +162,7 @@ class Compositor {
   double tcFps_ = 30;
   void mixInto(GLuint dry, GLuint wet, float amount, const RenderTarget& target);
   void pumpMovie(ClipRes& r, size_t frame, bool readAhead);
+  void pumpVideo(ClipRes& r, size_t frame);
   // Runs `chain` on rts[cur]; returns the index of the target holding the result.
   int applyChain(const std::vector<core::Effect>& chain, RenderTarget* rts[3], int cur, double now);
   void drawFullscreen();
@@ -160,6 +173,7 @@ class Compositor {
   struct PlayState { double pos = 0, lastNow = 0; bool used = false; };
   std::map<std::pair<uint64_t, double>, PlayState> play_;
   std::map<uint64_t, double> layerPlayhead_;
+  RenderTarget preview_[3];
   RenderTarget compA_, compB_, scratch_, fxA_, fxB_, trans_, final_, ledRT_;
   std::vector<RenderTarget> screens_;
   std::map<int, RenderTarget> layerOut_;  // per-layer images for slices that route a single layer
@@ -176,6 +190,18 @@ class Compositor {
     std::string error;
   };
   std::map<uint64_t, MixerRes> mixers_;
+  // FFGL mixers used as clip transitions, by layer id. `params` are the plugin's own, at their
+  // defaults, except the one that drives the transition (`progress`), set to 0..1.
+  struct TransMixerRes {
+    std::unique_ptr<FfglInstance> ffgl;
+    std::filesystem::path path;
+    std::vector<core::Param> params;
+    int progress = -1;
+    std::string error;
+  };
+  std::map<uint64_t, TransMixerRes> transMixers_;
+  // Runs the layer's running transition mixer from `from` to `to` at t; false if it can't.
+  bool mixerTransition(const core::Layer& layer, GLuint from, GLuint to, float t, const RenderTarget& target);
   RenderTarget mixOut_;
   // Blends `layerTex` over `base` into `dst` with the layer's blend mode or FFGL mixer.
   void blendLayer(const core::Layer& layer, GLuint base, GLuint layerTex, float opacity, const RenderTarget& dst);

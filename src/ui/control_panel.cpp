@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
+#include <thread>
 
 #include <imgui.h>
 
@@ -18,6 +20,8 @@
 #include "ui/graph_editor.h"
 #include "video/camera_io.h"
 #include "core/paths.h"
+#include "media/video_file.h"
+#include "core/library.h"
 
 namespace palantir::ui {
 
@@ -61,7 +65,7 @@ SetParam setParam1(uint64_t id, float v) { return SetParam{id, {v, 0, 0, 0}}; }
 
 LibKind classifyFile(const std::filesystem::path& p) {
   const auto ext = lower(p.extension().string());
-  if (ext == ".mov") return LibKind::Movie;
+  if (media::isVideoFileExtension(p)) return LibKind::Movie;  // Hap .mov, or video Windows can decode
   if (ext == ".dll") {  // FFGL plugin
     FfglInfo info;
     std::string err;
@@ -84,9 +88,93 @@ LibKind classifyFile(const std::filesystem::path& p) {
   return LibKind::Unsupported;
 }
 
-void ControlPanel::setLibrary(std::vector<std::filesystem::path> dirs) {
-  dirs_ = std::move(dirs);
+void ControlPanel::setLibrary(LibraryDirs dirs) {
+  libDirs_ = std::move(dirs);
+  dirs_.clear();
+  for (auto* d : {&libDirs_.shaders, &libDirs_.effects, &libDirs_.graphs, &libDirs_.media, &libDirs_.plugins})
+    if (!d->empty() && std::find(dirs_.begin(), dirs_.end(), *d) == dirs_.end()) dirs_.push_back(*d);
   rescan();
+  libSignature_ = 0;
+  libraryChangedOnDisk();  // take the current state as the baseline
+}
+
+bool ControlPanel::libraryChangedOnDisk() {
+  uint64_t h = 1469598103934665603ull;  // FNV-1a over names, sizes and times
+  auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+  for (auto& d : dirs_) {
+    std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(d, ec); !ec && it != std::filesystem::recursive_directory_iterator();
+         it.increment(ec)) {
+      if (!it->is_regular_file(ec)) continue;
+      mix(std::hash<std::wstring>{}(it->path().native()));
+      mix(static_cast<uint64_t>(it->file_size(ec)));
+      mix(static_cast<uint64_t>(it->last_write_time(ec).time_since_epoch().count()));
+    }
+  }
+  const bool changed = libSignature_ != 0 && h != libSignature_;
+  libSignature_ = h;
+  return changed;
+}
+
+struct ControlPanel::ImportJob {
+  std::mutex m;
+  std::vector<std::string> messages;
+  bool finished = false;
+};
+
+int ControlPanel::importFiles(const std::vector<std::filesystem::path>& files) {
+  namespace fs = std::filesystem;
+  std::vector<std::pair<fs::path, fs::path>> jobs;  // source, folder
+  std::vector<std::string> refused;
+  for (auto& f : files) {
+    const LibKind k = classifyFile(f);
+    const std::string ext = lower(f.extension().string());
+    fs::path dir;
+    if (k == LibKind::Movie) dir = libDirs_.media;
+    else if (ext == ".dll" && k != LibKind::Unsupported) dir = libDirs_.plugins;
+    else if (ext == ".pgraph") dir = libDirs_.graphs;
+    else if (k == LibKind::Effect) dir = libDirs_.effects;
+    else if (k == LibKind::Generator) dir = libDirs_.shaders;
+    if (dir.empty()) { refused.push_back(f.filename().string()); continue; }
+    jobs.emplace_back(f, dir);
+  }
+  if (!import_) import_ = std::make_shared<ImportJob>();
+  if (!refused.empty()) {
+    std::lock_guard lk(import_->m);
+    std::string msg = "Not added (not a video, ISF shader, node graph or FFGL plugin):";
+    for (auto& r : refused) msg += " " + r;
+    import_->messages.push_back(msg);
+  }
+  if (jobs.empty()) return 0;
+  // Copy in the background: videos can be large. Each file is copied under a temporary
+  // name and renamed when complete, so a half-copied file never shows in the library.
+  std::thread([job = import_, jobs] {
+    int added = 0;
+    std::string last;
+    for (auto& [src, dir] : jobs) {
+      bool copied = false;
+      core::importIntoFolder(src, dir, last, &copied);
+      added += copied;
+    }
+    std::lock_guard lk(job->m);
+    job->messages.push_back(added > 1 ? "Added " + std::to_string(added) + " files to the library" : last);
+    job->finished = true;
+  }).detach();
+  return static_cast<int>(jobs.size());
+}
+
+std::vector<std::string> ControlPanel::pollImports() {
+  std::vector<std::string> msgs;
+  if (!import_) return msgs;
+  bool finished = false;
+  {
+    std::lock_guard lk(import_->m);
+    msgs.swap(import_->messages);
+    finished = import_->finished;
+    import_->finished = false;
+  }
+  if (finished) { rescan(); libraryChangedOnDisk(); }
+  return msgs;
 }
 
 void ControlPanel::rescan() {
@@ -96,7 +184,10 @@ void ControlPanel::rescan() {
     for (auto& e : std::filesystem::recursive_directory_iterator(d, ec)) {
       if (!e.is_regular_file()) continue;
       const LibKind k = classifyFile(e.path());
-      if (k != LibKind::Unsupported) entries_.push_back({e.path(), k, e.path().filename().string()});
+      if (k == LibKind::Unsupported) continue;
+      // Files in subfolders show their folder ("test/clip.mp4"), so same-named files stay apart.
+      const auto rel = e.path().lexically_relative(d);
+      entries_.push_back({e.path(), k, rel.empty() ? e.path().filename().string() : rel.generic_string()});
     }
   }
   std::sort(entries_.begin(), entries_.end(), [](auto& a, auto& b) {
@@ -105,7 +196,11 @@ void ControlPanel::rescan() {
 }
 
 void ControlPanel::onFilesDropped(const std::vector<std::filesystem::path>& files, const Composition& comp,
-                                  std::vector<Command>& out) {
+                                  std::vector<Command>& out, float x, float y) {
+  if (x >= libRect_[0] && x < libRect_[2] && y >= libRect_[1] && y < libRect_[3]) {  // onto the library
+    importFiles(files);
+    return;
+  }
   int layer = hoveredLayer_, column = hoveredColumn_;
   if (layer < 0 || column < 0) { layer = 0; column = 0; }
   for (auto& f : files) {
@@ -430,13 +525,9 @@ void ControlPanel::draw(const Engine& engine, render::Compositor& rc, AppState& 
   ImGui::Separator();
 
   // Left column: preview, clock, audio, library. Right: grid over properties.
-  const float leftW = 380;
+  const float leftW = 470;
   ImGui::BeginChild("left", ImVec2(leftW, 0), ImGuiChildFlags_None);
-  ImGui::TextDisabled("PREVIEW  %dx%d", comp.width, comp.height);
-  const float pw = leftW - 8, ph = pw * comp.height / comp.width;
-  if (rc.finalTexture()) ImGui::Image(texId(rc.finalTexture()), ImVec2(pw, ph), ImVec2(0, 1), ImVec2(1, 0));
-  if (ImGui::IsItemClicked()) selection_ = Target::composition();
-  dropEffectTarget(Target::composition(), out);
+  drawPreviewAndOutput(engine, rc, app, out);
   ImGui::Spacing();
   drawClock(engine, out);
   ImGui::Spacing();
@@ -660,7 +751,10 @@ void ControlPanel::drawToolbar(const Engine& engine, AppState& app, double fps, 
     }
     ImGui::SameLine();
   }
-  if (ImGui::Button(app.fullscreen ? "Output: windowed" : "Output: fullscreen")) app.toggleRequested = true;
+  if (ImGui::Button(app.fullscreen ? "Exit fullscreen" : "Fullscreen output")) app.toggleRequested = true;
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip(app.fullscreen ? "Close the fullscreen output window (the output stays in the Palantir window)"
+                                     : "Open the output fullscreen on the chosen monitor or projector");
   endGroup();
   // 6. Sharing and recording (the NDI link stays next to the NDI toggle, as its licence asks).
   beginGroup();
@@ -817,13 +911,116 @@ void ControlPanel::drawAudio(AppState& app) {
   }
 }
 
+namespace {
+// Short type tag shown at the right of a library row.
+std::string libraryTag(const BrowserEntry& e) {
+  const std::string ext = lower(e.path.extension().string());
+  if (e.kind == LibKind::Movie) {
+    std::string t = ext.size() > 1 ? ext.substr(1) : "video";
+    std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return t;
+  }
+  if (ext == ".pgraph") return "graph";
+  if (ext == ".dll") return "FFGL";
+  return "ISF";
+}
+
+// Transition picker: the built-in styles, then the FFGL mixers in the library.
+// Returns true when the user picked one (style and plugin updated).
+bool transitionCombo(const char* id, TransitionStyle& style, std::filesystem::path& plugin, const std::vector<BrowserEntry>& entries) {
+  const std::string label = plugin.empty() ? transitionStyleName(style) : "FFGL: " + plugin.stem().string();
+  bool picked = false;
+  if (ImGui::BeginCombo(id, label.c_str())) {
+    for (int s = 0; s < static_cast<int>(TransitionStyle::Count); ++s)
+      if (ImGui::Selectable(transitionStyleName(static_cast<TransitionStyle>(s)), plugin.empty() && s == static_cast<int>(style))) {
+        style = static_cast<TransitionStyle>(s);
+        plugin.clear();
+        picked = true;
+      }
+    bool any = false;
+    for (const auto& e : entries) {
+      if (e.kind != LibKind::Mixer) continue;
+      if (!any) ImGui::SeparatorText("FFGL mixers");
+      any = true;
+      if (ImGui::Selectable(e.label.c_str(), plugin == e.path)) { plugin = e.path; picked = true; }
+    }
+    ImGui::EndCombo();
+  }
+  return picked;
+}
+
+bool matchesFilter(const std::string& label, const char* filter) {
+  if (!*filter) return true;
+  return lower(label).find(lower(filter)) != std::string::npos;
+}
+}  // namespace
+
+void ControlPanel::drawLibraryEntry(size_t i, AppState& app) {
+  const auto& e = entries_[i];
+  const bool isGraph = e.path.extension() == ".pgraph";
+  ImGui::PushID(static_cast<int>(i));
+  const bool previewing = previewFrom_ == PreviewFrom::Library && previewPath_ == e.path;
+  const std::string tag = libraryTag(e);
+  const float tagW = ImGui::CalcTextSize(tag.c_str()).x;
+  if (ImGui::Selectable(e.label.c_str(), previewing, ImGuiSelectableFlags_AllowDoubleClick,
+                        ImVec2(ImGui::GetContentRegionAvail().x - tagW - 8, 0)) &&
+      (e.kind == LibKind::Movie || e.kind == LibKind::Generator))
+    previewLibraryEntry(e);
+  if (isGraph && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) app.editGraph = e.path;
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s\n%s%s", e.path.string().c_str(),
+                      e.kind == LibKind::Effect  ? "Drag onto a clip, a layer panel, or the output (whole composition)"
+                      : e.kind == LibKind::Mixer ? "Pick it in a layer's blend list, or as a layer's or clip's transition"
+                                                 : "Click to preview. Drag onto a grid cell to use it.",
+                      isGraph ? "\nDouble-click to edit the graph" : "");
+  if (e.kind != LibKind::Mixer && ImGui::BeginDragDropSource()) {
+    const size_t idx = i;
+    ImGui::SetDragDropPayload(kFilePayload, &idx, sizeof idx);
+    ImGui::Text("%s", e.label.c_str());
+    ImGui::EndDragDropSource();
+  }
+  ImGui::SameLine(ImGui::GetContentRegionMax().x - tagW);
+  ImGui::TextDisabled("%s", tag.c_str());
+  ImGui::PopID();
+}
+
+void ControlPanel::previewLibraryEntry(const BrowserEntry& e) {
+  previewFrom_ = PreviewFrom::Library;
+  if (previewPath_ == e.path && previewClip_) return;
+  previewPath_ = e.path;
+  Clip c;
+  c.id = render::Compositor::kPreviewClipId;
+  c.name = e.path.stem().string();
+  c.source = {e.kind == LibKind::Movie ? SourceKind::Movie : SourceKind::Generator, e.path};
+  c.speed = makeFloatParam(previewScratch_.newId(), "speed", "Speed", 1.f, 0.f, 4.f);
+  if (e.kind == LibKind::Generator) {
+    std::string err;
+    sourceParams(e.path, previewScratch_, c.params, false, err);
+  }
+  previewClip_ = std::move(c);
+}
+
+bool ControlPanel::previewFile(const std::filesystem::path& file) {
+  const LibKind k = classifyFile(file);
+  if (k != LibKind::Movie && k != LibKind::Generator) return false;
+  previewLibraryEntry({file, k, file.filename().string()});
+  return true;
+}
+
 void ControlPanel::drawBrowser(AppState& app) {
-  ImGui::TextDisabled("LIBRARY");
+  for (auto& msg : pollImports()) libStatus_ = msg;
+  if (ImGui::GetTime() >= nextLibCheck_) {  // files added or removed in the folders (e.g. in Explorer)
+    nextLibCheck_ = ImGui::GetTime() + 2.0;
+    if (libraryChangedOnDisk()) rescan();
+  }
+  ImGui::SetNextItemWidth(std::max(80.f, ImGui::GetContentRegionAvail().x - 210));
+  ImGui::InputTextWithHint("##libfilter", "Search", libFilter_, sizeof libFilter_);
   ImGui::SameLine();
   if (ImGui::SmallButton("Rescan")) { rescan(); app.spoutRefresh = true; }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Look again for files, Spout senders and NDI sources\n(new files in the library folders also show up by themselves)");
   for (bool fx : {false, true}) {
     ImGui::SameLine();
-    if (ImGui::SmallButton(fx ? "+ Effect graph" : "+ Graph")) {
+    if (ImGui::SmallButton(fx ? "+ FX graph" : "+ Graph")) {
       std::string err;
       const auto p = createGraphFile(app.graphDir, fx, err);
       if (p.empty()) app.fileStatus = "New graph: " + err;
@@ -832,71 +1029,146 @@ void ControlPanel::drawBrowser(AppState& app) {
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip(fx ? "New node-graph effect in %s" : "New node-graph generator in %s", app.graphDir.string().c_str());
   }
+  if (!libStatus_.empty()) ImGui::TextWrapped("%s", libStatus_.c_str());
   ImGui::BeginChild("browser", ImVec2(0, 0), ImGuiChildFlags_Borders);
+  {
+    const ImVec2 p0 = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
+    libRect_[0] = p0.x; libRect_[1] = p0.y; libRect_[2] = p0.x + sz.x; libRect_[3] = p0.y + sz.y;
+  }
+  struct Section { const char* title; LibKind kind; const char* empty; };
+  const Section sections[] = {
+      {"Media", LibKind::Movie, "No videos yet. Drop .mp4, .mov (Hap or H.264), .mkv, .avi or .wmv files here."},
+      {"Generators", LibKind::Generator, "No generators. Put ISF shaders (.fs) in shaders/ or FFGL sources in plugins/."},
+      {"Effects", LibKind::Effect, "No effects. Put ISF effects (.fs) in effects/ or FFGL effects in plugins/."},
+      {"Mixers", LibKind::Mixer, "No FFGL mixers. Put FFGL mixer plugins (.dll) in plugins/."},
+  };
+  for (const auto& sec : sections) {
+    size_t count = 0;
+    for (auto& e : entries_) count += e.kind == sec.kind && matchesFilter(e.label, libFilter_);
+    char title[64];
+    std::snprintf(title, sizeof title, "%s (%zu)###sec%d", sec.title, count, static_cast<int>(sec.kind));
+    if (!ImGui::CollapsingHeader(title, sec.kind == LibKind::Mixer ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) continue;
+    if (sec.kind == LibKind::Mixer) ImGui::TextDisabled("Blend modes and transitions");
+    if (!count) { ImGui::Indent(); ImGui::TextDisabled("%s", *libFilter_ ? "No matches." : sec.empty); ImGui::Unindent(); }
+    for (size_t i = 0; i < entries_.size(); ++i)
+      if (entries_[i].kind == sec.kind && matchesFilter(entries_[i].label, libFilter_)) drawLibraryEntry(i, app);
+  }
   spoutSenders_ = app.spoutSenders;
-  for (size_t i = 0; i < spoutSenders_.size(); ++i) {
-    ImGui::PushID(static_cast<int>(10000 + i));
-    ImGui::Selectable(("[SPOUT] " + spoutSenders_[i]).c_str());
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Live Spout sender. Drag onto a grid cell.");
-    if (ImGui::BeginDragDropSource()) {
-      ImGui::SetDragDropPayload(kSpoutPayload, spoutSenders_[i].c_str(), spoutSenders_[i].size() + 1);
-      ImGui::Text("%s", spoutSenders_[i].c_str());
-      ImGui::EndDragDropSource();
-    }
-    ImGui::PopID();
-  }
   cameras_ = app.cameras;
-  for (size_t i = 0; i < cameras_.size(); ++i) {
-    ImGui::PushID(static_cast<int>(30000 + i));
-    ImGui::Selectable(("[CAM] " + cameras_[i]).c_str());
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Camera or capture device. Drag onto a grid cell.");
-    if (ImGui::BeginDragDropSource()) {
-      ImGui::SetDragDropPayload(kCameraPayload, cameras_[i].c_str(), cameras_[i].size() + 1);
-      ImGui::Text("%s", cameras_[i].c_str());
-      ImGui::EndDragDropSource();
-    }
-    ImGui::PopID();
-  }
   ndiSources_ = app.ndiSources;
-  for (size_t i = 0; i < ndiSources_.size(); ++i) {
-    ImGui::PushID(static_cast<int>(20000 + i));
-    ImGui::Selectable(("[NDI] " + ndiSources_[i]).c_str());
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Live NDI\xC2\xAE source. Drag onto a grid cell.\nNDI\xC2\xAE is a registered trademark of Vizrt NDI AB (https://ndi.video/).");
-    if (ImGui::BeginDragDropSource()) {
-      ImGui::SetDragDropPayload(kNdiPayload, ndiSources_[i].c_str(), ndiSources_[i].size() + 1);
-      ImGui::Text("%s", ndiSources_[i].c_str());
-      ImGui::EndDragDropSource();
-    }
-    ImGui::PopID();
+  const size_t live = spoutSenders_.size() + cameras_.size() + ndiSources_.size();
+  char liveTitle[64];
+  std::snprintf(liveTitle, sizeof liveTitle, "Live inputs (%zu)###seclive", live);
+  if (ImGui::CollapsingHeader(liveTitle, ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (!live) { ImGui::Indent(); ImGui::TextDisabled("No cameras, Spout senders or NDI\xC2\xAE sources found."); ImGui::Unindent(); }
+    auto liveRow = [&](const std::string& name, const char* tag, const char* payload, int id, const char* tip) {
+      if (!matchesFilter(name, libFilter_)) return;
+      ImGui::PushID(id);
+      const float tagW = ImGui::CalcTextSize(tag).x;
+      ImGui::Selectable(name.c_str(), false, 0, ImVec2(ImGui::GetContentRegionAvail().x - tagW - 8, 0));
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+      if (ImGui::BeginDragDropSource()) {
+        ImGui::SetDragDropPayload(payload, name.c_str(), name.size() + 1);
+        ImGui::Text("%s", name.c_str());
+        ImGui::EndDragDropSource();
+      }
+      ImGui::SameLine(ImGui::GetContentRegionMax().x - tagW);
+      ImGui::TextDisabled("%s", tag);
+      ImGui::PopID();
+    };
+    for (size_t i = 0; i < cameras_.size(); ++i)
+      liveRow(cameras_[i], "camera", kCameraPayload, static_cast<int>(30000 + i), "Camera or capture device. Drag onto a grid cell.");
+    for (size_t i = 0; i < spoutSenders_.size(); ++i)
+      liveRow(spoutSenders_[i], "Spout", kSpoutPayload, static_cast<int>(10000 + i), "Live Spout sender. Drag onto a grid cell.");
+    for (size_t i = 0; i < ndiSources_.size(); ++i)
+      liveRow(ndiSources_[i], "NDI\xC2\xAE", kNdiPayload, static_cast<int>(20000 + i),
+              "Live NDI\xC2\xAE source. Drag onto a grid cell.\nNDI\xC2\xAE is a registered trademark of Vizrt NDI AB (https://ndi.video/).");
+    if (!ndiSources_.empty()) ImGui::TextLinkOpenURL("About NDI\xC2\xAE: ndi.video", "https://ndi.video/");
   }
-  if (!ndiSources_.empty()) ImGui::TextLinkOpenURL("About NDI\xC2\xAE: ndi.video", "https://ndi.video/");
-  if (entries_.empty()) ImGui::TextWrapped("No .fs or .mov files found. Drag files onto the grid, or run hapgen.");
-  for (size_t i = 0; i < entries_.size(); ++i) {
-    const auto& e = entries_[i];
-    const bool isGraph = e.path.extension() == ".pgraph";
-    const char* tag = isGraph ? (e.kind == LibKind::Effect ? "[FX GRAPH] " : "[GRAPH] ")
-                      : e.kind == LibKind::Mixer ? "[FFGL MIX] "
-                      : e.kind == LibKind::Movie ? "[MOV] "
-                      : e.kind != LibKind::Effect ? (e.path.extension() == ".dll" ? "[FFGL GEN] " : "[GEN] ")
-                      : e.path.extension() == ".dll" ? "[FFGL] " : "[FX]  ";
-    ImGui::PushID(static_cast<int>(i));
-    ImGui::Selectable((std::string(tag) + e.label).c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
-    if (isGraph && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) app.editGraph = e.path;
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s\n%s%s", e.path.string().c_str(),
-                        e.kind == LibKind::Effect   ? "Drag onto a clip, a layer panel, or the preview (composition)"
-                        : e.kind == LibKind::Mixer ? "A blend mode: pick it in a layer's blend list"
-                                                   : "Drag onto a grid cell",
-                        isGraph ? "\nDouble-click to edit the graph" : "");
-    if (e.kind != LibKind::Mixer && ImGui::BeginDragDropSource()) {
-      const size_t idx = i;
-      ImGui::SetDragDropPayload(kFilePayload, &idx, sizeof idx);
-      ImGui::Text("%s", e.label.c_str());
-      ImGui::EndDragDropSource();
-    }
-    ImGui::PopID();
-  }
+  ImGui::Spacing();
+  ImGui::TextDisabled("Drop files here to add them to the library.");
   ImGui::EndChild();
+}
+
+void ControlPanel::drawPreviewAndOutput(const Engine& engine, render::Compositor& rc, AppState& app, std::vector<Command>& out) {
+  const auto& comp = engine.composition();
+  const float gap = ImGui::GetStyle().ItemSpacing.x;
+  const float w = std::floor((ImGui::GetContentRegionAvail().x - gap) / 2), h = std::floor(w * comp.height / comp.width);
+  // Draws `tex` (srcW × srcH) fitted into a w × h box on black; returns false if there is no texture.
+  auto fitted = [&](GLuint tex, int srcW, int srcH, const char* id) {
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(0, 0, 0, 255));
+    ImGui::InvisibleButton(id, ImVec2(w, h));
+    if (!tex || srcW <= 0 || srcH <= 0) return false;
+    const float s = std::min(w / srcW, h / srcH), dw = srcW * s, dh = srcH * s;
+    const ImVec2 a(p.x + (w - dw) / 2, p.y + (h - dh) / 2);
+    ImGui::GetWindowDrawList()->AddImage(texId(tex), a, ImVec2(a.x + dw, a.y + dh), ImVec2(0, 1), ImVec2(1, 0));
+    return true;
+  };
+
+  // ---- Preview: the clicked library file, or the selected grid clip, playing on its own.
+  const bool selIsClip = selection_.kind == Target::Kind::Clip;
+  if (selIsClip && (selection_.layer != lastSelLayer_ || selection_.column != lastSelColumn_)) previewFrom_ = PreviewFrom::Grid;
+  lastSelLayer_ = selIsClip ? selection_.layer : -1;
+  lastSelColumn_ = selIsClip ? selection_.column : -1;
+  const Clip* pc = nullptr;
+  if (previewFrom_ == PreviewFrom::Library && previewClip_) pc = &*previewClip_;
+  else if (previewFrom_ == PreviewFrom::Grid && selIsClip) pc = comp.clipAt(selection_.layer, selection_.column);
+  const uint64_t key = !pc ? 0 : previewFrom_ == PreviewFrom::Grid ? pc->id : std::hash<std::wstring>{}(previewPath_.native()) | 1;
+  if (key != previewKey_) { previewKey_ = key; previewStart_ = ImGui::GetTime(); }
+  ImGui::BeginGroup();
+  ImGui::TextDisabled("PREVIEW");
+  if (pc) {
+    ImGui::SameLine();
+    ImGui::TextUnformatted(pc->name.c_str());
+  }
+  const double t = (ImGui::GetTime() - previewStart_) * std::max(0.f, core::evaluate1(pc ? pc->speed : comp.master, app.mod));
+  const GLuint ptex = pc ? rc.renderPreview(*pc, t) : 0;
+  if (!fitted(ptex, rc.previewWidth(), rc.previewHeight(), "##preview")) {
+    const ImVec2 r0 = ImGui::GetItemRectMin();
+    const char* hint = pc ? (rc.errorFor(render::Compositor::kPreviewClipId).empty() ? "Loading..." : "Can't play this file")
+                          : "Click a library file or a clip\nto preview it here";
+    ImGui::GetWindowDrawList()->AddText(ImVec2(r0.x + 8, r0.y + 8), IM_COL32(150, 150, 150, 255), hint);
+  }
+  if (pc && ImGui::IsItemHovered()) {
+    const std::string err = rc.errorFor(render::Compositor::kPreviewClipId);
+    ImGui::SetTooltip("%s\n%s%s", pc->source.path.string().c_str(),
+                      previewFrom_ == PreviewFrom::Library ? "Library file: drag it from the library onto a grid cell to use it"
+                                                           : "Selected clip (not live): fire it to send it to the output",
+                      err.empty() ? "" : ("\n" + err).c_str());
+  }
+  ImGui::EndGroup();
+  ImGui::SameLine();
+
+  // ---- Output: what the audience sees (also on a monitor when fullscreen).
+  const auto& screens = comp.output.screens;
+  if (outputView_ >= static_cast<int>(screens.size())) outputView_ = -1;
+  ImGui::BeginGroup();
+  ImGui::TextDisabled("OUTPUT");
+  ImGui::SameLine();
+  if (!screens.empty()) {
+    ImGui::SetNextItemWidth(w - ImGui::CalcTextSize("OUTPUT").x - gap);
+    const std::string cur = outputView_ < 0 ? "Composition" : screens[static_cast<size_t>(outputView_)].name;
+    if (ImGui::BeginCombo("##outview", cur.c_str())) {
+      if (ImGui::Selectable("Composition", outputView_ < 0)) outputView_ = -1;
+      for (int i = 0; i < static_cast<int>(screens.size()); ++i)
+        if (ImGui::Selectable(screens[static_cast<size_t>(i)].name.c_str(), i == outputView_)) outputView_ = i;
+      ImGui::EndCombo();
+    }
+  } else {
+    ImGui::TextDisabled("%dx%d", comp.width, comp.height);
+  }
+  bool shown;
+  if (outputView_ < 0) shown = fitted(rc.finalTexture(), rc.width(), rc.height(), "##output");
+  else shown = fitted(rc.screenTexture(static_cast<size_t>(outputView_)), rc.screenWidth(static_cast<size_t>(outputView_)),
+                      rc.screenHeight(static_cast<size_t>(outputView_)), "##output");
+  (void)shown;
+  if (ImGui::IsItemClicked()) selection_ = Target::composition();
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Live output. Click to edit the composition's effects; drop an effect here to add it.\n%s",
+                      app.fullscreen ? "Also fullscreen on a monitor." : "Use Fullscreen to send it to a monitor or projector.");
+  dropEffectTarget(Target::composition(), out);
+  ImGui::EndGroup();
 }
 
 void ControlPanel::dropEffectTarget(const Target& target, std::vector<Command>& out) {
@@ -1223,13 +1495,16 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
       if (ImGui::SliderFloat("Transition", &tr, 0.f, 5.f, tr <= 0.f ? "cut" : "%.2f s")) out.push_back(SetLayerTransition{li, tr});
       ImGui::SameLine();
       ImGui::SetNextItemWidth(120);
-      if (ImGui::BeginCombo("##trstyle", transitionStyleName(l.transitionStyle))) {
-        for (int s = 0; s < static_cast<int>(TransitionStyle::Count); ++s)
-          if (ImGui::Selectable(transitionStyleName(static_cast<TransitionStyle>(s)), s == static_cast<int>(l.transitionStyle)))
-            out.push_back(SetLayerTransitionStyle{li, static_cast<TransitionStyle>(s)});
-        ImGui::EndCombo();
+      {
+        TransitionStyle st = l.transitionStyle;
+        std::filesystem::path plug = l.transitionPlugin;
+        if (transitionCombo("##trstyle", st, plug, entries_)) {
+          if (plug != l.transitionPlugin) out.push_back(SetLayerTransitionPlugin{li, plug});
+          if (plug.empty() && st != l.transitionStyle) out.push_back(SetLayerTransitionStyle{li, st});
+        }
       }
-      if (ImGui::IsItemHovered()) ImGui::SetTooltip("How this layer changes clips over its transition time (clips can have their own)");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How this layer changes clips over its transition time (clips can have their own).\nFFGL mixer plugins in the library can be transitions too.");
       Autopilot ap = l.autopilot;
       bool apChanged = false;
       ImGui::SetNextItemWidth(140);
@@ -1332,27 +1607,22 @@ void ControlPanel::drawProperties(const Engine& engine, render::Compositor& rc, 
         bool own = c->ownTransition;
         float secs = c->transitionSeconds;
         TransitionStyle style = c->transitionStyle;
+        std::filesystem::path plugin = c->transitionPlugin;
         bool changed = ImGui::Checkbox("Own transition", &own);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("Use this time and style when this clip is fired, instead of the layer's (%s, %s)",
                             layer.transitionSeconds > 0.f ? (std::to_string(layer.transitionSeconds).substr(0, 4) + " s").c_str() : "cut",
-                            transitionStyleName(layer.transitionStyle));
+                            layer.transitionPlugin.empty() ? transitionStyleName(layer.transitionStyle)
+                                                           : layer.transitionPlugin.stem().string().c_str());
         if (own) {
           ImGui::SameLine();
           ImGui::SetNextItemWidth(130);
           changed |= ImGui::SliderFloat("##ctr", &secs, 0.f, 5.f, secs <= 0.f ? "cut" : "%.2f s");
           ImGui::SameLine();
           ImGui::SetNextItemWidth(120);
-          if (ImGui::BeginCombo("##ctrstyle", transitionStyleName(style))) {
-            for (int s = 0; s < static_cast<int>(TransitionStyle::Count); ++s)
-              if (ImGui::Selectable(transitionStyleName(static_cast<TransitionStyle>(s)), s == static_cast<int>(style))) {
-                style = static_cast<TransitionStyle>(s);
-                changed = true;
-              }
-            ImGui::EndCombo();
-          }
+          changed |= transitionCombo("##ctrstyle", style, plugin, entries_);
         }
-        if (changed) out.push_back(SetClipTransition{li, ci, own, secs, style});
+        if (changed) out.push_back(SetClipTransition{li, ci, own, secs, style, plugin});
       }
       if (c->source.kind == SourceKind::Generator && core::isGraphFile(c->source.path)) {
         if (ImGui::SmallButton("Edit graph") && app_) app_->editGraph = c->source.path;
@@ -1706,9 +1976,9 @@ void ControlPanel::drawOutputEditor(const Engine& engine, render::Compositor& rc
     ImGui::Checkbox("Enabled##sc", &sc->enabled);
     int size[2] = {sc->width, sc->height};
     if (ImGui::InputInt2("Size", size)) { sc->width = std::clamp(size[0], 16, 8192); sc->height = std::clamp(size[1], 16, 8192); }
-    const std::string mon = sc->monitor < 0 ? "Window" : (sc->monitor < static_cast<int>(app.monitorNames.size()) ? app.monitorNames[static_cast<size_t>(sc->monitor)] : "Monitor " + std::to_string(sc->monitor + 1));
+    const std::string mon = sc->monitor < 0 ? "Palantir window only" : (sc->monitor < static_cast<int>(app.monitorNames.size()) ? app.monitorNames[static_cast<size_t>(sc->monitor)] : "Monitor " + std::to_string(sc->monitor + 1));
     if (ImGui::BeginCombo("Output to", mon.c_str())) {
-      if (ImGui::Selectable("Window", sc->monitor < 0)) sc->monitor = -1;
+      if (ImGui::Selectable("Palantir window only", sc->monitor < 0)) sc->monitor = -1;
       for (int m = 0; m < static_cast<int>(app.monitorNames.size()); ++m)
         if (ImGui::Selectable(app.monitorNames[static_cast<size_t>(m)].c_str(), m == sc->monitor)) sc->monitor = m;
       ImGui::EndCombo();

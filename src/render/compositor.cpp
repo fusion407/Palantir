@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "core/ffgl_meta.h"
 #include "core/sources.h"
 
 namespace palantir::render {
@@ -364,6 +365,45 @@ void Compositor::blendLayer(const core::Layer& layer, GLuint base, GLuint layerT
   gl::glActiveTexture(GL_TEXTURE0);
 }
 
+bool Compositor::mixerTransition(const core::Layer& layer, GLuint from, GLuint to, float t, const RenderTarget& target) {
+  TransMixerRes& m = transMixers_[layer.id];
+  if (m.path != layer.fadePlugin) {  // (re)load
+    m = TransMixerRes{};
+    m.path = layer.fadePlugin;
+    core::FfglInfo info;
+    std::string err;
+    if (!core::queryFfgl(m.path, info, err)) m.error = err;
+    else if (info.type != ffgl::FF_MIXER) m.error = "this FFGL plugin is not a mixer";
+    else {
+      core::Composition ids;  // gives the params ids; only their values matter here
+      m.params = core::paramsFromFfgl(info, ids);
+      // The parameter that drives the transition: one named like it, else the first.
+      for (const char* want : {"progress", "transition", "mix", "fade", "crossfade", "balance", "amount", "phase", "position"}) {
+        for (size_t i = 0; i < m.params.size() && m.progress < 0; ++i) {
+          std::string n = m.params[i].name;
+          std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+          if (n.find(want) != std::string::npos) m.progress = static_cast<int>(i);
+        }
+        if (m.progress >= 0) break;
+      }
+      if (m.progress < 0 && !m.params.empty()) m.progress = 0;
+      m.ffgl = std::make_unique<FfglInstance>();
+      if (!m.ffgl->create(m.path, target.w, target.h, err)) { m.error = err; m.ffgl.reset(); }
+    }
+    if (!m.error.empty()) std::fprintf(stderr, "[ffgl] transition %s: %s\n", m.path.string().c_str(), m.error.c_str());
+  }
+  if (!m.ffgl) return false;
+  if (m.progress >= 0) m.params[static_cast<size_t>(m.progress)].value[0] = t;
+  clearTarget(target);
+  m.ffgl->processMix(from, to, target.w, target.h, target.fbo, m.params, mod_);
+  return true;
+}
+
+std::string Compositor::transitionMixerError(uint64_t layerId) const {
+  auto it = transMixers_.find(layerId);
+  return it == transMixers_.end() ? std::string() : it->second.error;
+}
+
 std::string Compositor::mixerError(uint64_t layerId) const {
   auto it = mixers_.find(layerId);
   return it == mixers_.end() ? std::string() : it->second.error;
@@ -371,6 +411,7 @@ std::string Compositor::mixerError(uint64_t layerId) const {
 
 void Compositor::shutdown() {
   mixers_.clear();
+  transMixers_.clear();
   for (auto& [id, g] : groupOut_) { g.t[0].destroy(); g.t[1].destroy(); }
   groupOut_.clear();
   mixOut_.destroy();
@@ -390,6 +431,7 @@ void Compositor::shutdown() {
   effects_.clear();
   destroyGraphPrograms();
   timer_.destroy();
+  for (auto& t : preview_) t.destroy();
   for (auto* t : {&compA_, &compB_, &scratch_, &fxA_, &fxB_, &trans_, &final_, &ledRT_}) t->destroy();
   for (auto& t : screens_) t.destroy();
   for (auto& [i, t] : layerOut_) t.destroy();
@@ -461,8 +503,30 @@ Compositor::ClipRes& Compositor::resFor(const core::Clip& clip) {
     if (!isf::load(clip.source.path, *r.isf, err)) { r.failed = true; r.error = err; r.isf.reset(); }
   } else {
     r.hap = std::make_unique<media::HapPlayer>();
-    if (!r.hap->open(clip.source.path, err)) {
-      r.failed = true; r.error = err; r.hap.reset();
+    std::string hapErr;
+    const bool isMov = clip.source.path.extension() == ".mov" || clip.source.path.extension() == ".MOV";
+    if (!isMov || !r.hap->open(clip.source.path, hapErr)) {
+      r.hap.reset();
+      // Not Hap: an ordinary video file, decoded by Windows (H.264, HEVC, ...).
+      r.video = std::make_unique<media::VideoFilePlayer>();
+      if (!r.video->open(clip.source.path, err)) {
+        r.failed = true;
+        r.error = isMov && !hapErr.empty() ? err + " (and not Hap: " + hapErr + ")" : err;
+        r.video.reset();
+      } else {
+        const auto& info = r.video->info();
+        r.texW = info.width;
+        r.texH = info.height;
+        gl::glGenTextures(1, &r.hapTex);
+        gl::glBindTexture(GL_TEXTURE_2D, r.hapTex);
+        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);  // RGB32's 4th byte is padding
+        gl::glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, r.texW, r.texH, 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
+        r.video->request(0);
+      }
     } else {
       const auto& info = r.hap->info();
       r.texW = (info.width + 3) / 4 * 4;
@@ -516,6 +580,19 @@ Compositor::EffectRes& Compositor::resFor(const core::Effect& fx) {
   return r;
 }
 
+void Compositor::pumpVideo(ClipRes& r, size_t frame) {
+  r.video->request(frame);
+  size_t got = 0;
+  if (r.video->takeReady(r.dxt, got) && r.dxt.size() >= static_cast<size_t>(r.texW) * r.texH * 4) {
+    r.shownFrame = got;
+    gl::glBindTexture(GL_TEXTURE_2D, r.hapTex);
+    gl::glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    gl::glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, r.texW, r.texH, GL_BGRA, GL_UNSIGNED_BYTE, r.dxt.data());
+    r.hasFrame = true;
+  }
+  if (const std::string e = r.video->error(); !e.empty()) r.error = e;
+}
+
 void Compositor::pumpMovie(ClipRes& r, size_t frame, bool readAhead) {
   r.hap->request(frame, readAhead);
   size_t got = 0;
@@ -563,6 +640,7 @@ struct ParamValues {
 
 double Compositor::clipDuration(const core::Clip& clip) {
   ClipRes& r = resFor(clip);
+  if (r.video) return static_cast<double>(r.video->info().frames) / r.video->info().fps;
   return r.hap ? static_cast<double>(r.hap->info().frames) / r.hap->info().fps : 0.0;
 }
 
@@ -679,6 +757,26 @@ bool Compositor::renderClip(const core::Clip& clip, ClipRes& r, double position,
     drawFullscreen();
     return true;
   }
+  if (r.video) {
+    const auto& info = r.video->info();
+    const size_t want = core::movieFrame(clip.playMode, position, info.frames, info.fps, mod_.beats);
+    const bool playback = &target != &r.thumb;
+    if (playback) r.lastPlayed = frameIndex_;
+    // A thumbnail asks for the first frame; playback (which may share the clip) moves on from there.
+    if (playback || !r.hasFrame) pumpVideo(r, want);
+    if (!r.hasFrame) return false;
+    if (playback) ++(r.shownFrame == want ? movieStats_.onTime : movieStats_.late);
+    bindTarget(target);
+    gl::glUseProgram(movieProg_);
+    gl::glActiveTexture(GL_TEXTURE0);
+    gl::glBindTexture(GL_TEXTURE_2D, r.hapTex);
+    gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "tex"), 0);
+    gl::glUniform1i(gl::glGetUniformLocation(movieProg_, "kind"), 0);
+    setFit(gl::glGetUniformLocation(movieProg_, "fitScale"), info.width, info.height, target.w, target.h);
+    gl::glUniform2f(gl::glGetUniformLocation(movieProg_, "texScale"), 1.f, 1.f);
+    drawFullscreen();
+    return true;
+  }
   if (r.hap) {
     const auto& info = r.hap->info();
     const size_t want = core::movieFrame(clip.playMode, position, info.frames, info.fps, mod_.beats);
@@ -779,6 +877,12 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
                                   [&](const core::Layer& l) { return l.id == it->first && !l.blendPlugin.empty(); });
     it = used ? std::next(it) : mixers_.erase(it);
   }
+  for (auto it = transMixers_.begin(); it != transMixers_.end();) {
+    const bool used = std::any_of(comp.layers.begin(), comp.layers.end(), [&](const core::Layer& l) {
+      return l.id == it->first && (!l.transitionPlugin.empty() || !l.fadePlugin.empty());
+    });
+    it = used ? std::next(it) : transMixers_.erase(it);
+  }
   gl::glDisable(GL_BLEND);
   gl::glDisable(GL_SCISSOR_TEST);
   clearTarget(compA_);
@@ -838,7 +942,9 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
       renderClip(*prev, resFor(*prev), prevPos, scratch_);
       const int pc = applyChain(prev->effects, pool, 0, now);
       const int out = (pc + 1) % 3;
-      transitionInto(pool[pc]->tex, trans_.tex, std::clamp(t, 0.f, 1.f), layer.fadeStyle, *pool[out]);
+      const float tt = std::clamp(t, 0.f, 1.f);
+      if (layer.fadePlugin.empty() || !mixerTransition(layer, pool[pc]->tex, trans_.tex, tt, *pool[out]))
+        transitionInto(pool[pc]->tex, trans_.tex, tt, layer.fadeStyle, *pool[out]);
       cur = out;
     }
     mod_.clipTime = mod_.clipBeats = -1;  // layer effects run on global time
@@ -902,6 +1008,24 @@ void Compositor::render(const core::Composition& comp, double now, const core::M
     if (!it->second.used) it = play_.erase(it);
     else { it->second.used = false; ++it; }
   }
+}
+
+GLuint Compositor::renderPreview(const core::Clip& source, double clipTime) {
+  const int w = std::max(64, final_.w / 2), h = std::max(36, final_.h / 2);
+  for (auto& t : preview_)
+    if (t.w != w || t.h != h) { t.destroy(); t.create(w, h); }
+  core::Clip clip = source;
+  clip.id = kPreviewClipId;  // its own decoder and play state
+  ClipRes& r = resFor(clip);
+  clearTarget(preview_[0]);
+  if (!renderClip(clip, r, std::max(0.0, clipTime), preview_[0])) {
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return 0;
+  }
+  RenderTarget* pool[3] = {&preview_[0], &preview_[1], &preview_[2]};
+  const int at = applyChain(clip.effects, pool, 0, lastNow_);
+  gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  return pool[at]->tex;
 }
 
 GLuint Compositor::thumbnail(const core::Clip& clip) {
@@ -997,7 +1121,7 @@ void Compositor::collect(const core::Composition& comp) {
     if (l.held) { liveClips[l.held->id] = true; markFx(l.held->effects); }
   }
   for (auto it = clips_.begin(); it != clips_.end();) {
-    if (liveClips.count(it->first)) { ++it; continue; }
+    if (liveClips.count(it->first) || it->first == kPreviewClipId) { ++it; continue; }
     destroyRes(it->second);
     it = clips_.erase(it);
   }

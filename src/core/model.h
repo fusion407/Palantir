@@ -90,6 +90,7 @@ struct Clip {
   bool ownTransition = false;
   float transitionSeconds = 0.5f;
   TransitionStyle transitionStyle = TransitionStyle::Crossfade;
+  std::filesystem::path transitionPlugin;  // an FFGL mixer used instead of transitionStyle (empty = built-in)
   std::vector<Param> params;  // generator inputs (ISF); empty for movies
   std::vector<Effect> effects;
 };
@@ -111,6 +112,9 @@ struct Layer {
   std::vector<Effect> effects;
   float transitionSeconds = 0.f;           // crossfade when switching clips (0 = cut)
   TransitionStyle transitionStyle = TransitionStyle::Crossfade;
+  // An FFGL mixer plugin used as the transition instead of transitionStyle (empty = built-in):
+  // its inputs are the outgoing and incoming clips, and its mix parameter runs from 0 to 1.
+  std::filesystem::path transitionPlugin;
   Autopilot autopilot;
   // --- play state (not undone) ---
   int activeColumn = -1;                   // -1 = nothing playing, kHeld = `held` keeps playing
@@ -122,6 +126,7 @@ struct Layer {
   double transitionStart = -1;             // engine time the crossfade began
   float fadeSeconds = 0.f;                 // the running transition's time and style (the
   TransitionStyle fadeStyle = TransitionStyle::Crossfade;  // incoming clip's, or the layer's)
+  std::filesystem::path fadePlugin;        // the running transition's FFGL mixer (empty = fadeStyle)
 };
 
 // Layers can be grouped: the group's opacity and bypass apply to all members.

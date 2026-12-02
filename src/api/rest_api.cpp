@@ -12,6 +12,7 @@
 #include "core/media_relink.h"
 #include "core/paths.h"
 #include "core/serialize.h"
+#include "media/video_file.h"
 
 namespace palantir::api {
 namespace {
@@ -157,6 +158,7 @@ json stateObject(const Engine& engine, const std::string& file) {
                {"group", [&]() -> json { for (size_t g = 0; g < c.groups.size(); ++g) if (c.groups[g].id == l.group) return g + 1; return nullptr; }()},
                {"transition", l.transitionSeconds},
                {"transitionStyle", kTransitionStyles[static_cast<int>(l.transitionStyle)]},
+               {"transitionPlugin", l.transitionPlugin.empty() ? json(nullptr) : json(utf8(l.transitionPlugin))},
                {"blendPlugin", l.blendPlugin.empty() ? json(nullptr) : json(utf8(l.blendPlugin))},
                {"autopilot", {{"mode", kAutopilot[static_cast<int>(l.autopilot.mode)]}, {"amount", l.autopilot.amount},
                               {"unit", l.autopilot.inBeats ? "beats" : "seconds"}}},
@@ -181,7 +183,8 @@ json stateObject(const Engine& engine, const std::string& file) {
                              {"reverse", cl.reverse},
                              {"chaseTimecode", cl.chaseTimecode},
                              {"chaseStart", formatTimecode(cl.chaseStart)},
-                             {"transition", cl.ownTransition ? json{{"seconds", cl.transitionSeconds}, {"style", kTransitionStyles[static_cast<int>(cl.transitionStyle)]}} : json(nullptr)},
+                             {"transition", cl.ownTransition ? json{{"seconds", cl.transitionSeconds}, {"style", kTransitionStyles[static_cast<int>(cl.transitionStyle)]},
+                                                                {"plugin", cl.transitionPlugin.empty() ? json(nullptr) : json(utf8(cl.transitionPlugin))}} : json(nullptr)},
                              {"cues", cues},
                              {"speed", paramJson(cl.speed, idx)},
                              {"params", params},
@@ -460,6 +463,11 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
           if (plug != comp.layers[static_cast<size_t>(l)].blendPlugin && !ctx.apply(cmd::SetLayerBlendPlugin{l, plug}))
             return bad("blendPlugin: not an FFGL mixer plugin (or it could not be loaded)");
         }
+        if (b.contains("transitionPlugin")) {  // an FFGL mixer .dll as the transition; null = transitionStyle
+          const std::filesystem::path plug = b["transitionPlugin"].is_null() ? std::filesystem::path() : fromUtf8(b["transitionPlugin"].get<std::string>());
+          if (plug != comp.layers[static_cast<size_t>(l)].transitionPlugin && !ctx.apply(cmd::SetLayerTransitionPlugin{l, plug}))
+            return bad("transitionPlugin: not an FFGL mixer plugin (or it could not be loaded)");
+        }
         if (b.contains("transitionStyle")) {
           const int st = indexOf(kTransitionStyles, b["transitionStyle"].get<std::string>());
           if (st < 0) return bad("transitionStyle: crossfade|additive|dip|wipe");
@@ -485,7 +493,7 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
           const std::string path = b.value("path", b.value("sender", ""));
           if (path.empty()) return bad("body needs \"path\" (or \"sender\" for spout / ndi / camera)");
           SourceKind k = SourceKind::Generator;
-          if (kind == "movie" || (kind.empty() && fromUtf8(path).extension() == ".mov")) k = SourceKind::Movie;
+          if (kind == "movie" || (kind.empty() && media::isVideoFileExtension(fromUtf8(path)))) k = SourceKind::Movie;
           else if (kind == "spout") k = SourceKind::Spout;
           else if (kind == "ndi") k = SourceKind::Ndi;
           else if (kind == "camera") k = SourceKind::Camera;
@@ -511,7 +519,7 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
           if (b.contains("transition")) {  // null: use the layer's; {"seconds":0.5,"style":"wipe"}: the clip's own
             const Clip& cl = *comp.clipAt(l, c);
             if (b["transition"].is_null()) {
-              ctx.apply(cmd::SetClipTransition{l, c, false, cl.transitionSeconds, cl.transitionStyle});
+              ctx.apply(cmd::SetClipTransition{l, c, false, cl.transitionSeconds, cl.transitionStyle, cl.transitionPlugin});
             } else {
               const json& t = b["transition"];
               TransitionStyle style = cl.transitionStyle;
@@ -520,7 +528,11 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
                 if (st < 0) return bad("transition.style: crossfade|additive|dip|wipe");
                 style = static_cast<TransitionStyle>(st);
               }
-              ctx.apply(cmd::SetClipTransition{l, c, true, t.value("seconds", cl.transitionSeconds), style});
+              std::filesystem::path plug = cl.transitionPlugin;
+              if (t.contains("plugin")) plug = t["plugin"].is_null() ? std::filesystem::path() : fromUtf8(t["plugin"].get<std::string>());
+              if (!ctx.apply(cmd::SetClipTransition{l, c, true, t.value("seconds", cl.transitionSeconds), style, plug}) &&
+                  plug != cl.transitionPlugin)
+                return bad("transition.plugin: not an FFGL mixer plugin (or it could not be loaded)");
             }
           }
           if (b.contains("chaseTimecode") || b.contains("chaseStart")) {
@@ -764,7 +776,7 @@ std::string openApiJson() {
       {"post", "/columns", "Add a column.", nullptr},
       {"post", "/columns/{m}/trigger", "Trigger every clip in column m (respects launch quantize).", nullptr},
       {"post", "/layers", "Add a layer.", nullptr},
-      {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"solo":false,"crossfade":"a|b|none","group":1,"transition":0.5,"transitionStyle":"crossfade|additive|dip|wipe","blendPlugin":"C:/plugins/mixer.dll","autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
+      {"put", "/layers/{n}", "Layer settings.", R"({"blend":"screen","bypassed":false,"solo":false,"crossfade":"a|b|none","group":1,"transition":0.5,"transitionStyle":"crossfade|additive|dip|wipe","transitionPlugin":"C:/plugins/mixer.dll","blendPlugin":"C:/plugins/mixer.dll","autopilot":{"mode":"next","amount":8,"unit":"beats"}})"},
       {"get", "/timecode", "Incoming LTC timecode (when locked), detected fps, and timecode cues.", nullptr},
       {"put", "/timecode/cues", "Replace the timecode cues: trigger a column when timecode passes a time.", R"([{"at":"00:01:30:00","column":2,"name":"Drop"}])"},
       {"post", "/decks", "Add a deck (a separate set of columns and clips) and switch to it.", R"({"name":"Chorus"})"},
@@ -778,7 +790,7 @@ std::string openApiJson() {
       {"put", "/layers/{n}/clips/{m}", "Put a clip in a cell.", R"({"path":"C:/media/loop.mov","kind":"movie|generator|spout|ndi|camera","name":"optional"})"},
       {"delete", "/layers/{n}/clips/{m}", "Remove a clip.", nullptr},
       {"post", "/layers/{n}/clips/{m}/trigger", "Play a clip.", nullptr},
-      {"put", "/layers/{n}/clips/{m}/transport", "Play mode and direction.", R"({"playMode":"loop|bounce|once-hold|random-beat","reverse":false,"chaseTimecode":false,"chaseStart":"HH:MM:SS:FF","transition":{"seconds":0.5,"style":"wipe"}})"},
+      {"put", "/layers/{n}/clips/{m}/transport", "Play mode and direction.", R"({"playMode":"loop|bounce|once-hold|random-beat","reverse":false,"chaseTimecode":false,"chaseStart":"HH:MM:SS:FF","transition":{"seconds":0.5,"style":"wipe","plugin":null}})"},
       {"put", "/layers/{n}/clips/{m}/cues/{q}", "Set cue q (1-4) to seconds; negative clears.", R"({"seconds":2.5})"},
       {"post", "/layers/{n}/clips/{m}/cues/{q}", "Play the clip from cue q.", nullptr},
       {"get", "/layers/{n}/clips/{m}/thumbnail.png", "Clip thumbnail (PNG).", nullptr},

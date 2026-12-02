@@ -93,3 +93,55 @@ TEST(slice_routes_a_layer_group) {
   CHECK(f.comp.layers[2].group == f.comp.groups[1].id);
   fs::remove(file);
 }
+
+TEST(ffgl_mixer_as_transition) {
+#ifdef PALANTIR_TEST_MIXER
+  const fs::path mixer = PALANTIR_TEST_MIXER;
+  Engine e(makeDefaultComposition(1, 2));
+  // A layer's transition: only mixers are accepted.
+  CHECK(e.apply(cmd::SetLayerTransitionPlugin{0, mixer}));
+  CHECK(!e.apply(cmd::SetLayerTransitionPlugin{0, PALANTIR_TEST_PLUGIN}));
+  CHECK(e.composition().layers[0].transitionPlugin == mixer);
+  // Firing clips: the running transition uses the layer's mixer...
+  CHECK(e.apply(cmd::AssignClip{0, 0, {SourceKind::Generator, "a.fs"}, ""}));
+  CHECK(e.apply(cmd::AssignClip{0, 1, {SourceKind::Generator, "b.fs"}, ""}));
+  CHECK(e.apply(cmd::SetLayerTransition{0, 1.f}));
+  e.apply(cmd::TriggerClip{0, 0});
+  e.apply(cmd::TriggerClip{0, 1});
+  CHECK(e.composition().layers[0].prevColumn == 0 && e.composition().layers[0].fadePlugin == mixer);
+  // ...unless the incoming clip has its own transition (here a built-in style).
+  CHECK(e.apply(cmd::SetClipTransition{0, 0, true, 0.5f, TransitionStyle::Wipe, {}}));
+  e.apply(cmd::TriggerClip{0, 0});
+  CHECK(e.composition().layers[0].fadePlugin.empty() && e.composition().layers[0].fadeStyle == TransitionStyle::Wipe);
+  CHECK(!e.apply(cmd::SetClipTransition{0, 1, true, 0.5f, TransitionStyle::Crossfade, "C:/no/such.dll"}));
+  CHECK(e.apply(cmd::SetClipTransition{0, 1, true, 0.5f, TransitionStyle::Crossfade, mixer}));
+  // Saved with the composition.
+  const fs::path file = fs::temp_directory_path() / "palantir_test_mixer_transition.palantir";
+  std::string err;
+  CHECK(saveComposition({e.composition(), 120}, file, err));
+  CompositionFile f;
+  std::vector<std::string> warnings;
+  CHECK(loadComposition(file, f, warnings, err));
+  CHECK(f.comp.layers[0].transitionPlugin == mixer && f.comp.layers[0].clips[1]->transitionPlugin == mixer);
+  CHECK(f.comp.layers[0].clips[0]->transitionPlugin.empty());
+  fs::remove(file);
+  // REST.
+  api::ApiContext ctx;
+  ctx.engine = &e;
+  ctx.apply = [&](const Command& c) { return e.apply(c); };
+  api::HttpRequest r;
+  r.method = "PUT";
+  r.path = "/api/v1/layers/1";
+  r.body = R"({"transitionPlugin":null})";
+  CHECK(api::handleRequest(r, ctx).status == 200 && e.composition().layers[0].transitionPlugin.empty());
+  r.body = R"({"transitionPlugin":"C:/no/such.dll"})";
+  CHECK(api::handleRequest(r, ctx).status == 400);
+  r.path = "/api/v1/layers/1/clips/2/transport";
+  r.body = R"({"transition":{"seconds":1,"plugin":null}})";
+  CHECK(api::handleRequest(r, ctx).status == 200 && e.composition().layers[0].clips[1]->transitionPlugin.empty());
+  // Undo brings the clip's mixer back.
+  CHECK(e.undo() && e.composition().layers[0].clips[1]->transitionPlugin == mixer);
+#else
+  std::printf("  (skipped: no test mixer plugin on this platform)\n");
+#endif
+}

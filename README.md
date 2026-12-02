@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 144 unit tests |
+| `palantir_tests` | 147 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -29,22 +29,21 @@ Palantir plays **Hap**-family QuickTime files: Hap, Hap Alpha, Hap Q, Hap Q Alph
 .\build\Release\hapgen.exe media\test
 ```
 
-To use your own footage, encode it to Hap with any Hap-capable encoder, such as `ffmpeg -c:v hap`. Put the files in `media/` or drag them onto the grid. `media/` is git-ignored.
+To use your own footage, drop the files onto the library (they are copied into `media/`), put them in `media/` yourself (they appear within two seconds), or drag them straight onto the grid. Ordinary video (`.mp4`, `.mkv`, `.avi`, `.wmv`, H.264 or HEVC `.mov`) is decoded by Windows itself. For the smoothest playback of many clips at high resolution, encode to Hap with any Hap-capable encoder, such as `ffmpeg -c:v hap`. `media/` is git-ignored.
 
 ## Library
 
-The library panel lists these kinds of item:
+The library panel groups its items into sections, each with a type tag on the right. *Search* filters every section; files in subfolders show their folder (`test/clip.mp4`).
 
-| Tag | What it is | Folder |
-|---|---|---|
-| **[GEN]** | ISF generator | `shaders/` |
-| **[FX]** | ISF effect, i.e. an ISF file with an `inputImage` input | `effects/` |
-| **[MOV]** | Hap movie | `media/` |
-| **[FFGL]** | FFGL 2 effect plugin (`.dll`) | `plugins/` next to the exe |
-| **[FFGL GEN]** | FFGL 2 source (generator) plugin (`.dll`): plays as a clip | `plugins/` next to the exe |
-| **[FFGL MIX]** | FFGL 2 mixer plugin (`.dll`): a layer blend mode, picked in the layer's blend list | `plugins/` next to the exe |
-| **[GRAPH]** / **[FX GRAPH]** | Node graph (`.pgraph`): a generator, or an effect if it has an *Input* node | `graphs/` |
-| **[SPOUT]** | Live Spout sender from another app. The list refreshes every 2 s. | — |
+| Section | What's in it | Tags | Folder |
+|---|---|---|---|
+| **Media** | Videos: Hap `.mov`, and `.mp4` / `.mkv` / `.avi` / `.wmv` / H.264 `.mov` decoded by Windows Media Foundation | `MOV`, `MP4`, … | `media/` |
+| **Generators** | ISF generators, node graphs without an *Input* node, FFGL 2 source plugins | `ISF`, `graph`, `FFGL` | `shaders/`, `graphs/`, `plugins/` |
+| **Effects** | ISF effects (an `inputImage` input), node graphs with an *Input* node, FFGL 2 effect plugins | `ISF`, `graph`, `FFGL` | `effects/`, `graphs/`, `plugins/` |
+| **Mixers** | FFGL 2 mixer plugins: layer blend modes and transitions | `FFGL` | `plugins/` |
+| **Live inputs** | Cameras and capture devices, Spout senders, NDI® sources (refreshed every 2 s) | `camera`, `Spout`, `NDI®` | — |
+
+Drop files from Explorer onto the library to add them: each is copied into the folder for its kind (a video into `media/`, an ISF effect into `effects/`, a plugin into `plugins/`, ...). A file already there is not copied again; a different file with the same name gets " (2)". Files added to or removed from the folders by other means show up within two seconds.
 
 Standard ISF files work, including multi-pass ones (`PASSES` with persistent and float buffers). Image inputs other than `inputImage` aren't supported yet. Saving a shader reloads it live in the grid.
 
@@ -54,9 +53,10 @@ Standard ISF files work, including multi-pass ones (`PASSES` with persistent and
 .\build\Release\palantir.exe
 ```
 
-On startup Palantir opens two windows:
-- **Control:** preview, tempo, audio, library, clip grid, and properties.
-- **Output:** shows the final composition. It goes fullscreen on the selected monitor.
+Palantir opens one window: preview and output, tempo, audio, library, clip grid, and properties.
+- **Preview** plays a library file you click, or the grid clip you select, on its own: it never reaches the audience. Use it to check a clip before firing it.
+- **Output** is what the audience sees: the live composition (or, with screens set up, a screen you pick above it). Click it to edit the composition's effects, or drop an effect on it.
+- **Fullscreen output** (toolbar) opens the output on the monitor or projector picked next to it; *Exit fullscreen* closes that window. The output stays in the Palantir window either way. Screens set up in *Output setup* open fullscreen on their own monitor, or stay *Palantir window only*.
 
 The demo grid shows off modulation:
 
@@ -91,6 +91,7 @@ The demo grid shows off modulation:
 | Change how a layer moves between clips | Layer properties → *Transition* time and style: crossfade, additive, dip to black, or wipe. A clip can override it with *Own transition* (its own time and style, or a cut). |
 | Play a movie once and clear the layer | Clip play mode → *Play once & clear* |
 | Start an animation from the top each time a clip fires | On a clip's parameter driven by Timeline or BPM, tick *restart* |
+| Use an FFGL mixer as a transition | The layer's transition style list (and a clip's, under *Own transition*) shows the mixers in `plugins/` under *FFGL mixers*. The mixer gets the outgoing and incoming clips; its parameter named like *progress*, *transition*, *mix*, *fade*, *balance* or *amount* (else its first) runs from 0 to 1 over the transition time, and the others stay at their defaults. REST: `PUT /layers/{n}` with `{"transitionPlugin":"C:/.../mixer.dll"}` (or `null`); for a clip, `PUT /layers/{n}/clips/{m}/transport` with `{"transition":{"seconds":1,"plugin":"C:/.../mixer.dll"}}`. |
 | Blend a layer with an FFGL mixer | The layer's blend list shows the mixer plugins found in `plugins/` under *FFGL mixers*. The mixer gets the layers below and this layer; the layer's opacity fades its result in. Its parameters appear in the layer's properties and at `layers/N/blend/<name>` (OSC, MIDI learn, REST). Over REST: `PUT /layers/{n}` with `{"blendPlugin":"C:/.../mixer.dll"}` (or `null`). |
 | Send one group of layers to its own output | *Output setup* → a slice → *Source* → *Group: …*. That slice shows only the group's layers, blended together on their own (with their opacities and the group's), for example the band's backdrop on one projector and the full mix on another. |
 | Shape a value with a formula | On any parameter: *Add modifier* → *Expression*, then type a formula of `x` (the value so far, 0..1), `t`, `beat`, `bpm`, `bass`, `lowmid`, `mid`, `high`, `level`, for example `x * (0.5 + 0.5 * sin(beat * pi))` or `bass > 0.6 ? 1 : x`. Hover the field for the full list. A mistake is shown in red and the value passes through. |
@@ -197,11 +198,11 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 
 | Action | How |
 |---|---|
-| Select what to edit | Click a clip, a layer name, the preview, or *Composition* |
+| Select what to edit | Click a clip, a layer name, the output view, or *Composition* |
 | Add clips | Drag from the library or from Explorer onto a cell |
 | Move or swap clips | Drag a cell onto another cell |
 | Remove a clip | Right-click → *Remove clip* |
-| Add an effect | Drag an [FX] item onto a clip, a layer panel, or the preview. Or use *+ Add effect* in Properties. |
+| Add an effect | Drag an item from *Effects* onto a clip, a layer panel, or the output view. Or use *+ Add effect* in Properties. |
 | Edit effects | Checkbox to enable or bypass. ▲▼ to reorder. **X** to remove. *Mix* sets dry/wet. |
 | Modulate a parameter | In Properties, set its source to **Timeline**, **BPM**, or **Audio**. Then pick the shape and period, or the band, gain, and threshold, and the from/to range. |
 | Undo / redo edits | Ctrl+Z / Ctrl+Y. Undo doesn't touch play state or tempo. |
@@ -215,6 +216,7 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 | `--no-audio` / `--fake-audio` | No audio input / a synthetic kick drum on every beat |
 | `--bpm N` | Starting tempo |
 | `--output-monitor N` / `--fullscreen` | Pick the output monitor, or start fullscreen |
+| `--preview FILE` | Show a video or generator file in the preview at start |
 | `--trigger-column N` | Trigger column N (1-based) at startup |
 | `--osc-in PORT` / `--osc-out HOST:PORT` / `--no-osc` | OSC settings |
 | `--midi-in NAME` / `--midi-out NAME` | Open MIDI ports whose names contain NAME |
