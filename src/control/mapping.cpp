@@ -1,5 +1,6 @@
 #include "control/mapping.h"
 
+#include <algorithm>
 #include <fstream>
 
 #include <nlohmann/json.hpp>
@@ -49,6 +50,34 @@ constexpr ActionKind kActions[] = {ActionKind::Param,     ActionKind::TriggerCli
 
 }  // namespace
 
+const char* ccModeName(CcMode m) {
+  switch (m) {
+    case CcMode::RelativeTwos: return "relative-2s";
+    case CcMode::RelativeOffset: return "relative-offset";
+    case CcMode::RelativeSigned: return "relative-signed";
+    default: return "absolute";
+  }
+}
+
+const char* ccModeLabel(CcMode m) {
+  switch (m) {
+    case CcMode::RelativeTwos: return "Relative (2's complement)";
+    case CcMode::RelativeOffset: return "Relative (64 = centre)";
+    case CcMode::RelativeSigned: return "Relative (sign bit)";
+    default: return "Absolute";
+  }
+}
+
+int relativeTicks(CcMode m, int v) {
+  v &= 0x7F;
+  switch (m) {
+    case CcMode::RelativeTwos: return v < 64 ? v : v - 128;
+    case CcMode::RelativeOffset: return v - 64;
+    case CcMode::RelativeSigned: return v < 64 ? v : -(v - 64);
+    default: return 0;
+  }
+}
+
 void MappingSet::bind(const Binding& in, const Action& action) {
   for (auto& m : mappings)
     if (m.in == in) { m.action = action; return; }
@@ -95,6 +124,7 @@ bool saveMappings(const MappingSet& set, const std::filesystem::path& file, std:
   j["mappings"] = json::array();
   for (auto& m : set.mappings) {
     json in = {{"kind", inputName(m.in.kind)}, {"channel", m.in.channel}, {"number", m.in.number}};
+    if (m.ccMode != CcMode::Absolute) { in["ccMode"] = ccModeName(m.ccMode); in["step"] = m.step; }
     if (!m.in.address.empty()) in["address"] = m.in.address;
     json act = {{"kind", actionName(m.action.kind)}, {"layer", m.action.layer}, {"column", m.action.column}};
     if (!m.action.param.empty()) act["param"] = m.action.param;
@@ -131,6 +161,10 @@ bool loadMappings(MappingSet& set, const std::filesystem::path& file, std::strin
       map.in.channel = in.value("channel", -1);
       map.in.number = in.value("number", 0);
       map.in.address = in.value("address", "");
+      const std::string mode = in.value("ccMode", "absolute");
+      for (int k = 0; k < static_cast<int>(CcMode::Count); ++k)
+        if (mode == ccModeName(static_cast<CcMode>(k))) map.ccMode = static_cast<CcMode>(k);
+      map.step = std::clamp(in.value("step", map.step), 1e-4f, 1.f);
       map.action.layer = act.value("layer", -1);
       map.action.column = act.value("column", -1);
       map.action.param = act.value("param", "");

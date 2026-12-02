@@ -1427,6 +1427,29 @@ void ControlPanel::drawControl(const Engine& engine, ControlState& cs, std::vect
       if (name && *name) in = std::string("Key ") + name;
     }
     ImGui::Text("%-14s -> %s", in.c_str(), control::describe(maps[i].action).c_str());
+    if (maps[i].in.kind == control::InputKind::MidiCC) {
+      // Knobs and faders send a position; endless encoders send ticks in one of three encodings.
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(190);
+      if (ImGui::BeginCombo("##ccmode", control::ccModeLabel(maps[i].ccMode))) {
+        for (int k = 0; k < static_cast<int>(control::CcMode::Count); ++k) {
+          const auto mode = static_cast<control::CcMode>(k);
+          if (ImGui::Selectable(control::ccModeLabel(mode), mode == maps[i].ccMode)) { maps[i].ccMode = mode; r.touch(); }
+        }
+        ImGui::EndCombo();
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Absolute for knobs and faders. For endless encoders pick the relative encoding your\n"
+                          "controller sends (watch 'Last input': turning right gives 1 for 2's complement and sign bit,\n"
+                          "65 for 64 = centre).");
+      if (maps[i].ccMode != control::CcMode::Absolute) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(90);
+        int ticks = static_cast<int>(std::lround(1.f / maps[i].step));
+        if (ImGui::DragInt("##ticks", &ticks, 1.f, 8, 2048, "%d ticks")) { maps[i].step = 1.f / static_cast<float>(std::max(1, ticks)); r.touch(); }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ticks for the full range");
+      }
+    }
     ImGui::PopID();
   }
   if (removeAt >= 0) { r.mappings().remove(static_cast<size_t>(removeAt)); r.touch(); }

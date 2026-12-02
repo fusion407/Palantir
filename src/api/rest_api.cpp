@@ -685,6 +685,36 @@ HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx) {
   return notFound("no route for " + m + " " + req.path);
 }
 
+std::string handleWebSocketRequest(const std::string& text, ApiContext& ctx) {
+  json reply = {{"type", "response"}};
+  try {
+    const json m = json::parse(text);
+    if (!m.is_object()) throw std::runtime_error("expected an object");
+    if (m.contains("id")) reply["id"] = m["id"];
+    HttpRequest r;
+    r.method = m.value("method", std::string("GET"));
+    std::string path = m.value("path", std::string());
+    if (path.rfind(kPrefix, 0) != 0) path = kPrefix + (path.rfind('/', 0) == 0 ? path.substr(1) : path);
+    const size_t q = path.find('?');
+    r.path = path.substr(0, q);
+    if (q != std::string::npos) r.query = path.substr(q + 1);
+    if (m.contains("body") && !m["body"].is_null()) r.body = m["body"].is_string() ? m["body"].get<std::string>() : m["body"].dump();
+    const HttpResponse res = handleRequest(r, ctx);
+    reply["status"] = res.status;
+    if (res.contentType == "application/json") {
+      const json body = json::parse(res.body, nullptr, false);
+      reply["body"] = body.is_discarded() ? json(res.body) : body;
+    } else {
+      reply["body"] = nullptr;  // images are fetched over HTTP
+      reply["contentType"] = res.contentType;
+    }
+  } catch (const std::exception& e) {
+    reply["status"] = 400;
+    reply["body"] = {{"error", std::string("bad WebSocket request: ") + e.what()}};
+  }
+  return reply.dump();
+}
+
 std::string openApiJson() {
   struct Route { const char* method; const char* path; const char* summary; const char* body; };
   static const Route routes[] = {
@@ -751,7 +781,10 @@ std::string openApiJson() {
   json doc = {{"openapi", "3.1.0"},
               {"info", {{"title", "Palantir REST API"}, {"version", "1.0.0"},
                         {"description", "Control Palantir over HTTP. Indices are 1-based. Parameter paths come from GET /params. "
-                                        "A WebSocket at /api/v1/ws pushes {\"type\":\"state\",...} on every change and {\"type\":\"beat\",...} on every beat."}}},
+                                        "A WebSocket at /api/v1/ws pushes {\"type\":\"state\",...} on every change and {\"type\":\"beat\",...} on every beat. "
+                                        "It also takes requests: send {\"id\":1,\"method\":\"PUT\",\"path\":\"layers/1\",\"body\":{...}} and get "
+                                        "{\"type\":\"response\",\"id\":1,\"status\":200,\"body\":...} back. "
+                                        "If Palantir was started with an access token, send it as 'Authorization: Bearer <token>' or ?token=<token>."}}},
               {"servers", json::array({{{"url", "/api/v1"}}})},
               {"paths", paths}};
   return doc.dump(2);

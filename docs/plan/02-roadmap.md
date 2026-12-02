@@ -66,8 +66,8 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - ~~Clip-level transition override and transition blend modes~~ (M21).
   - ~~"Once & clear" play mode~~ (M21).
   - MIDI clock in.
-  - Relative / endless encoders.
-  - OSC query (OSCQuery) for discovery.
+  - ~~Relative / endless encoders~~ (M22).
+  - ~~OSC query (OSCQuery) for discovery~~ (M22).
 
 ## M4 — Interop and persistence (2–3 wks) · §10, §11, §4 — 🟡 done 2026-12-01 except NDI
 - ✅ Compositions (`core/serialize`):
@@ -116,8 +116,8 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - The web remote in a browser, desktop and phone width: tapping a column triggered it.
 - ⏳ Follow-ups:
   - The MCP tools are hand-written next to the OpenAPI route table rather than generated from it.
-  - No authentication: only expose the API beyond localhost on a trusted network.
-  - The WebSocket is push-only.
+  - ~~No authentication~~ (M22: access token).
+  - ~~The WebSocket is push-only~~ (M22: it takes requests).
 
 ## M6 — Advanced output (4–6 wks) · §9 — ✅ done 2026-12-01 (masks added in M7d, the rest of the gaps in M13)
 - ✅ Model (`core/output`):
@@ -397,6 +397,16 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - Once & clear on a 3.0 s Hap movie: the layer cleared 3.08 s after the trigger.
   - Restart with clip, a 60 s colour ramp: 6.1 s along on the global clock, 1.4 s along on the clip's clock (fired about 1.5 s before the capture).
 - Not done: the UI controls were not checked in a capture; the dip and wipe captures checked one point of the transition, not the whole curve.
+
+### M22 — Control and API extras — ✅ done 2026-12-01
+- ✅ **Endless encoders:** a MIDI CC mapping can be read as absolute (knobs, faders) or as one of the three relative encodings (2's complement, 64 = centre, sign bit), chosen per mapping in the Control tab, with the number of ticks for the full range. Several ticks arriving in one frame all count; if the value is changed elsewhere, the encoder continues from there. On *next / previous column*, turning right goes forward. Relearning a control keeps its encoding.
+- ✅ **API access token:** `--api-token TOKEN` (or `PALANTIR_API_TOKEN`). Everything under `/api/` (including the WebSocket) then needs `Authorization: Bearer TOKEN` or `?token=TOKEN`; the token is compared in constant time. The web remote page loads without it and takes it from its own address (`/?token=…`). `palantir_mcp` takes `--token` or the same variable. A warning is printed when the API is open to the network without a token.
+- ✅ **Two-way WebSocket:** a client can send `{"id":1,"method":"PUT","path":"layers/1/…","body":{…}}` and gets `{"type":"response","id":1,"status":200,"body":…}` back, on the same socket that pushes state and beats.
+- ✅ **OSCQuery:** the `/palantir/...` OSC address space is served as an OSCQuery tree on TCP (same port number as OSC in, 7000 by default), with type, access, value, range and description per address, single attributes (`?VALUE`) and `?HOST_INFO`. It is advertised over DNS-SD as `Palantir._oscjson._tcp` and `Palantir._osc._udp` (Windows' own DnsServiceRegister, Windows 10 1809+).
+- ✅ Verified:
+  - 130 unit tests: the three relative encodings, several ticks in one frame, continuing after an outside change, clamping, encoder next/previous, relearn keeping the mode, saving; the token check (header, query, wrong, prefix of the token, static pages); WebSocket requests (PUT, GET, trigger, 404, bad JSON); the OSCQuery tree, attributes, HOST_INFO and errors.
+  - Against the running app with a token: 401 without it or with a wrong one, 200 with the header or `?token=`, the web remote page 200; the WebSocket refused without the token and answering requests with it (a master change read back as 0.4); `palantir_mcp --token` reading the state, and a clear message without it; OSCQuery HOST_INFO, a single VALUE and the tree over HTTP; both DNS-SD names answered a multicast mDNS query.
+- Not done: no hardware encoder to try (the encodings follow the common controller conventions); the web remote with a token and the encoder controls in the Control tab were not checked in a browser or capture; OSCQuery LISTEN (pushing value changes over its WebSocket) is not offered, as OSC feedback already sends them.
 
 ### Still open
 | Item | Status |

@@ -1,6 +1,6 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M21**: clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter), MIDI / OSC / keyboard control, composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with sound, a REST / WebSocket API with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
+A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M22**: clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter), MIDI / OSC / keyboard control (endless encoders, OSCQuery discovery), composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with sound, a REST / WebSocket API (with an optional access token) with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, and AI depth and segmentation nodes. See [docs/README.md](docs/README.md) for the research and the plan.
 
 ## Build (Windows, Visual Studio 2026 / MSVC)
 
@@ -17,7 +17,7 @@ Build targets:
 |---|---|
 | `palantir` | The app |
 | `hapgen` | Generates Hap test clips |
-| `palantir_tests` | 125 unit tests |
+| `palantir_tests` | 130 unit tests |
 | `palantir_mcp` | MCP server (stdio) so AI assistants can control a running Palantir |
 | `palantir_test_invert` | A tiny FFGL test plugin, built into `plugins/` |
 
@@ -97,6 +97,7 @@ The demo grid shows off modulation:
 | Task | How |
 |---|---|
 | Connect a controller | **Control** tab → pick the MIDI *In* and *Out* ports. *Out* lights the pads and echoes fader positions. |
+| Use endless encoders | After learning a CC, set its mode in the mapping list: *Relative (2's complement)*, *(64 = centre)* or *(sign bit)*, whichever your controller sends, and how many ticks cover the full range. |
 | Map anything | Press **LEARN** in the toolbar, click a target, then press or move a control. Targets: a clip, a column header, a layer **X**, *TAP*, *Resync*, *Clear All*, *< Col* / *Col >*, or the **L** next to any parameter. Keys can be learned too. |
 | Start from a template | *8x8 grid template* gives an APC mini-style layout (see below). Change any of it with Learn. |
 | Pad LED colours | The four numbers in the Control tab: velocities for playing, pending (blinks), loaded, and empty |
@@ -113,7 +114,7 @@ The 8x8 grid template maps:
 | CC 56 | Master |
 | Note 98 | Tap tempo |
 
-**OSC.** By default Palantir listens on UDP port **7000** and sends feedback to **127.0.0.1:7001**. You can change both in the Control tab. Parameter values are normalized to 0–1.
+**OSC.** By default Palantir listens on UDP port **7000** and sends feedback to **127.0.0.1:7001**. You can change both in the Control tab. Parameter values are normalized to 0–1. OSCQuery apps (TouchOSC, Chataigne, …) find the address space on their own: it is served on TCP port 7000 and advertised on the network as "Palantir".
 
 | Address | Effect |
 |---|---|
@@ -151,10 +152,10 @@ Palantir serves an API and a web remote on **http://127.0.0.1:8080/**. The Contr
 
 | Use | How |
 |---|---|
-| Phone or tablet remote | Start with `--http-host 0.0.0.0`, then open `http://<this PC's IP>:8080/` on the phone. You get the beat bar, tap tempo, the clip grid with thumbnails, layer faders, master, and an output preview. **The API has no password, so only do this on a network you trust.** |
+| Phone or tablet remote | Start with `--http-host 0.0.0.0`, then open `http://<this PC's IP>:8080/` on the phone. You get the beat bar, tap tempo, the clip grid with thumbnails, layer faders, master, and an output preview. Add `--api-token SOMETHING-LONG` and open `http://<this PC's IP>:8080/?token=SOMETHING-LONG` instead; without a token anyone on the network can control Palantir. |
 | Scripts and other apps | REST under `/api/v1/`. The contract is at `/api/v1/openapi.json`. Example: `curl -X POST http://127.0.0.1:8080/api/v1/columns/2/trigger` |
-| Live updates | WebSocket `ws://127.0.0.1:8080/api/v1/ws`. It sends `{"type":"state",...}` on every change and `{"type":"beat",...}` on every beat. |
-| AI assistants (MCP) | Add `palantir_mcp.exe` as a stdio MCP server (`--port 8080` if you changed it). It offers 20 tools, such as `get_state`, `trigger_clip`, `modulate_param`, `add_effect`, and `get_snapshot`. |
+| Live updates | WebSocket `ws://127.0.0.1:8080/api/v1/ws`. It sends `{"type":"state",...}` on every change and `{"type":"beat",...}` on every beat. Send `{"id":1,"method":"PUT","path":"params/composition/master","body":{"value":0.5}}` on it to make a request; the answer comes back as `{"type":"response","id":1,"status":200,"body":...}`. |
+| AI assistants (MCP) | Add `palantir_mcp.exe` as a stdio MCP server (`--port 8080` if you changed it, `--token` or `PALANTIR_API_TOKEN` if the API has one). It offers 20 tools, such as `get_state`, `trigger_clip`, `modulate_param`, `add_effect`, and `get_snapshot`. |
 
 ### Advanced output: projectors, warping, LEDs
 
@@ -216,6 +217,7 @@ In the editor: right-click the canvas to add a node, drag from a pin to connect,
 | `--edit-graph FILE.pgraph` | Open a node graph in the editor at startup (`--graph-zoom F` sets the canvas zoom) |
 | `--record out.mov` / `--spout-out` | Start recording / Spout output at startup |
 | `--http-port N` / `--http-host ADDR` / `--no-http` | API server settings |
+| `--api-token TOKEN` | Require this token for the API (also `PALANTIR_API_TOKEN`) |
 | `--output-preset blend3` / `--output-editor` / `--capture-screens PREFIX` | Test helpers for advanced output |
 | `--fake-ltc HH:MM:SS:FF` | Test helper: decode a synthesized LTC signal starting at that time |
 | `--ltc-channel N` | Read LTC from audio input channel N (1-based; default: all channels mixed) |

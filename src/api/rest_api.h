@@ -41,6 +41,9 @@ struct ApiContext {
 };
 
 HttpResponse handleRequest(const HttpRequest& req, ApiContext& ctx);
+// A request sent over the WebSocket: {"id":1,"method":"PUT","path":"layers/1","body":{...}}
+// (path relative to /api/v1/ or absolute). Returns {"type":"response","id":1,"status":200,"body":...}.
+std::string handleWebSocketRequest(const std::string& text, ApiContext& ctx);
 
 // Full composition state (also pushed over the WebSocket).
 std::string stateJson(const core::Engine& engine, const std::string& currentFile);

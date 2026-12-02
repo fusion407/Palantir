@@ -1,11 +1,12 @@
 // palantir-mcp — Model Context Protocol server (stdio, JSON-RPC 2.0) that lets
 // AI assistants control a running Palantir through its REST API.
 //
-//   palantir-mcp [--port 8080] [--host 127.0.0.1]
+//   palantir-mcp [--port 8080] [--host 127.0.0.1] [--token TOKEN]   (or set PALANTIR_API_TOKEN)
 //
 // Register it in an MCP client as a stdio server whose command is this exe.
 // Every tool maps to one or two REST calls; see src/api/rest_api.cpp.
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -33,6 +34,7 @@ namespace {
 
 std::string g_host = "127.0.0.1";
 int g_port = 8080;
+std::string g_token;  // --token, or PALANTIR_API_TOKEN
 
 struct HttpResult {
   int status = 0;
@@ -54,6 +56,7 @@ HttpResult http(const std::string& method, const std::string& path, const std::s
     return r;
   }
   std::string req = method + " " + path + " HTTP/1.1\r\nHost: " + g_host + "\r\nConnection: close\r\n";
+  if (!g_token.empty()) req += "Authorization: Bearer " + g_token + "\r\n";
   if (!body.empty()) req += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
   req += "\r\n" + body;
   ::send(s, req.data(), static_cast<int>(req.size()), 0);
@@ -166,7 +169,10 @@ int main(int argc, char** argv) {
     const std::string s = argv[k];
     if (s == "--port" && k + 1 < argc) g_port = std::atoi(argv[++k]);
     else if (s == "--host" && k + 1 < argc) g_host = argv[++k];
+    else if (s == "--token" && k + 1 < argc) g_token = argv[++k];
   }
+  if (g_token.empty())
+    if (const char* env = std::getenv("PALANTIR_API_TOKEN")) g_token = env;
 #ifdef _WIN32
   WSADATA wsa;
   WSAStartup(MAKEWORD(2, 2), &wsa);

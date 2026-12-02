@@ -50,6 +50,7 @@ const char* reason(int status) {
     case 201: return "Created";
     case 204: return "No Content";
     case 400: return "Bad Request";
+    case 401: return "Unauthorized";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     case 409: return "Conflict";
@@ -209,8 +210,29 @@ size_t HttpServer::webSocketClients() const {
   return static_cast<size_t>(std::count_if(conns_.begin(), conns_.end(), [](const Conn& c) { return c.ws && !c.closing; }));
 }
 
-std::vector<std::string> HttpServer::takeWebSocketMessages() {
-  std::vector<std::string> out;
+// Compares without stopping at the first difference, so timing says nothing about the token.
+static bool sameSecret(const std::string& a, const std::string& b) {
+  unsigned char diff = static_cast<unsigned char>(a.size() != b.size());
+  for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ (i < b.size() ? b[i] : 0));
+  return diff == 0;
+}
+
+bool HttpServer::authorized(const HttpRequest& req) const {
+  if (token_.empty() || req.path.rfind("/api/", 0) != 0) return true;
+  if (auto it = req.headers.find("authorization"); it != req.headers.end()) {
+    const std::string& v = it->second;
+    if (v.size() > 7 && lower(v.substr(0, 7)) == "bearer " && sameSecret(v.substr(7), token_)) return true;
+  }
+  return sameSecret(req.queryParam("token"), token_);
+}
+
+void HttpServer::send(uintptr_t client, const std::string& text) {
+  for (auto& c : conns_)
+    if (c.sock == client && c.ws && !c.closing && c.out.size() < (8u << 20)) c.out += frame(0x1, text);
+}
+
+std::vector<WsMessage> HttpServer::takeWebSocketMessages() {
+  std::vector<WsMessage> out;
   out.swap(wsMessages_);
   return out;
 }
@@ -275,6 +297,14 @@ void HttpServer::handleHttp(Conn& c, const Handler& handler, const std::string& 
   req.body = c.in.substr(headerEnd + 4, length);
   c.in.erase(0, headerEnd + 4 + length);
 
+  if (req.method != "OPTIONS" && !authorized(req)) {
+    const std::string body = R"({"error":"this Palantir needs an access token: send 'Authorization: Bearer <token>' or add ?token=<token>"})";
+    c.out += "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+             "\r\nWWW-Authenticate: Bearer\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + body;
+    c.closing = true;
+    return;
+  }
+
   // WebSocket upgrade.
   auto upgrade = req.headers.find("upgrade");
   if (req.path == wsPath && upgrade != req.headers.end() && lower(upgrade->second) == "websocket") {
@@ -298,7 +328,7 @@ void HttpServer::handleHttp(Conn& c, const Handler& handler, const std::string& 
   std::string out = "HTTP/1.1 " + std::to_string(res.status) + " " + reason(res.status) + "\r\n";
   out += "Content-Type: " + res.contentType + "\r\nContent-Length: " + std::to_string(res.body.size()) + "\r\n";
   out += "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n";
-  out += "Access-Control-Allow-Headers: Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n";
+  out += "Access-Control-Allow-Headers: Content-Type, Authorization\r\nCache-Control: no-store\r\nConnection: close\r\n";
   for (auto& [k, v] : res.headers) out += k + ": " + v + "\r\n";
   out += "\r\n" + res.body;
   c.out += out;
@@ -329,7 +359,7 @@ void HttpServer::handleWebSocket(Conn& c) {
     if (masked)
       for (size_t i = 0; i < payload.size(); ++i) payload[i] ^= c.in[pos + (i % 4)];
     c.in.erase(0, need);
-    if (opcode == 0x1) wsMessages_.push_back(std::move(payload));
+    if (opcode == 0x1) wsMessages_.push_back({c.sock, std::move(payload)});
     else if (opcode == 0x8) { c.out += frame(0x8, ""); c.closing = true; return; }
     else if (opcode == 0x9) c.out += frame(0xA, payload);  // ping -> pong
   }

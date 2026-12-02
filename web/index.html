@@ -103,8 +103,11 @@
   </footer>
 
 <script>
+// Access token: open the remote as http://host:8080/?token=... when Palantir was started with one.
+const token = new URLSearchParams(location.search).get("token") || "";
+const withToken = url => token ? url + (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token) : url;
 const api = (path, method = "GET", body) =>
-  fetch("/api/v1/" + path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined })
+  fetch("/api/v1/" + path, { method, headers: Object.assign(body ? { "Content-Type": "application/json" } : {}, token ? { "Authorization": "Bearer " + token } : {}), body: body ? JSON.stringify(body) : undefined })
     .then(r => r.ok ? r.json().catch(() => ({})) : Promise.reject(r.status));
 const $ = id => document.getElementById(id);
 let state = null, lastColumn = null, ws = null, dragging = false;
@@ -135,7 +138,7 @@ function render(s) {
       <button data-clear="${l.index}">Stop</button></th>`;
     for (const c of l.clips) {
       if (!c) { row += `<td><button class="tile empty" data-stop="${l.index}" aria-label="Empty cell, stops ${esc(l.name)}"></button></td>`; continue; }
-      const thumb = `/api/v1/layers/${l.index}/clips/${c.index}/thumbnail.png?v=${c.id}`;
+      const thumb = withToken(`/api/v1/layers/${l.index}/clips/${c.index}/thumbnail.png?v=${c.id}`);
       row += `<td><button class="tile ${c.active ? "live" : ""}" data-layer="${l.index}" data-clip="${c.index}"
         style="background-image:url('${thumb}')" aria-pressed="${c.active}"><span>${esc(c.name)}</span></button></td>`;
     }
@@ -173,11 +176,11 @@ $("togglePreview").onclick = e => {
   const img = $("preview"), on = img.hidden;
   img.hidden = !on; e.target.setAttribute("aria-pressed", on); e.target.textContent = on ? "Hide output" : "Show output";
   clearInterval(previewTimer);
-  if (on) { const load = () => { img.src = "/api/v1/output.jpg?width=640&t=" + Date.now(); }; load(); previewTimer = setInterval(load, 500); }
+  if (on) { const load = () => { img.src = withToken("/api/v1/output.jpg?width=640&t=" + Date.now()); }; load(); previewTimer = setInterval(load, 500); }
 };
 
 function connect() {
-  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/v1/ws");
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + withToken("/api/v1/ws"));
   ws.onopen = () => setStatus("Live");
   ws.onmessage = m => {
     const msg = JSON.parse(m.data);
@@ -187,7 +190,9 @@ function connect() {
   ws.onclose = () => { setStatus("Reconnecting… is Palantir running?", true); setTimeout(connect, 1500); };
 }
 
-api("composition").then(render).catch(() => setStatus("Palantir isn't answering. Check the address and that the API is on.", true));
+api("composition").then(render).catch(status => setStatus(status === 401
+  ? "This Palantir needs an access token. Open this page as /?token=YOUR-TOKEN."
+  : "Palantir isn't answering. Check the address and that the API is on.", true));
 connect();
 </script>
 </body>

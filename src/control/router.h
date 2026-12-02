@@ -73,6 +73,10 @@ class Router {
   bool changed_ = false;
   std::map<uint32_t, uint8_t> sentMidi_;      // (status<<8 | data1) -> data2
   std::map<std::string, float> sentOsc_;
+  // Relative encoders: several ticks can arrive before the commands are applied, so the
+  // last target is kept per param and continued from while the param still has the value
+  // it had then (param id -> {value seen, target}).
+  std::map<uint64_t, std::pair<float, float>> relative_;
 };
 
 }  // namespace palantir::control

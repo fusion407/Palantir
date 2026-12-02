@@ -65,7 +65,15 @@ bool Router::handle(const Event& e, const Engine& engine, std::vector<Command>& 
     Binding b{e.kind, -1, e.number, {}};
     if (e.kind == InputKind::MidiNote || e.kind == InputKind::MidiCC) b.channel = e.channel;
     if (e.kind == InputKind::Osc) { b.address = e.address; b.number = 0; }
+    // Relearning a control keeps how its CC is read (an encoder stays an encoder).
+    const Mapping* before = nullptr;
+    for (const auto& m : set_.mappings)
+      if (matches(m.in, e)) { before = &m; break; }
+    const CcMode mode = before ? before->ccMode : CcMode::Absolute;
+    const float step = before ? before->step : Mapping{}.step;
     set_.bind(b, *learnTarget_);
+    for (auto& m : set_.mappings)
+      if (m.in == b) { m.ccMode = mode; m.step = step; }
     lastLearned_ = describe(b) + "  ->  " + describe(*learnTarget_);
     learnTarget_.reset();
     changed_ = true;
@@ -85,6 +93,27 @@ bool Router::fire(const Mapping& m, const Event& e, const Engine& engine, std::v
   const bool press = e.value > 0.f;
   const bool momentary = e.kind == InputKind::MidiNote || e.kind == InputKind::Key;
   const Action& a = m.action;
+
+  // Endless encoder: the value is a number of ticks, not a position.
+  if (e.kind == InputKind::MidiCC && m.ccMode != CcMode::Absolute) {
+    const int ticks = relativeTicks(m.ccMode, static_cast<int>(std::lround(e.value * 127.f)));
+    if (ticks == 0) return true;
+    if (a.kind == ActionKind::NextColumn || a.kind == ActionKind::PrevColumn) {  // turn right = next
+      const bool next = (ticks > 0) == (a.kind == ActionKind::NextColumn);
+      out.push_back(next ? Command{cmd::NextColumn{}} : Command{cmd::PrevColumn{}});
+      return true;
+    }
+    if (a.kind != ActionKind::Param) return true;  // triggers ignore encoders
+    const Param* p = resolveParam(comp, a.param);
+    if (!p) return false;
+    float from = normalize(*p, p->value[0]);
+    if (auto it = relative_.find(p->id); it != relative_.end() && it->second.first == p->value[0]) from = it->second.second;
+    const float to = std::clamp(from + static_cast<float>(ticks) * m.step, 0.f, 1.f);
+    relative_[p->id] = {p->value[0], to};
+    if (p->type == ParamType::Bool) setNormalized(*p, ticks > 0 ? 1.f : 0.f, out);
+    else setNormalized(*p, to, out);
+    return true;
+  }
 
   if (a.kind == ActionKind::Param) {
     const Param* p = resolveParam(comp, a.param);

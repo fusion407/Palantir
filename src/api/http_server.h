@@ -29,6 +29,12 @@ struct HttpResponse {
   static HttpResponse error(int status, const std::string& message);
 };
 
+// A text message from one WebSocket client; reply with HttpServer::send(client, ...).
+struct WsMessage {
+  uintptr_t client;
+  std::string text;
+};
+
 class HttpServer {
  public:
   using Handler = std::function<HttpResponse(const HttpRequest&)>;
@@ -47,7 +53,15 @@ class HttpServer {
   void broadcast(const std::string& text);
   size_t webSocketClients() const;
   // Text messages received from WebSocket clients (drained by the caller).
-  std::vector<std::string> takeWebSocketMessages();
+  std::vector<WsMessage> takeWebSocketMessages();
+  // Sends a text frame to one WebSocket client (ignored if it has gone).
+  void send(uintptr_t client, const std::string& text);
+
+  // Access token: when set, requests under /api/ (including the WebSocket) need
+  // "Authorization: Bearer <token>" or "?token=<token>"; others get 401.
+  // Static files (the web remote page) are served without it.
+  void setAccessToken(std::string token) { token_ = std::move(token); }
+  bool authorized(const HttpRequest& req) const;
 
  private:
   static constexpr uintptr_t kInvalid = ~uintptr_t(0);
@@ -62,7 +76,8 @@ class HttpServer {
 
   uintptr_t listen_ = kInvalid;
   std::vector<Conn> conns_;
-  std::vector<std::string> wsMessages_;
+  std::vector<WsMessage> wsMessages_;
+  std::string token_;
 };
 
 // Utilities (exposed for tests).

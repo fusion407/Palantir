@@ -4,7 +4,7 @@
 //            [--bpm N] [--output-monitor N] [--fullscreen] [--trigger-column N]
 //            [--frames N] [--capture out.ppm] [--capture-ui ui.ppm]
 //            [--capture-screens PREFIX] [--output-preset blend3]
-//            [--record out.mov] [--spout-out] [--ndi-out] [--ndi-name NAME] [--http-port 8080] [--http-host 127.0.0.1] [--no-http]
+//            [--record out.mov] [--spout-out] [--ndi-out] [--ndi-name NAME] [--http-port 8080] [--http-host 127.0.0.1] [--no-http] [--api-token TOKEN]
 //            [--fake-ltc HH:MM:SS:FF] [--ltc-channel N] [--audio-device NAME] [--link] [--artnet-discover]
 //            [--osc-in PORT] [--osc-out HOST:PORT] [--no-osc] [--midi-in NAME] [--midi-out NAME]
 //
@@ -40,6 +40,7 @@
 #include "control/dmx.h"
 #include "control/midi_io.h"
 #include "control/osc.h"
+#include "control/oscquery.h"
 #include "control/router.h"
 #include "core/engine.h"
 #include "core/ltc.h"
@@ -85,6 +86,7 @@ struct Options {
   int httpPort = 8080;
   std::string httpHost = "127.0.0.1";
   bool noHttp = false;
+  std::string apiToken;  // --api-token, or the PALANTIR_API_TOKEN environment variable
   bool empty = false, noAudio = false, fakeAudio = false;
   double bpm = 0;
   int outputMonitor = -1;  // -1 = last monitor
@@ -155,6 +157,7 @@ Options parseArgs(int argc, char** argv) {
     else if (s == "--http-port") o.httpPort = std::stoi(next());
     else if (s == "--http-host") o.httpHost = next();
     else if (s == "--no-http") o.noHttp = true;
+    else if (s == "--api-token") o.apiToken = next();
     else if (s == "--capture-screens") o.captureScreens = next();
     else if (s == "--output-preset") o.outputPreset = next();
     else if (s == "--output-editor") o.outputEditor = true;
@@ -480,6 +483,23 @@ int main(int argc, char** argv) {
   std::snprintf(cs.oscOutHost, sizeof cs.oscOutHost, "%s", opt.oscOutHost.c_str());
   cs.oscOutPort = opt.oscOutPort;
   applyOsc(osc, cs);
+  // OSCQuery: the OSC address space as JSON on TCP (same port number as OSC in), advertised over DNS-SD.
+  api::HttpServer oscQueryServer;
+  control::DnsSdAdvert oscAdvert;
+  auto applyOscQuery = [&] {
+    oscQueryServer.close();
+    oscAdvert.stop();
+    if (!cs.oscEnabled) return;
+    std::string err;
+    if (!oscQueryServer.listen("0.0.0.0", static_cast<uint16_t>(cs.oscInPort), err)) {
+      cs.oscStatus += "; OSCQuery: " + err;
+      return;
+    }
+    cs.oscStatus += "; OSCQuery on TCP " + std::to_string(cs.oscInPort);
+    if (oscAdvert.start("Palantir", cs.oscInPort, cs.oscInPort, err)) cs.oscStatus += " (advertised)";
+    else std::fprintf(stderr, "[osc] DNS-SD: %s\n", err.c_str());
+  };
+  applyOscQuery();
   std::printf("[midi] %zu input(s), %zu output(s)\n", cs.midiIns.size(), cs.midiOuts.size());
   for (auto& n : cs.midiIns) std::printf("[midi]   in:  %s\n", n.c_str());
   for (auto& n : cs.midiOuts) std::printf("[midi]   out: %s\n", n.c_str());
@@ -545,9 +565,15 @@ int main(int argc, char** argv) {
   api::HttpServer http;
   if (!opt.noHttp) {
     std::string herr;
+    std::string token = opt.apiToken;
+    if (token.empty())
+      if (const char* env = std::getenv("PALANTIR_API_TOKEN")) token = env;
+    http.setAccessToken(token);
     if (http.listen(opt.httpHost, static_cast<uint16_t>(opt.httpPort), herr)) {
-      cs.apiStatus = "API on http://" + opt.httpHost + ":" + std::to_string(opt.httpPort) + "/";
-      std::printf("[api] listening on http://%s:%d/\n", opt.httpHost.c_str(), opt.httpPort);
+      cs.apiStatus = "API on http://" + opt.httpHost + ":" + std::to_string(opt.httpPort) + "/" + (token.empty() ? "" : " (token required)");
+      std::printf("[api] listening on http://%s:%d/%s\n", opt.httpHost.c_str(), opt.httpPort, token.empty() ? "" : " (access token required)");
+      if (token.empty() && opt.httpHost.rfind("127.", 0) != 0 && opt.httpHost != "localhost")
+        std::printf("[api] warning: the API is open to the network without an access token; anyone who can reach this port can control Palantir. Use --api-token.\n");
     } else {
       cs.apiStatus = herr;
       std::fprintf(stderr, "[api] %s\n", herr.c_str());
@@ -709,7 +735,7 @@ int main(int argc, char** argv) {
       router.resetFeedback();
       cs.midiRequested = false;
     }
-    if (cs.oscRequested) { applyOsc(osc, cs); router.resetFeedback(); cs.oscRequested = false; }
+    if (cs.oscRequested) { applyOsc(osc, cs); applyOscQuery(); router.resetFeedback(); cs.oscRequested = false; }
     events.clear();
     midiRealtime.clear();
     midi.poll(events, &midiRealtime);
@@ -826,7 +852,12 @@ int main(int argc, char** argv) {
     // Remote API: handlers apply commands to the engine directly (same thread).
     apiCtx.fps = fps;
     http.poll([&](const api::HttpRequest& r) { return api::handleRequest(r, apiCtx); }, "/api/v1/ws");
-    http.takeWebSocketMessages();  // the socket is push-only for now
+    oscQueryServer.poll([&](const api::HttpRequest& r) {
+      if (r.method != "GET") return api::HttpResponse::error(405, "OSCQuery is read-only; send values over OSC");
+      const auto q = control::oscQuery(engine, r.path, r.query, cs.oscInPort);
+      return api::HttpResponse{q.status, "application/json", q.body, {}};
+    }, "");
+    for (auto& wm : http.takeWebSocketMessages()) http.send(wm.client, api::handleWebSocketRequest(wm.text, apiCtx));
     if (http.webSocketClients() > 0) {
       if (engine.revision() != broadcastRevision && now - lastBroadcast > 0.1) {
         http.broadcast("{\"type\":\"state\",\"revision\":" + std::to_string(engine.revision()) +

@@ -30,9 +30,25 @@ struct Action {
   bool operator==(const Action&) const = default;
 };
 
+// How a CC's value is read. Endless encoders send a change ("ticks") rather than
+// a position, in one of three common encodings.
+enum class CcMode {
+  Absolute,        // 0..127 is the position
+  RelativeTwos,    // two's complement: 1..63 = +1..+63, 127..65 = -1..-63 (Ableton / Arturia "relative 1")
+  RelativeOffset,  // 64 = no change: 65.. = +1.., 63.. = -1.. (binary offset, "relative 2")
+  RelativeSigned,  // sign bit: 1..63 = +1..+63, 65..127 = -1..-63 ("relative 3")
+  Count
+};
+const char* ccModeName(CcMode m);   // "absolute", "relative-2s", ...
+const char* ccModeLabel(CcMode m);  // "Absolute", "Relative (2's complement)", ...
+// Ticks encoded by a relative CC value (0 for Absolute).
+int relativeTicks(CcMode m, int value);
+
 struct Mapping {
   Binding in;
   Action action;
+  CcMode ccMode = CcMode::Absolute;  // MIDI CC only
+  float step = 1.f / 128.f;          // relative: change of the normalized value per tick
 };
 
 // MIDI note velocities sent back to light pads (APC-style controllers use
