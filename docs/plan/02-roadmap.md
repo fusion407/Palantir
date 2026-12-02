@@ -39,7 +39,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - Audio device picker.
   - Ableton Link (M7).
   - Per-clip transport time for Timeline sources (currently global time).
-  - Modulation of Color/Point2D params.
+  - ~~Modulation of Color/Point2D params~~ (M20).
 
 ## M3 — Live control (2–3 wks) · §12, §8 — 🟡 built 2026-11-30; done-when needs hardware
 - ✅ Param paths (`core/paths`): `layers/2/opacity`, `layers/1/clips/3/params/scale`, `composition/effects/1/mix`, …
@@ -371,7 +371,18 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - 118 unit tests: smoothing reaches 1 − 1/e after one time constant, re-evaluation within a frame changes nothing, the envelope's attack and release are exact, LFO swing, curve, steps, invert, order dependence, disabled modifiers, non-0..1 ranges, int rounding, jitter, the engine command with undo, the file round trip and REST.
   - Live: a 60 BPM square wave on layer opacity, sampled every 40 ms over REST. Raw: 0 of 50 samples between 0.05 and 0.95. With Smooth 0.3 s: 45 of 50, gliding 1.00 → 0.83 → 0.72 → 0.63 → 0.52…
   - A UI capture shows the modifier lines on the master (Audio + Envelope, Curve, LFO) and crossfader (Manual + Smooth, Steps; live 0.667).
-- Not done: expression modifiers; modifiers on colour / 2D parameters; drag-to-reorder (move-up buttons instead).
+- Not done: expression modifiers; drag-to-reorder (move-up buttons instead). (Colour / 2D: M20.)
+
+### M20 — Colour and 2D-point modulation — ✅ done 2026-12-01
+- ✅ Colour and 2D parameters (ISF `color` / `point2D` inputs) can be driven by Timeline, BPM or Audio like numbers. The source's 0..1 position blends component-wise from `fromV` to `toV` (colours clamped to 0..1). Modifiers apply to the blend amount, so Smooth glides between the colours and Steps snaps between them. Under manual control the value is used as is.
+- ✅ `Param::animatable()` (numbers, colours, points) is used where colours and points are now allowed; `modulatable()` still means "number".
+- ✅ UI: colour parameters get the source dropdown. While driven, they show a live swatch and numbers, with *from* and *to* colour pickers (points get from/to sliders). Switching from Manual starts at the current value towards a clearly different one (inverted colour, mirrored point).
+- ✅ Saved in compositions; REST phase takes `fromValue` / `toValue` (`[r,g,b,a]` or `[x,y]`), and single-parameter reads return a vector `live`.
+- ✅ Verified:
+  - 120 unit tests: exact blends (a quarter of a red→blue ramp = 0.75 / 0 / 0.25), Steps snapping, Smooth on the blend, manual ignoring modifiers, clamping, 2D blends, REST with a real ISF colour input, and the composition round trip.
+  - Live render: an ISF generator's `color` driven to (0.1, 0.3, 0.9) rendered as (25, 76, 229), i.e. 0.1 / 0.3 / 0.9 × 255 within rounding.
+  - A UI capture shows the colour row (live swatch, from/to, modifier) and a driven point.
+- Not done: blending in HSV (hue rotation) rather than RGB; colours from graph Param nodes (graph params are numbers only).
 
 ### Still open
 | Item | Status |

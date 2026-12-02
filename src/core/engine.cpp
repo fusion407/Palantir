@@ -410,7 +410,7 @@ bool Engine::apply(const Command& command) {
           },
           [&](const cmd::SetModifiers& s) {
             Param* p = findParamMut(s.param);
-            if (!p || !p->modulatable() || s.modifiers.size() > kMaxModifiers || p->modifiers == s.modifiers) return false;
+            if (!p || !p->animatable() || s.modifiers.size() > kMaxModifiers || p->modifiers == s.modifiers) return false;
             pushUndo("mods:" + std::to_string(s.param));  // slider drags merge into one undo step
             findParamMut(s.param)->modifiers = s.modifiers;
             return true;

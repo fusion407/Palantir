@@ -88,11 +88,9 @@ float hashNoise(uint64_t a, uint64_t b) {
   return static_cast<float>(static_cast<double>(x >> 11) / static_cast<double>(1ull << 53)) * 2.f - 1.f;
 }
 
-// Runs the modifier stack on value `v` (param units).
-float applyModifiers(const Param& p, const ModContext& ctx, float v) {
-  const float lo = std::min(p.min, p.max), hi = std::max(p.min, p.max);
-  if (hi <= lo) return v;
-  float u = std::clamp((v - lo) / (hi - lo), 0.f, 1.f);
+// Runs the modifier stack on a normalized value u (0..1).
+float applyModifiersU(const Param& p, const ModContext& ctx, float u) {
+  u = std::clamp(u, 0.f, 1.f);
   for (size_t i = 0; i < p.modifiers.size() && i < kMaxModifiers; ++i) {
     const Modifier& m = p.modifiers[i];
     if (!m.enabled) continue;
@@ -136,13 +134,46 @@ float applyModifiers(const Param& p, const ModContext& ctx, float v) {
     }
     u = std::clamp(u, 0.f, 1.f);
   }
-  return lo + u * (hi - lo);
+  return u;
+}
+
+// Runs the modifier stack on value `v` (param units).
+float applyModifiers(const Param& p, const ModContext& ctx, float v) {
+  const float lo = std::min(p.min, p.max), hi = std::max(p.min, p.max);
+  if (hi <= lo) return v;
+  return lo + applyModifiersU(p, ctx, (v - lo) / (hi - lo)) * (hi - lo);
+}
+
+// The source's 0..1 position (shape of time / beats, or the audio level).
+float phasePosition(const PhaseSource& s, const ModContext& ctx) {
+  switch (s.kind) {
+    case PhaseKind::Timeline: return shapeValue(s.shape, s.seconds > 1e-4f ? ctx.time / s.seconds : 0.0);
+    case PhaseKind::Bpm: return shapeValue(s.shape, s.beats > 1e-4f ? ctx.beats / s.beats : 0.0);
+    case PhaseKind::Audio: {
+      const int b = std::clamp(static_cast<int>(s.band), 0, kAudioBands - 1);
+      const float level = std::clamp(ctx.bands[static_cast<size_t>(b)] * s.gain, 0.f, 1.f);
+      const float th = std::clamp(s.threshold, 0.f, 0.999f);
+      return std::clamp((level - th) / (1.f - th), 0.f, 1.f);
+    }
+    default: return 0.f;
+  }
 }
 
 }  // namespace
 
 void evaluate(const Param& p, const ModContext& ctx, float out[4]) {
   for (int i = 0; i < 4; ++i) out[i] = p.value[i];
+  if (p.isVector()) {
+    // Colour / 2D: the source (and modifiers) give a blend amount between fromV and toV.
+    if (p.phase.kind == PhaseKind::Manual) return;
+    float t = phasePosition(p.phase, ctx);
+    if (!p.modifiers.empty()) t = applyModifiersU(p, ctx, t);
+    const int n = p.type == ParamType::Point2D ? 2 : 4;
+    for (int i = 0; i < n; ++i) out[i] = p.phase.fromV[static_cast<size_t>(i)] + (p.phase.toV[static_cast<size_t>(i)] - p.phase.fromV[static_cast<size_t>(i)]) * t;
+    if (p.type == ParamType::Color)
+      for (int i = 0; i < 4; ++i) out[i] = std::clamp(out[i], 0.f, 1.f);
+    return;
+  }
   if (!p.modulatable()) return;
   if (p.phase.kind == PhaseKind::Manual) {
     if (p.modifiers.empty()) return;
@@ -154,23 +185,7 @@ void evaluate(const Param& p, const ModContext& ctx, float out[4]) {
   }
 
   const PhaseSource& s = p.phase;
-  float t = 0.f;
-  switch (s.kind) {
-    case PhaseKind::Timeline:
-      t = shapeValue(s.shape, s.seconds > 1e-4f ? ctx.time / s.seconds : 0.0);
-      break;
-    case PhaseKind::Bpm:
-      t = shapeValue(s.shape, s.beats > 1e-4f ? ctx.beats / s.beats : 0.0);
-      break;
-    case PhaseKind::Audio: {
-      const int b = std::clamp(static_cast<int>(s.band), 0, kAudioBands - 1);
-      const float level = std::clamp(ctx.bands[static_cast<size_t>(b)] * s.gain, 0.f, 1.f);
-      const float th = std::clamp(s.threshold, 0.f, 0.999f);
-      t = std::clamp((level - th) / (1.f - th), 0.f, 1.f);
-      break;
-    }
-    default: break;
-  }
+  const float t = phasePosition(s, ctx);
   float v = s.from + (s.to - s.from) * t;
   v = std::clamp(v, std::min(p.min, p.max), std::max(p.min, p.max));
   if (!p.modifiers.empty()) v = applyModifiers(p, ctx, v);

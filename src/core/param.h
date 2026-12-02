@@ -38,6 +38,8 @@ struct PhaseSource {
   float gain = 1.f;      // Audio: level multiplier
   float threshold = 0.f; // Audio: levels below this map to `from`
   float from = 0.f, to = 1.f;  // output range (param units)
+  // Colour / 2D params: the source blends from fromV to toV (RGBA, or x, y).
+  std::array<float, 4> fromV{0.f, 0.f, 0.f, 1.f}, toV{1.f, 1.f, 1.f, 1.f};
 };
 
 enum class ModifierKind { Smooth, Envelope, Lfo, Curve, Steps, Invert, Jitter, Count };
@@ -70,6 +72,9 @@ struct Param {
   std::vector<Modifier> modifiers;  // applied in order after the phase source
 
   bool modulatable() const { return type == ParamType::Float || type == ParamType::Int || type == ParamType::Bool; }
+  bool isVector() const { return type == ParamType::Color || type == ParamType::Point2D; }
+  // Can have a source and modifiers: numbers, colours and 2D points.
+  bool animatable() const { return modulatable() || isVector(); }
 };
 
 Param makeFloatParam(uint64_t id, std::string name, std::string label, float value, float min, float max);

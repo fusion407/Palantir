@@ -19,7 +19,8 @@ namespace fs = std::filesystem;
 json phaseToJson(const PhaseSource& p) {
   return {{"kind", static_cast<int>(p.kind)}, {"shape", static_cast<int>(p.shape)}, {"seconds", p.seconds},
           {"beats", p.beats},                 {"band", static_cast<int>(p.band)},   {"gain", p.gain},
-          {"threshold", p.threshold},         {"from", p.from},                     {"to", p.to}};
+          {"threshold", p.threshold},         {"from", p.from},                     {"to", p.to},
+          {"fromV", p.fromV},                 {"toV", p.toV}};
 }
 
 void phaseFromJson(const json& j, PhaseSource& p) {
@@ -32,6 +33,12 @@ void phaseFromJson(const json& j, PhaseSource& p) {
   p.threshold = j.value("threshold", p.threshold);
   p.from = j.value("from", p.from);
   p.to = j.value("to", p.to);
+  auto vec = [&](const char* key, std::array<float, 4>& v) {
+    if (!j.contains(key) || !j[key].is_array()) return;
+    for (size_t i = 0; i < 4 && i < j[key].size(); ++i) v[i] = j[key][i].get<float>();
+  };
+  vec("fromV", p.fromV);
+  vec("toV", p.toV);
 }
 
 json modifiersToJsonImpl(const std::vector<Modifier>& mods) {
@@ -76,7 +83,7 @@ void applyParam(const json& j, Param& p) {
     if (p.modulatable()) p.value[0] = std::clamp(p.value[0], lo, hi);
   }
   if (j.contains("phase")) phaseFromJson(j["phase"], p.phase);
-  if (j.contains("modifiers") && p.modulatable()) p.modifiers = modifiersFromJsonImpl(j["modifiers"]);
+  if (j.contains("modifiers") && p.animatable()) p.modifiers = modifiersFromJsonImpl(j["modifiers"]);
 }
 
 void applyParamsByName(const json& arr, std::vector<Param>& params, std::vector<std::string>& warnings,

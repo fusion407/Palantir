@@ -79,7 +79,8 @@ json phaseJson(const PhaseSource& p) {
           {"seconds", p.seconds},                    {"beats", p.beats},
           {"band", kBands[static_cast<int>(p.band)]}, {"gain", p.gain},
           {"threshold", p.threshold},                 {"from", p.from},
-          {"to", p.to}};
+          {"to", p.to},                               {"fromValue", p.fromV},
+          {"toValue", p.toV}};
 }
 
 json paramJson(const Param& p, const PathIndex& idx) {
@@ -254,7 +255,7 @@ HttpResponse paramRoute(const HttpRequest& req, ApiContext& ctx, std::string pat
   if (mods) {
     if (req.method == "GET") return ok(modifiersToJson(p->modifiers));
     if (req.method != "PUT") return HttpResponse::error(405, "use GET or PUT");
-    if (!p->modulatable()) return bad("only float, int and bool parameters take modifiers");
+    if (!p->animatable()) return bad("this parameter type takes no modifiers");
     const json b = parseBody(req);
     if (!b.is_array()) return bad("body: a list like [{\"kind\":\"Smooth\",\"a\":0.2}]");
     for (auto& m : b) {
@@ -272,7 +273,13 @@ HttpResponse paramRoute(const HttpRequest& req, ApiContext& ctx, std::string pat
   if (req.method == "GET") {
     if (phase) return ok(phaseJson(p->phase));
     json j = paramJson(*p, idx);
-    if (ctx.modContext && p->modulatable()) j["live"] = evaluate1(*p, ctx.modContext());  // after source and modifiers
+    if (ctx.modContext && p->animatable()) {  // after source and modifiers
+      float live[4];
+      evaluate(*p, ctx.modContext(), live);
+      if (p->type == ParamType::Color) j["live"] = {live[0], live[1], live[2], live[3]};
+      else if (p->type == ParamType::Point2D) j["live"] = {live[0], live[1]};
+      else j["live"] = live[0];
+    }
     return ok(j);
   }
   if (req.method != "PUT") return HttpResponse::error(405, "use GET or PUT");
@@ -288,6 +295,12 @@ HttpResponse paramRoute(const HttpRequest& req, ApiContext& ctx, std::string pat
     ph.threshold = b.value("threshold", ph.threshold);
     ph.from = b.value("from", ph.from);
     ph.to = b.value("to", ph.to);
+    // Colour / 2D params blend between two values: [r,g,b,a] or [x,y].
+    for (auto [key, dst] : {std::pair{"fromValue", &ph.fromV}, std::pair{"toValue", &ph.toV}}) {
+      if (!b.contains(key)) continue;
+      if (!b[key].is_array()) return bad(std::string(key) + ": a list like [1,0,0,1]");
+      for (size_t i = 0; i < 4 && i < b[key].size(); ++i) (*dst)[i] = b[key][i].get<float>();
+    }
     if (!ctx.apply(cmd::SetPhase{p->id, ph})) return bad("rejected");
   } else {
     float v[4] = {p->value[0], p->value[1], p->value[2], p->value[3]};
@@ -665,7 +678,7 @@ std::string openApiJson() {
       {"get", "/params/{path}", "One parameter, e.g. /params/layers/1/opacity.", nullptr},
       {"put", "/params/{path}", "Set a parameter by value or normalized 0..1.", R"({"value":0.5} | {"normalized":0.5} | {"value":[1,0,0,1]})"},
       {"put", "/params/{path}/modifiers", "Replace a parameter's modifier stack (applied after its source, in order).", R"([{"kind":"Envelope","a":0.02,"b":0.4},{"kind":"Curve","a":2}])"},
-      {"put", "/params/{path}/phase", "Set what drives a parameter.", R"({"kind":"bpm","shape":"pulse","beats":1,"from":0,"to":1})"},
+      {"put", "/params/{path}/phase", "Set what drives a parameter.", R"({"kind":"bpm","shape":"pulse","beats":1,"from":0,"to":1} | colour/2D: {"kind":"bpm","fromValue":[1,0,0,1],"toValue":[0,0,1,1]})"},
       {"post", "/columns", "Add a column.", nullptr},
       {"post", "/columns/{m}/trigger", "Trigger every clip in column m (respects launch quantize).", nullptr},
       {"post", "/layers", "Add a layer.", nullptr},

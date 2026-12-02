@@ -384,3 +384,106 @@ TEST(modifier_engine_files_and_rest) {
   const auto j = nlohmann::json::parse(api::handleRequest(r, ctx).body);
   CHECK(j["modifiers"].size() == 2 && j["modifiers"][1]["kind"] == "Steps");
 }
+
+// --- M20: colour and 2D modulation ---
+
+namespace {
+Param colourParam() {
+  Param p;
+  p.id = 77;
+  p.name = "tint";
+  p.label = "Tint";
+  p.type = ParamType::Color;
+  p.value[0] = 0.2f; p.value[1] = 0.4f; p.value[2] = 0.6f; p.value[3] = 1.f;
+  p.phase.kind = PhaseKind::Bpm;
+  p.phase.shape = Shape::RampUp;
+  p.phase.beats = 1.f;
+  p.phase.fromV = {1, 0, 0, 1};  // red
+  p.phase.toV = {0, 0, 1, 1};    // blue
+  return p;
+}
+}  // namespace
+
+TEST(colour_and_point_modulation) {
+  Param c = colourParam();
+  CHECK(c.animatable() && c.isVector() && !c.modulatable());
+  float v[4];
+  evaluate(c, at(0, nullptr, 0.25), v);  // a quarter of the ramp
+  CHECK(near(v[0], 0.75) && near(v[1], 0) && near(v[2], 0.25) && near(v[3], 1));
+  // Steps (2 levels) snaps to one colour or the other.
+  c.modifiers = {makeModifier(ModifierKind::Steps)};
+  c.modifiers[0].a = 2;
+  evaluate(c, at(0, nullptr, 0.3), v);
+  CHECK(near(v[0], 1) && near(v[2], 0));
+  evaluate(c, at(0, nullptr, 0.7), v);
+  CHECK(near(v[0], 0) && near(v[2], 1));
+  // Smooth glides the blend amount.
+  ModState st;
+  c.modifiers = {makeModifier(ModifierKind::Smooth)};  // 0.2 s
+  evaluate(c, at(1.0, &st, 0.0), v);                   // starts at red
+  evaluate(c, at(1.2, &st, 0.999), v);                 // the ramp jumped near blue: 63% of the way
+  CHECK(near(v[2], (1.0 - std::exp(-1.0)) * 0.999, 2e-3));
+  // Manual: the value itself; modifiers wait for a source.
+  c.phase.kind = PhaseKind::Manual;
+  evaluate(c, at(2.0, &st, 0.5), v);
+  CHECK(near(v[0], 0.2) && near(v[1], 0.4) && near(v[2], 0.6));
+  // Colours are clamped to 0..1.
+  Param wild = colourParam();
+  wild.phase.toV = {2, -1, 0, 1};
+  evaluate(wild, at(0, nullptr, 0.99), v);
+  CHECK(v[0] <= 1.f && v[1] >= 0.f);
+  // A 2D point blends both coordinates.
+  Param pt = colourParam();
+  pt.type = ParamType::Point2D;
+  pt.phase.fromV = {0, 0, 0, 0};
+  pt.phase.toV = {1, 0.5f, 0, 0};
+  evaluate(pt, at(0, nullptr, 0.5), v);
+  CHECK(near(v[0], 0.5) && near(v[1], 0.25));
+}
+
+TEST(colour_modulation_files_and_rest) {
+  // A tiny ISF effect with a colour input.
+  const auto dir = std::filesystem::temp_directory_path() / "palantir_colour_mod";
+  std::filesystem::create_directories(dir);
+  const auto fs = dir / "tint.fs";
+  std::ofstream(fs) << R"(/*{ "ISFVSN": "2", "INPUTS": [ {"NAME": "inputImage", "TYPE": "image"},
+    {"NAME": "tint", "TYPE": "color", "DEFAULT": [0.2, 0.4, 0.6, 1.0]} ] }*/
+void main() { gl_FragColor = IMG_THIS_PIXEL(inputImage) * tint; })";
+  Engine e(makeDefaultComposition(1, 1));
+  CHECK(e.apply(cmd::AddEffect{Target::composition(), fs}));
+  CHECK(e.composition().effects.size() == 1 && e.composition().effects[0].params.size() == 1);
+  CHECK(e.composition().effects[0].params[0].type == ParamType::Color);
+  api::ApiContext ctx;
+  ctx.engine = &e;
+  ctx.apply = [&](const Command& cm) { return e.apply(cm); };
+  ModContext mod;
+  mod.beats = 0.5;
+  ctx.modContext = [&] { return mod; };
+  api::HttpRequest r;
+  r.method = "PUT";
+  r.path = "/api/v1/params/composition/effects/1/tint/phase";
+  r.body = R"({"kind":"bpm","shape":"ramp-up","beats":1,"fromValue":[0,1,0,1],"toValue":[1,1,1,1]})";
+  CHECK(api::handleRequest(r, ctx).status == 200);
+  r.body = R"({"fromValue":"red"})";
+  CHECK(api::handleRequest(r, ctx).status == 400);
+  r.method = "GET";
+  r.path = "/api/v1/params/composition/effects/1/tint";
+  auto j = nlohmann::json::parse(api::handleRequest(r, ctx).body);
+  CHECK(j["phase"]["kind"] == "bpm" && j["phase"]["fromValue"][1] == 1.0);
+  CHECK(j["live"].size() == 4 && near(j["live"][0].get<double>(), 0.5) && near(j["live"][1].get<double>(), 1.0));
+  // Modifiers are accepted on colours now.
+  r.method = "PUT";
+  r.path = "/api/v1/params/composition/effects/1/tint/modifiers";
+  r.body = R"([{"kind":"Smooth","a":0.3}])";
+  CHECK(api::handleRequest(r, ctx).status == 200);
+  // Saved and loaded with the composition.
+  const auto file = dir / "c.palantir";
+  std::string err;
+  CHECK(saveComposition({e.composition(), 120}, file, err));
+  CompositionFile f;
+  std::vector<std::string> warnings;
+  CHECK(loadComposition(file, f, warnings, err));
+  const Param& back = f.comp.effects[0].params[0];
+  CHECK(back.phase.kind == PhaseKind::Bpm && near(back.phase.fromV[1], 1) && near(back.phase.toV[0], 1) && back.modifiers.size() == 1);
+  std::filesystem::remove_all(dir);
+}

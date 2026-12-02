@@ -126,8 +126,8 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
   ImGui::TextUnformatted(p.label.c_str());
   ImGui::SameLine(120);
 
-  const bool modulated = p.modulatable() && p.phase.kind != PhaseKind::Manual;
-  if (p.modulatable()) {
+  const bool modulated = p.animatable() && p.phase.kind != PhaseKind::Manual;
+  if (p.animatable()) {
     ImGui::SetNextItemWidth(84);
     char srcLabel[48];
     if (p.modifiers.empty()) std::snprintf(srcLabel, sizeof srcLabel, "%s", phaseKindName(p.phase.kind));
@@ -138,6 +138,13 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
           PhaseSource ph = p.phase;
           ph.kind = k;
           if (k == PhaseKind::Audio) ph.shape = Shape::Sine;
+          if (p.isVector() && p.phase.kind == PhaseKind::Manual) {
+            // Start from the current value towards a clearly different one (inverted colour,
+            // mirrored point); both can be changed on the next line.
+            for (size_t i = 0; i < 4; ++i) ph.fromV[i] = p.value[i];
+            if (p.type == ParamType::Color) ph.toV = {1.f - p.value[0], 1.f - p.value[1], 1.f - p.value[2], p.value[3]};
+            else ph.toV = {p.min + p.max - p.value[0], p.min + p.max - p.value[1], 0.f, 0.f};
+          }
           out.push_back(SetPhase{p.id, ph});
         }
       }
@@ -187,12 +194,22 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
       }
       break;
     case ParamType::Color: {
+      if (modulated) {  // the live colour, and its numbers
+        ImGui::ColorButton("##live", ImVec4(live[0], live[1], live[2], live[3]), ImGuiColorEditFlags_AlphaPreviewHalf);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.2f %.2f %.2f %.2f", live[0], live[1], live[2], live[3]);
+        break;
+      }
       float c[4] = {p.value[0], p.value[1], p.value[2], p.value[3]};
       if (ImGui::ColorEdit4("##v", c, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar))
         out.push_back(SetParam{p.id, {c[0], c[1], c[2], c[3]}});
       break;
     }
     case ParamType::Point2D: {
+      if (modulated) {
+        ImGui::TextDisabled("x %.3f   y %.3f", live[0], live[1]);
+        break;
+      }
       float v[2] = {p.value[0], p.value[1]};
       const float pl = lo < hi ? lo : 0.f, ph = lo < hi ? hi : 1.f;
       if (ImGui::SliderFloat2("##v", v, pl, ph, "%.2f")) out.push_back(SetParam{p.id, {v[0], v[1], 0, 0}});
@@ -241,7 +258,27 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
       ImGui::SetNextItemWidth(80);
       changed |= ImGui::SliderFloat("##th", &ph.threshold, 0.f, 0.95f, "thr %.2f");
     }
-    if (p.type != ParamType::Bool) {
+    if (p.type == ParamType::Color) {
+      // Blends from one colour to another.
+      ImGui::SameLine();
+      ImGui::TextDisabled("from");
+      ImGui::SameLine();
+      changed |= ImGui::ColorEdit4("##from", ph.fromV.data(), ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+      ImGui::SameLine();
+      ImGui::TextDisabled("to");
+      ImGui::SameLine();
+      changed |= ImGui::ColorEdit4("##to", ph.toV.data(), ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+    } else if (p.type == ParamType::Point2D) {
+      const float pl = lo < hi ? lo : 0.f, phi = lo < hi ? hi : 1.f;
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(130);
+      changed |= ImGui::SliderFloat2("##from", ph.fromV.data(), pl, phi, "%.2f");
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("From (x, y)");
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(130);
+      changed |= ImGui::SliderFloat2("##to", ph.toV.data(), pl, phi, "%.2f");
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("To (x, y)");
+    } else if (p.type != ParamType::Bool) {
       ImGui::SameLine();
       ImGui::SetNextItemWidth(-1);
       changed |= ImGui::DragFloatRange2("##range", &ph.from, &ph.to, (hi - lo) / 200.f, lo, hi, "from %.2f", "to %.2f");
@@ -251,7 +288,7 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
   }
 
   // Modifier stack: one line each, applied top to bottom.
-  if (p.modulatable() && !p.modifiers.empty()) {
+  if (p.animatable() && !p.modifiers.empty()) {
     auto mods = p.modifiers;
     bool changed = false;
     int remove = -1, up = -1;
@@ -310,8 +347,10 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove");
       ImGui::PopID();
     }
-    if (!modulated) {  // a manual value: show what the modifiers make of it
+    if (!modulated && !p.isVector()) {  // a manual value: show what the modifiers make of it
       ImGui::TextDisabled("live %.3f", live[0]);
+    } else if (!modulated) {
+      ImGui::TextDisabled("(on a colour or point, modifiers shape the blend once a source drives it)");
     }
     ImGui::Unindent(120);
     if (up > 0) { std::swap(mods[static_cast<size_t>(up)], mods[static_cast<size_t>(up - 1)]); changed = true; }
