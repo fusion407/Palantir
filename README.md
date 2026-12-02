@@ -1,15 +1,39 @@
 # Palantir
 
-A live visual-jockey (VJ) engine: C++20 + OpenGL 4.1. Status: **M25**: clip grid, Hap playback with transition styles and per-clip transitions, ISF and FFGL effect chains, FFGL mixer plugins as blend modes, BPM- and audio-driven modulation with modifier stacks (smooth, envelope, LFO, curve, steps, invert, jitter, expressions), MIDI / OSC / keyboard control (endless encoders, OSCQuery discovery), composition files, Spout and NDI® in/out, camera and capture-card input, Hap recording with stereo sound, ISF shaders that draw the audio (waveform and spectrum inputs), NDI® output with sound, a REST / WebSocket API (with an optional access token) with a web remote and an MCP server, advanced output (projector warping, blending and black-level matching, feathered masks, LED strip and matrix pixel mapping, Art-Net node discovery), an A/B crossfader, solo, layer groups, decks, MIDI clock and Ableton Link sync, LTC timecode cues and clips that chase timecode, a node-graph editor for building your own generators and effects, AI depth and segmentation nodes, and log files, crash reports and crash recovery. See [docs/README.md](docs/README.md) for the research and the plan.
+**A live video-performance (VJ) engine for Windows.** Trigger clips from a grid, layer and blend them with effects, drive everything from the beat, the music and your controllers, and send the result to projectors, LED walls and other apps.
 
-## Build (Windows, Visual Studio 2026 / MSVC)
+Palantir is written in C++20 with OpenGL 4.1 and Dear ImGui. It is an independent, clean-room project, not affiliated with or derived from any commercial VJ software.
+
+## Features
+
+- **Clips and layers:** a clip grid with columns, decks and layer groups; play modes (loop, bounce, once, random beat), cue points, speed and reverse; transitions between clips (crossfade, additive, dip, wipe, or any FFGL mixer); an A/B crossfader, solo and bypass.
+- **Video:** Hap / Hap Alpha / Hap Q (GPU-compressed) and ordinary files (`.mp4`, `.mkv`, `.avi`, `.wmv`, H.264 `.mov`) decoded by Windows, on the GPU for Full HD and up; their sound plays in sync, with per-layer and per-clip volume.
+- **Generators and effects:** ISF shaders, FFGL 2 plugins (sources, effects and mixers), and a node-graph editor for building your own, including AI depth and person-segmentation nodes (ONNX Runtime, optional).
+- **Modulation:** any parameter can follow BPM, the timeline, audio bands, LFOs, envelopes, curves, steps or a formula, with modifier stacks.
+- **Control:** MIDI (learn, endless encoders, MIDI clock), OSC with OSCQuery discovery, keyboard, Ableton Link, LTC timecode, a REST / WebSocket API with a phone-friendly web remote, and an MCP server so AI assistants can drive it.
+- **Output:** fullscreen on any monitor, multiple screens with slices, warping, edge blending and masks, LED pixel mapping over Art-Net, Spout and NDI® in and out, and recording to Hap with sound.
+- **Library and preview:** a library with sections, folders, search and drag-and-drop import; a preview that plays any clip or file (with sound) before it goes live.
+- **Robustness:** log files, crash reports, automatic crash recovery, and a performance panel with a hitch log.
+
+## Requirements
+
+- Windows 10 or 11 (64-bit)
+- A GPU with OpenGL 4.1
+- To build: Visual Studio 2022 or later with the C++ workload (MSVC) and CMake 3.24+
+
+Optional: the [NDI® SDK](https://ndi.video/) (NDI in/out, found automatically when installed; the NDI runtime is loaded from the user's own install and is not included here), and ONNX Runtime with models for the AI nodes (`tools/fetch-ml.ps1`).
+
+## Build
+
+From a *Developer PowerShell for Visual Studio*:
 
 ```powershell
-& "A:\Visual Studio\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build
-& "A:\Visual Studio\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
+cmake -S . -B build
+cmake --build build --config Release
+.\build\Release\palantir.exe
 ```
 
-The first configure step downloads these through FetchContent: GLFW 3.4, nlohmann/json 3.11.3, Dear ImGui 1.91.9b, Snappy 1.2.1, the Vidvox Hap reference codec, stb, miniaudio 0.11.21, RtMidi 6.0.0, and Spout2 2.007h.
+The first configure step downloads these through FetchContent: GLFW 3.4, nlohmann/json 3.11.3, Dear ImGui 1.91.9b, Snappy 1.2.1, the Vidvox Hap reference codec, stb, miniaudio 0.11.21, RtMidi 6.0.0, Spout2 2.007h and Ableton Link.
 
 Build targets:
 
@@ -279,3 +303,9 @@ Everything lives in `%APPDATA%\Palantir` (or the folder in `PALANTIR_CONFIG_DIR`
 | `recovery\` | The composition as it was when Palantir crashed, and an autosave written every minute while there are unsaved edits (`--autosave-seconds N`). |
 
 If Palantir crashes, is killed or loses power, the next start shows **Recover composition**. *Open recovered composition* opens it as a new, unsaved composition (it never overwrites your file); *Discard* drops it. `--recover` opens it without asking.
+
+## License
+
+Palantir is free software under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)). It uses [Ableton Link](https://github.com/Ableton/link), which is available under the GPL; anyone distributing Palantir must do so under GPL-compatible terms.
+
+Third-party components keep their own licences: GLFW (zlib), nlohmann/json (MIT), Dear ImGui (MIT), Snappy (BSD-3), Hap (BSD-2), stb (public domain / MIT), miniaudio (public domain / MIT-0), RtMidi (MIT-style), Spout2 (BSD-2), Ableton Link (GPL-2.0+). NDI® is a registered trademark of Vizrt NDI AB; the NDI SDK and runtime are not part of this repository.

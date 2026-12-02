@@ -4,3 +4,6 @@ out/
 *.ppm
 /media/
 /deps/
+
+# Notes taken from third-party software: kept locally, not published
+/docs/research/evidence/
