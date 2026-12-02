@@ -34,8 +34,37 @@ void phaseFromJson(const json& j, PhaseSource& p) {
   p.to = j.value("to", p.to);
 }
 
+json modifiersToJsonImpl(const std::vector<Modifier>& mods) {
+  json arr = json::array();
+  for (auto& m : mods)
+    arr.push_back({{"kind", modifierName(m.kind)}, {"enabled", m.enabled}, {"a", m.a}, {"b", m.b}, {"shape", static_cast<int>(m.shape)}});
+  return arr;
+}
+
+std::vector<Modifier> modifiersFromJsonImpl(const json& arr) {
+  std::vector<Modifier> out;
+  if (!arr.is_array()) return out;
+  for (auto& j : arr) {
+    if (out.size() >= kMaxModifiers) break;
+    const std::string kind = j.value("kind", "");
+    int k = -1;
+    for (int i = 0; i < static_cast<int>(ModifierKind::Count); ++i)
+      if (kind == modifierName(static_cast<ModifierKind>(i))) k = i;
+    if (k < 0) continue;  // unknown kind (a newer file): skip it
+    Modifier m = makeModifier(static_cast<ModifierKind>(k));
+    m.enabled = j.value("enabled", true);
+    m.a = j.value("a", m.a);
+    m.b = j.value("b", m.b);
+    m.shape = static_cast<Shape>(std::clamp(j.value("shape", static_cast<int>(m.shape)), 0, static_cast<int>(Shape::Count) - 1));
+    out.push_back(m);
+  }
+  return out;
+}
+
 json paramToJson(const Param& p) {
-  return {{"name", p.name}, {"value", {p.value[0], p.value[1], p.value[2], p.value[3]}}, {"phase", phaseToJson(p.phase)}};
+  json j = {{"name", p.name}, {"value", {p.value[0], p.value[1], p.value[2], p.value[3]}}, {"phase", phaseToJson(p.phase)}};
+  if (!p.modifiers.empty()) j["modifiers"] = modifiersToJsonImpl(p.modifiers);
+  return j;
 }
 
 // Applies saved value + phase onto an existing param (matched by the caller).
@@ -47,6 +76,7 @@ void applyParam(const json& j, Param& p) {
     if (p.modulatable()) p.value[0] = std::clamp(p.value[0], lo, hi);
   }
   if (j.contains("phase")) phaseFromJson(j["phase"], p.phase);
+  if (j.contains("modifiers") && p.modulatable()) p.modifiers = modifiersFromJsonImpl(j["modifiers"]);
 }
 
 void applyParamsByName(const json& arr, std::vector<Param>& params, std::vector<std::string>& warnings,
@@ -190,6 +220,9 @@ Clip clipFromJson(const json& jc, Composition& c, const fs::path& base, std::vec
 }
 
 }  // namespace
+
+json modifiersToJson(const std::vector<Modifier>& mods) { return modifiersToJsonImpl(mods); }
+std::vector<Modifier> modifiersFromJson(const json& arr) { return modifiersFromJsonImpl(arr); }
 
 json outputToJson(const OutputSetup& o) {
   json j = {{"screens", json::array()}, {"fixtures", json::array()}};

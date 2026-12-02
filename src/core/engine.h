@@ -52,6 +52,7 @@ struct AddLayer {};
 struct AddColumn {};
 struct SetParam { uint64_t param; float value[4]; };
 struct SetPhase { uint64_t param; PhaseSource phase; };
+struct SetModifiers { uint64_t param; std::vector<Modifier> modifiers; };  // replaces the stack
 struct AddEffect { Target target; std::filesystem::path path; };
 struct RemoveEffect { uint64_t effect; };
 struct MoveEffect { uint64_t effect; int delta; };
@@ -94,7 +95,7 @@ using Command = std::variant<cmd::TriggerClip, cmd::TriggerColumn, cmd::ClearLay
                              cmd::SetLayerCrossfade, cmd::SetCrossfadeCurve, cmd::GroupLayers, cmd::SetLayerGroup,
                              cmd::SetGroupBypass, cmd::RemoveGroup, cmd::AddDeck, cmd::SelectDeck,
                              cmd::RenameDeck, cmd::RemoveDeck, cmd::SetTimecodeCues,
-                             cmd::RefreshSourceParams, cmd::SetClipChase, cmd::SyncClock, cmd::RelinkMedia>;
+                             cmd::RefreshSourceParams, cmd::SetClipChase, cmd::SyncClock, cmd::RelinkMedia, cmd::SetModifiers>;
 
 struct PendingTrigger {
   int layer, column;  // column-wide trigger when layer == -1

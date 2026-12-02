@@ -4,7 +4,11 @@
 #include <fstream>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
+#include "api/rest_api.h"
 #include "audio/analyzer.h"
+#include "core/serialize.h"
 #include "core/engine.h"
 #include "test.h"
 
@@ -264,4 +268,119 @@ TEST(fft_finds_a_pure_tone_bin) {
   size_t best = 0;
   for (size_t i = 1; i < 32; ++i) if (std::abs(v[i]) > std::abs(v[best])) best = i;
   CHECK(best == 5);
+}
+
+// --- M19: modifier stack ---
+
+namespace {
+Param withMods(std::vector<Modifier> mods, float value = 0.5f, float lo = 0.f, float hi = 1.f) {
+  Param p = makeFloatParam(42, "x", "X", value, lo, hi);
+  p.modifiers = std::move(mods);
+  return p;
+}
+ModContext at(double clock, ModState* st = nullptr, double beats = 0) {
+  ModContext c;
+  c.clock = c.time = clock;
+  c.beats = beats;
+  c.state = st;
+  return c;
+}
+}  // namespace
+
+TEST(modifier_smooth_and_envelope) {
+  ModState st;
+  Param p = withMods({makeModifier(ModifierKind::Smooth)}, 0.f);  // a = 0.2 s
+  CHECK(near(evaluate1(p, at(1.0, &st)), 0.0));                   // first frame starts at the value
+  p.value[0] = 1.f;                                               // a step to 1
+  CHECK(near(evaluate1(p, at(1.2, &st)), 1.0 - std::exp(-1.0)));  // one time constant later: 63%
+  CHECK(near(evaluate1(p, at(1.2, &st)), 1.0 - std::exp(-1.0)));  // same frame again: no extra step
+  CHECK(near(evaluate1(p, at(1.2, nullptr)), 1.0));               // no state: passes through
+  // Envelope: fast attack, slow release.
+  ModState es;
+  Param e = withMods({makeModifier(ModifierKind::Envelope)}, 0.f);  // attack 0.02 s, release 0.4 s
+  evaluate1(e, at(0.0, &es));
+  e.value[0] = 1.f;
+  CHECK(evaluate1(e, at(0.1, &es)) > 0.99f);  // 5 attack constants
+  e.value[0] = 0.f;
+  const float after = evaluate1(e, at(0.2, &es));  // 0.1 s into a 0.4 s release
+  CHECK(near(after, (1.0 - std::exp(-5.0)) * std::exp(-0.25), 1e-4));  // from 99.3% (after the attack)
+}
+
+TEST(modifier_lfo_curve_steps_invert_order_and_range) {
+  Modifier lfo = makeModifier(ModifierKind::Lfo);  // depth 0.2, 1 beat, sine
+  lfo.a = 0.4f;
+  Param p = withMods({lfo}, 0.5f);
+  CHECK(near(evaluate1(p, at(0, nullptr, 0.0)), 0.3));  // sine starts at 0: 0.5 - 0.2
+  CHECK(near(evaluate1(p, at(0, nullptr, 0.5)), 0.7));  // and peaks mid-beat
+  Modifier curve = makeModifier(ModifierKind::Curve);   // gamma 2
+  CHECK(near(evaluate1(withMods({curve}, 0.5f), at(0)), 0.25));
+  Modifier steps = makeModifier(ModifierKind::Steps);   // 4 levels: 0, 1/3, 2/3, 1
+  CHECK(near(evaluate1(withMods({steps}, 0.4f), at(0)), 1.0 / 3));
+  const Modifier inv = makeModifier(ModifierKind::Invert);
+  CHECK(near(evaluate1(withMods({inv}, 0.2f), at(0)), 0.8));
+  // Order matters: curve then invert != invert then curve.
+  CHECK(near(evaluate1(withMods({curve, inv}, 0.5f), at(0)), 0.75));
+  CHECK(near(evaluate1(withMods({inv, curve}, 0.4f), at(0)), 0.36));
+  // Disabled modifiers do nothing.
+  Modifier off = inv;
+  off.enabled = false;
+  CHECK(near(evaluate1(withMods({off}, 0.2f), at(0)), 0.2));
+  // They work in the param's own range: 10..20, value 15, curve -> 12.5.
+  CHECK(near(evaluate1(withMods({curve}, 15.f, 10.f, 20.f), at(0)), 12.5));
+  // On top of a phase source, and an Int param still rounds.
+  Param bpm = withMods({inv}, 0.f, 0.f, 10.f);
+  bpm.type = ParamType::Int;
+  bpm.phase.kind = PhaseKind::Bpm;
+  bpm.phase.shape = Shape::RampUp;
+  bpm.phase.from = 0;
+  bpm.phase.to = 10;
+  CHECK(near(evaluate1(bpm, at(0, nullptr, 0.26)), 7.0));  // ramp 2.6 -> inverted 7.4 -> 7
+}
+
+TEST(modifier_jitter_is_steady_within_a_step) {
+  Modifier j = makeModifier(ModifierKind::Jitter);  // amount 0.1, 8 Hz
+  const Param p = withMods({j}, 0.5f);
+  const float a = evaluate1(p, at(1.00)), b = evaluate1(p, at(1.10));  // same 1/8 s step
+  CHECK(a == b);
+  CHECK(std::abs(a - 0.5f) <= 0.05f + 1e-6f);
+  bool moved = false;
+  for (int k = 1; k < 20; ++k) moved |= evaluate1(p, at(1.0 + k * 0.125)) != a;
+  CHECK(moved);
+}
+
+TEST(modifier_engine_files_and_rest) {
+  Engine e(makeDefaultComposition(1, 1));
+  const Param& op = e.composition().layers[0].opacity;
+  const uint64_t id = op.id;
+  CHECK(e.apply(cmd::SetModifiers{id, {makeModifier(ModifierKind::Envelope), makeModifier(ModifierKind::Curve)}}));
+  CHECK(!e.apply(cmd::SetModifiers{id, e.composition().layers[0].opacity.modifiers}));  // no change
+  CHECK(!e.apply(cmd::SetModifiers{id, std::vector<Modifier>(9, makeModifier(ModifierKind::Invert))}));  // too many
+  CHECK(e.composition().layers[0].opacity.modifiers.size() == 2);
+  // Saved and loaded with the composition.
+  const auto file = std::filesystem::temp_directory_path() / "palantir_test_mods.palantir";
+  std::string err;
+  CHECK(saveComposition({e.composition(), 120}, file, err));
+  CompositionFile f;
+  std::vector<std::string> warnings;
+  CHECK(loadComposition(file, f, warnings, err));
+  const auto& mods = f.comp.layers[0].opacity.modifiers;
+  CHECK(mods.size() == 2 && mods[0].kind == ModifierKind::Envelope && near(mods[0].b, 0.4) && mods[1].kind == ModifierKind::Curve);
+  std::filesystem::remove(file);
+  CHECK(e.undo() && e.composition().layers[0].opacity.modifiers.empty());
+  // REST.
+  api::ApiContext ctx;
+  ctx.engine = &e;
+  ctx.apply = [&](const Command& c) { return e.apply(c); };
+  api::HttpRequest r;
+  r.method = "PUT";
+  r.path = "/api/v1/params/layers/1/opacity/modifiers";
+  r.body = R"([{"kind":"Smooth","a":0.5},{"kind":"Steps","a":3}])";
+  CHECK(api::handleRequest(r, ctx).status == 200);
+  CHECK(e.composition().layers[0].opacity.modifiers.size() == 2 && near(e.composition().layers[0].opacity.modifiers[0].a, 0.5));
+  r.body = R"([{"kind":"Wobble"}])";
+  CHECK(api::handleRequest(r, ctx).status == 400);
+  r.method = "GET";
+  r.path = "/api/v1/params/layers/1/opacity";
+  const auto j = nlohmann::json::parse(api::handleRequest(r, ctx).body);
+  CHECK(j["modifiers"].size() == 2 && j["modifiers"][1]["kind"] == "Steps");
 }

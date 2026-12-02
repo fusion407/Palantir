@@ -27,6 +27,28 @@ const char* audioBandName(AudioBand b) {
   return i >= 0 && i < kAudioBands ? n[i] : "?";
 }
 
+const char* modifierName(ModifierKind k) {
+  static constexpr const char* n[] = {"Smooth", "Envelope", "LFO", "Curve", "Steps", "Invert", "Jitter"};
+  const int i = static_cast<int>(k);
+  return i >= 0 && i < static_cast<int>(ModifierKind::Count) ? n[i] : "?";
+}
+
+Modifier makeModifier(ModifierKind k) {
+  Modifier m;
+  m.kind = k;
+  switch (k) {
+    case ModifierKind::Smooth: m.a = 0.2f; break;
+    case ModifierKind::Envelope: m.a = 0.02f; m.b = 0.4f; break;
+    case ModifierKind::Lfo: m.a = 0.2f; m.b = 1.f; m.shape = Shape::Sine; break;
+    case ModifierKind::Curve: m.a = 2.f; break;
+    case ModifierKind::Steps: m.a = 4.f; break;
+    case ModifierKind::Invert: break;
+    case ModifierKind::Jitter: m.a = 0.1f; m.b = 8.f; break;
+    default: break;
+  }
+  return m;
+}
+
 Param makeFloatParam(uint64_t id, std::string name, std::string label, float value, float min, float max) {
   Param p;
   p.id = id;
@@ -55,9 +77,81 @@ float shapeValue(Shape s, double phase) {
   }
 }
 
+namespace {
+
+// Deterministic noise in [-1, 1] for (param, modifier, step).
+float hashNoise(uint64_t a, uint64_t b) {
+  uint64_t x = a * 0x9E3779B97F4A7C15ull ^ (b + 0x632BE59BD9B4E019ull);
+  x ^= x >> 31;
+  x *= 0xBF58476D1CE4E5B9ull;
+  x ^= x >> 27;
+  return static_cast<float>(static_cast<double>(x >> 11) / static_cast<double>(1ull << 53)) * 2.f - 1.f;
+}
+
+// Runs the modifier stack on value `v` (param units).
+float applyModifiers(const Param& p, const ModContext& ctx, float v) {
+  const float lo = std::min(p.min, p.max), hi = std::max(p.min, p.max);
+  if (hi <= lo) return v;
+  float u = std::clamp((v - lo) / (hi - lo), 0.f, 1.f);
+  for (size_t i = 0; i < p.modifiers.size() && i < kMaxModifiers; ++i) {
+    const Modifier& m = p.modifiers[i];
+    if (!m.enabled) continue;
+    switch (m.kind) {
+      case ModifierKind::Smooth:
+      case ModifierKind::Envelope: {
+        if (!ctx.state) break;
+        auto& e = ctx.state->entries[p.id * 16 + i];
+        if (e.t < 0) {
+          e.v = u;  // first frame: start at the value, no glide from zero
+        } else if (ctx.clock > e.t) {
+          const float tau = m.kind == ModifierKind::Smooth ? m.a : (u > e.v ? m.a : m.b);
+          const double dt = ctx.clock - e.t;
+          const float k = tau > 1e-4f ? static_cast<float>(1.0 - std::exp(-dt / tau)) : 1.f;
+          e.v += (u - e.v) * k;
+        }
+        if (ctx.clock > e.t) e.t = ctx.clock;
+        u = e.v;  // the same frame evaluated again gives the same value
+        break;
+      }
+      case ModifierKind::Lfo:
+        u += m.a * (shapeValue(m.shape, m.b > 1e-4f ? ctx.beats / m.b : 0.0) - 0.5f);
+        break;
+      case ModifierKind::Curve:
+        u = std::pow(std::clamp(u, 0.f, 1.f), std::max(m.a, 0.01f));
+        break;
+      case ModifierKind::Steps: {
+        const float n = std::max(2.f, std::round(m.a));
+        u = std::round(std::clamp(u, 0.f, 1.f) * (n - 1.f)) / (n - 1.f);
+        break;
+      }
+      case ModifierKind::Invert:
+        u = 1.f - u;
+        break;
+      case ModifierKind::Jitter: {
+        const auto step = static_cast<uint64_t>(std::max(0.0, std::floor(ctx.clock * std::max(m.b, 0.01f))));
+        u += m.a * 0.5f * hashNoise(p.id * 16 + i, step);
+        break;
+      }
+      default: break;
+    }
+    u = std::clamp(u, 0.f, 1.f);
+  }
+  return lo + u * (hi - lo);
+}
+
+}  // namespace
+
 void evaluate(const Param& p, const ModContext& ctx, float out[4]) {
   for (int i = 0; i < 4; ++i) out[i] = p.value[i];
-  if (!p.modulatable() || p.phase.kind == PhaseKind::Manual) return;
+  if (!p.modulatable()) return;
+  if (p.phase.kind == PhaseKind::Manual) {
+    if (p.modifiers.empty()) return;
+    float v = applyModifiers(p, ctx, p.value[0]);
+    if (p.type == ParamType::Int) v = std::round(v);
+    if (p.type == ParamType::Bool) v = v >= 0.5f ? 1.f : 0.f;
+    out[0] = v;
+    return;
+  }
 
   const PhaseSource& s = p.phase;
   float t = 0.f;
@@ -79,6 +173,7 @@ void evaluate(const Param& p, const ModContext& ctx, float out[4]) {
   }
   float v = s.from + (s.to - s.from) * t;
   v = std::clamp(v, std::min(p.min, p.max), std::max(p.min, p.max));
+  if (!p.modifiers.empty()) v = applyModifiers(p, ctx, v);
   if (p.type == ParamType::Int) v = std::round(v);
   if (p.type == ParamType::Bool) v = v >= 0.5f ? 1.f : 0.f;
   out[0] = v;

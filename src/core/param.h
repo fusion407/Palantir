@@ -3,12 +3,15 @@
 //
 // A Param holds a manual value plus a PhaseSource. Each frame the renderer
 // asks evaluate() for the live value, which is either the manual value or a
-// value between `from` and `to` driven by time, the BPM clock or audio.
+// value between `from` and `to` driven by time, the BPM clock or audio. An
+// ordered list of Modifiers then shapes that value (smooth, envelope, LFO,
+// curve, steps, invert, jitter), working in the param's normalized range.
 #pragma once
 
 #include <array>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace palantir::core {
@@ -37,6 +40,24 @@ struct PhaseSource {
   float from = 0.f, to = 1.f;  // output range (param units)
 };
 
+enum class ModifierKind { Smooth, Envelope, Lfo, Curve, Steps, Invert, Jitter, Count };
+const char* modifierName(ModifierKind k);
+
+// One step in a param's modifier stack. `a` and `b` mean, per kind:
+//   Smooth   a = time constant (s)          Envelope a = attack (s), b = release (s)
+//   Lfo      a = depth (share of the range), b = period (beats), shape = waveform
+//   Curve    a = gamma (<1 lifts, >1 sinks)  Steps    a = number of levels
+//   Jitter   a = amount (share of the range), b = rate (Hz)        Invert: none
+struct Modifier {
+  ModifierKind kind = ModifierKind::Smooth;
+  bool enabled = true;
+  float a = 0.2f, b = 0.5f;
+  Shape shape = Shape::Sine;
+  bool operator==(const Modifier&) const = default;
+};
+Modifier makeModifier(ModifierKind k);  // with sensible defaults
+constexpr size_t kMaxModifiers = 8;
+
 struct Param {
   uint64_t id = 0;
   std::string name;   // shader uniform / API name
@@ -46,18 +67,31 @@ struct Param {
   float def[4] = {0, 0, 0, 0};
   float min = 0.f, max = 1.f;
   PhaseSource phase;
+  std::vector<Modifier> modifiers;  // applied in order after the phase source
 
   bool modulatable() const { return type == ParamType::Float || type == ParamType::Int || type == ParamType::Bool; }
 };
 
 Param makeFloatParam(uint64_t id, std::string name, std::string label, float value, float min, float max);
 
+// Memory of stateful modifiers (Smooth, Envelope) between frames. A param may be
+// evaluated several times a frame; each entry advances only when the clock moves.
+struct ModState {
+  struct Entry {
+    double t = -1;  // clock time of the last update
+    float v = 0;    // current normalized value
+  };
+  std::unordered_map<uint64_t, Entry> entries;  // key: param id * 16 + modifier index
+};
+
 // Per-frame inputs to modulation.
 struct ModContext {
-  double time = 0;   // seconds
+  double time = 0;   // seconds (generators get their clip time here)
   double beats = 0;  // BPM clock position
   double bpm = 120;
   std::array<float, kAudioBands> bands{};  // 0..1 smoothed levels
+  double clock = 0;           // engine seconds, never replaced by clip time: drives Smooth / Envelope / Jitter
+  ModState* state = nullptr;  // null: Smooth and Envelope pass the value through
 };
 
 float shapeValue(Shape s, double phase);  // phase in [0,1) -> [0,1]

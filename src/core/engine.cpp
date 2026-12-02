@@ -408,6 +408,13 @@ bool Engine::apply(const Command& command) {
             findParamMut(s.param)->phase = s.phase;
             return true;
           },
+          [&](const cmd::SetModifiers& s) {
+            Param* p = findParamMut(s.param);
+            if (!p || !p->modulatable() || s.modifiers.size() > kMaxModifiers || p->modifiers == s.modifiers) return false;
+            pushUndo("mods:" + std::to_string(s.param));  // slider drags merge into one undo step
+            findParamMut(s.param)->modifiers = s.modifiers;
+            return true;
+          },
           [&](const cmd::AddEffect& a) {
             auto* chain = effectsOfMut(a.target);
             if (!chain) return false;

@@ -96,7 +96,8 @@ json paramJson(const Param& p, const PathIndex& idx) {
           {"value", v},
           {"min", p.min},
           {"max", p.max},
-          {"phase", phaseJson(p.phase)}};
+          {"phase", phaseJson(p.phase)},
+          {"modifiers", modifiersToJson(p.modifiers)}};
 }
 
 json effectsJson(const std::vector<Effect>& fx, const PathIndex& idx) {
@@ -245,11 +246,35 @@ HttpResponse serveStatic(const HttpRequest& req, const ApiContext& ctx) {
 HttpResponse paramRoute(const HttpRequest& req, ApiContext& ctx, std::string path) {
   bool phase = false;
   if (path.size() > 6 && path.compare(path.size() - 6, 6, "/phase") == 0) { phase = true; path.resize(path.size() - 6); }
+  bool mods = false;
+  if (path.size() > 10 && path.compare(path.size() - 10, 10, "/modifiers") == 0) { mods = true; path.resize(path.size() - 10); }
   const Composition& c = ctx.engine->composition();
   const Param* p = resolveParam(c, path);
   if (!p) return notFound("no parameter at '" + path + "'");
+  if (mods) {
+    if (req.method == "GET") return ok(modifiersToJson(p->modifiers));
+    if (req.method != "PUT") return HttpResponse::error(405, "use GET or PUT");
+    if (!p->modulatable()) return bad("only float, int and bool parameters take modifiers");
+    const json b = parseBody(req);
+    if (!b.is_array()) return bad("body: a list like [{\"kind\":\"Smooth\",\"a\":0.2}]");
+    for (auto& m : b) {
+      const std::string kind = m.value("kind", "");
+      bool known = false;
+      for (int i = 0; i < static_cast<int>(ModifierKind::Count); ++i) known |= kind == modifierName(static_cast<ModifierKind>(i));
+      if (!known) return bad("kind: Smooth|Envelope|LFO|Curve|Steps|Invert|Jitter");
+    }
+    if (b.size() > kMaxModifiers) return bad("at most 8 modifiers");
+    const auto list = modifiersFromJson(b);
+    if (list != p->modifiers) ctx.apply(cmd::SetModifiers{p->id, list});
+    return ok(modifiersToJson(list));
+  }
   const PathIndex idx(c);
-  if (req.method == "GET") return ok(phase ? phaseJson(p->phase) : paramJson(*p, idx));
+  if (req.method == "GET") {
+    if (phase) return ok(phaseJson(p->phase));
+    json j = paramJson(*p, idx);
+    if (ctx.modContext && p->modulatable()) j["live"] = evaluate1(*p, ctx.modContext());  // after source and modifiers
+    return ok(j);
+  }
   if (req.method != "PUT") return HttpResponse::error(405, "use GET or PUT");
   const json b = parseBody(req);
   if (phase) {
@@ -639,6 +664,7 @@ std::string openApiJson() {
       {"get", "/params", "Every parameter with its path, type, value, range and modulation source.", nullptr},
       {"get", "/params/{path}", "One parameter, e.g. /params/layers/1/opacity.", nullptr},
       {"put", "/params/{path}", "Set a parameter by value or normalized 0..1.", R"({"value":0.5} | {"normalized":0.5} | {"value":[1,0,0,1]})"},
+      {"put", "/params/{path}/modifiers", "Replace a parameter's modifier stack (applied after its source, in order).", R"([{"kind":"Envelope","a":0.02,"b":0.4},{"kind":"Curve","a":2}])"},
       {"put", "/params/{path}/phase", "Set what drives a parameter.", R"({"kind":"bpm","shape":"pulse","beats":1,"from":0,"to":1})"},
       {"post", "/columns", "Add a column.", nullptr},
       {"post", "/columns/{m}/trigger", "Trigger every clip in column m (respects launch quantize).", nullptr},

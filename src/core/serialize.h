@@ -26,6 +26,9 @@ struct CompositionFile {
 
 // Advanced-output setup <-> JSON (also used by the REST API).
 nlohmann::json outputToJson(const OutputSetup& o);
+// Param modifier stacks (kinds by name, so files survive reordering of the enum).
+nlohmann::json modifiersToJson(const std::vector<Modifier>& mods);
+std::vector<Modifier> modifiersFromJson(const nlohmann::json& arr);
 OutputSetup outputFromJson(const nlohmann::json& j);
 
 bool saveComposition(const CompositionFile& f, const std::filesystem::path& path, std::string& error);

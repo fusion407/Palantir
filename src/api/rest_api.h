@@ -32,6 +32,7 @@ struct ApiContext {
   std::function<int()> timecodeFps;
   std::function<void(bool)> setLink;          // Ableton Link on/off
   std::function<int()> linkPeers;             // -1 when Link is off
+  std::function<core::ModContext()> modContext;  // this frame's modulation inputs (for live param values)
   std::function<void(bool)> setArtnetDiscovery;             // Art-Net discovery on/off (polls at once when turned on)
   std::function<std::vector<control::ArtNode>()> artnetNodes;
   std::function<bool()> artnetRunning;

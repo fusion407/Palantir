@@ -497,6 +497,7 @@ int main(int argc, char** argv) {
 
   // Recording and Spout.
   media::Recorder recorder;
+  core::ModState modState;  // memory of Smooth / Envelope modifiers between frames
   video::SpoutSender spoutOut;
   app.spoutOut = opt.spoutOut;
   video::NdiSender ndiOut;
@@ -622,6 +623,7 @@ int main(int argc, char** argv) {
   sync::LinkSync linkSync(engine.clock().bpm());
   cs.link = opt.link;
   apiCtx.setLink = [&](bool on) { cs.link = on; };
+  apiCtx.modContext = [&]() { return app.mod; };
   apiCtx.linkPeers = [&]() { return cs.link ? cs.linkPeers : -1; };
   apiCtx.webRoot = findDir(fs::absolute(argv[0]).parent_path(), "web");
   core::LtcDecoder ltc(48000.f);
@@ -683,6 +685,8 @@ int main(int argc, char** argv) {
     }
     lastNow = now;
     app.mod.time = now;
+    app.mod.clock = now;           // stateful modifiers (Smooth, Envelope) run on this
+    app.mod.state = &modState;
     app.mod.beats = engine.beats();
     app.mod.bands = analyzer.bands();
     app.spectrum = analyzer.spectrum();

@@ -35,7 +35,7 @@ Milestones are ordered so that each one leaves you with something you can perfor
   - Captures just before and just after a kick show the difference. The `[mod]` log shows, e.g., zoom 1.00 → 1.05 and rgb amount 0.000 → 0.031.
 - 27 unit tests (engine, clock, quantize, modulation, effects, FFT/bands, Hap round-trip).
 - ⏳ Follow-ups:
-  - Modifier stack (envelope/LFO/expression) on top of phase sources.
+  - ~~Modifier stack (envelope/LFO) on top of phase sources~~ (M19; expressions not done).
   - Audio device picker.
   - Ableton Link (M7).
   - Per-clip transport time for Timeline sources (currently global time).
@@ -352,6 +352,26 @@ NDI® is a registered trademark of Vizrt NDI AB (https://ndi.video/).
   - Real input path: a 5.9 s recording with sound and video lengths within 15 ms (the file was deleted without listening).
 - Not done: stereo / multichannel (the mix is recorded as mono); correcting long-term drift between the audio device's clock and the system clock (typically well under 0.1%); recording a chosen device separately from the analysis input.
 - Noticed: this PC's default audio input is now "NDI Webcam Audio" (probably set by the NDI Tools install), so audio analysis uses it unless another input is picked.
+
+### M19 — Parameter modifiers — ✅ done 2026-12-01
+- ✅ Every float, int and bool parameter has an ordered modifier stack, applied after its source (and also under manual control, e.g. to smooth a MIDI fader). The kinds:
+  - **Smooth** (time constant).
+  - **Envelope** (attack and release).
+  - **LFO** (shape, depth, period in beats, added around the value).
+  - **Curve** (gamma).
+  - **Steps** (N levels).
+  - **Invert**.
+  - **Jitter** (random sample-and-hold: amount, rate).
+
+  They work in the parameter's normalised range, so the same settings fit any parameter. Up to 8 per parameter.
+- ✅ Smooth and Envelope keep state in a `ModState` keyed by parameter. A parameter evaluated several times in a frame (UI, renderer, LED, API) advances once: an entry moves only when the clock does. They run on `ModContext::clock` (engine time), which the clip-time override of generators doesn't touch. Jitter is deterministic per step.
+- ✅ UI: the source dropdown has an *Add modifier* submenu and shows the count ("Audio +3"). Each modifier gets a line with on/off, its settings, move up and remove; manual parameters with modifiers also show the live value.
+- ✅ Undoable (`cmd::SetModifiers`, slider drags merge), saved in compositions (kinds by name), and REST `GET/PUT /params/{path}/modifiers`. Single-parameter reads now include `live` (the value after source and modifiers).
+- ✅ Verified:
+  - 118 unit tests: smoothing reaches 1 − 1/e after one time constant, re-evaluation within a frame changes nothing, the envelope's attack and release are exact, LFO swing, curve, steps, invert, order dependence, disabled modifiers, non-0..1 ranges, int rounding, jitter, the engine command with undo, the file round trip and REST.
+  - Live: a 60 BPM square wave on layer opacity, sampled every 40 ms over REST. Raw: 0 of 50 samples between 0.05 and 0.95. With Smooth 0.3 s: 45 of 50, gliding 1.00 → 0.83 → 0.72 → 0.63 → 0.52…
+  - A UI capture shows the modifier lines on the master (Audio + Envelope, Curve, LFO) and crossfader (Manual + Smooth, Steps; live 0.667).
+- Not done: expression modifiers; modifiers on colour / 2D parameters; drag-to-reorder (move-up buttons instead).
 
 ### Still open
 | Item | Status |

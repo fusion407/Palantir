@@ -129,7 +129,10 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
   const bool modulated = p.modulatable() && p.phase.kind != PhaseKind::Manual;
   if (p.modulatable()) {
     ImGui::SetNextItemWidth(84);
-    if (ImGui::BeginCombo("##src", phaseKindName(p.phase.kind))) {
+    char srcLabel[48];
+    if (p.modifiers.empty()) std::snprintf(srcLabel, sizeof srcLabel, "%s", phaseKindName(p.phase.kind));
+    else std::snprintf(srcLabel, sizeof srcLabel, "%s +%d", phaseKindName(p.phase.kind), static_cast<int>(p.modifiers.size()));
+    if (ImGui::BeginCombo("##src", srcLabel)) {
       for (PhaseKind k : {PhaseKind::Manual, PhaseKind::Timeline, PhaseKind::Bpm, PhaseKind::Audio}) {
         if (ImGui::Selectable(phaseKindName(k), k == p.phase.kind) && k != p.phase.kind) {
           PhaseSource ph = p.phase;
@@ -138,9 +141,20 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
           out.push_back(SetPhase{p.id, ph});
         }
       }
+      ImGui::Separator();
+      if (p.modifiers.size() < kMaxModifiers && ImGui::BeginMenu("Add modifier")) {
+        for (int k = 0; k < static_cast<int>(ModifierKind::Count); ++k)
+          if (ImGui::MenuItem(modifierName(static_cast<ModifierKind>(k)))) {
+            auto mods = p.modifiers;
+            mods.push_back(makeModifier(static_cast<ModifierKind>(k)));
+            out.push_back(SetModifiers{p.id, mods});
+          }
+        ImGui::EndMenu();
+      }
       ImGui::EndCombo();
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("What drives this parameter");
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("What drives this parameter, and modifiers that shape it\n(smooth, envelope, LFO, curve, steps, invert, jitter)");
     ImGui::SameLine();
   }
 
@@ -234,6 +248,75 @@ void drawParam(const Param& p, const ModContext& mod, std::vector<Command>& out)
     }
     ImGui::Unindent(120);
     if (changed) out.push_back(SetPhase{p.id, ph});
+  }
+
+  // Modifier stack: one line each, applied top to bottom.
+  if (p.modulatable() && !p.modifiers.empty()) {
+    auto mods = p.modifiers;
+    bool changed = false;
+    int remove = -1, up = -1;
+    ImGui::Indent(120);
+    for (size_t i = 0; i < mods.size(); ++i) {
+      Modifier& m = mods[i];
+      ImGui::PushID(static_cast<int>(1000 + i));
+      changed |= ImGui::Checkbox("##on", &m.enabled);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("On / off");
+      ImGui::SameLine();
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextDisabled("%-8s", modifierName(m.kind));
+      ImGui::SameLine();
+      auto drag = [&](const char* id, float* v, float speed, float lo, float hi, const char* fmt) {
+        ImGui::SetNextItemWidth(96);
+        changed |= ImGui::DragFloat(id, v, speed, lo, hi, fmt, ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SameLine();
+      };
+      switch (m.kind) {
+        case ModifierKind::Smooth: drag("##a", &m.a, 0.005f, 0.f, 5.f, "%.2f s"); break;
+        case ModifierKind::Envelope:
+          drag("##a", &m.a, 0.002f, 0.f, 5.f, "attack %.2f s");
+          drag("##b", &m.b, 0.005f, 0.f, 10.f, "release %.2f s");
+          break;
+        case ModifierKind::Lfo:
+          ImGui::SetNextItemWidth(90);
+          if (ImGui::BeginCombo("##shape", shapeName(m.shape))) {
+            for (int s = 0; s < static_cast<int>(Shape::Count); ++s)
+              if (ImGui::Selectable(shapeName(static_cast<Shape>(s)), s == static_cast<int>(m.shape))) { m.shape = static_cast<Shape>(s); changed = true; }
+            ImGui::EndCombo();
+          }
+          ImGui::SameLine();
+          drag("##a", &m.a, 0.005f, 0.f, 1.f, "depth %.2f");
+          ImGui::SetNextItemWidth(80);
+          if (ImGui::BeginCombo("##beats", beatLabel(m.b))) {
+            for (auto& d : kBeatDivs)
+              if (ImGui::Selectable(d.label, std::abs(d.beats - m.b) < 1e-4f)) { m.b = d.beats; changed = true; }
+            ImGui::EndCombo();
+          }
+          ImGui::SameLine();
+          break;
+        case ModifierKind::Curve: drag("##a", &m.a, 0.01f, 0.1f, 5.f, "gamma %.2f"); break;
+        case ModifierKind::Steps: drag("##a", &m.a, 0.05f, 2.f, 32.f, "%.0f steps"); break;
+        case ModifierKind::Jitter:
+          drag("##a", &m.a, 0.005f, 0.f, 1.f, "amount %.2f");
+          drag("##b", &m.b, 0.1f, 0.1f, 60.f, "%.1f Hz");
+          break;
+        default: break;
+      }
+      ImGui::BeginDisabled(i == 0);
+      if (ImGui::SmallButton("^")) up = static_cast<int>(i);
+      ImGui::EndDisabled();
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Move up (modifiers apply top to bottom)");
+      ImGui::SameLine();
+      if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove");
+      ImGui::PopID();
+    }
+    if (!modulated) {  // a manual value: show what the modifiers make of it
+      ImGui::TextDisabled("live %.3f", live[0]);
+    }
+    ImGui::Unindent(120);
+    if (up > 0) { std::swap(mods[static_cast<size_t>(up)], mods[static_cast<size_t>(up - 1)]); changed = true; }
+    if (remove >= 0) { mods.erase(mods.begin() + remove); changed = true; }
+    if (changed) out.push_back(SetModifiers{p.id, mods});
   }
   ImGui::PopID();
 }
